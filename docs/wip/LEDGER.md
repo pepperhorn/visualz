@@ -52,6 +52,7 @@ Next ID: 0011
 Last health scan: never
 
 ## Log
+2026-12-01 0001-t6 review r1 requested two test fixes; both pushed to PR #11 at 8ede61cad0a1a677155540b8fc3a0a08a0ca2bcc; Ruff and all 226 Xvfb/Chromium tests passed; re-review task 0001-t6-codex-review-r2.
 2026-12-01 0001-t6 dispatched→in-review — PR https://github.com/pepperhorn/visualz/pull/11 head e68da55e85917da136090bcdd95e0b5ba5d99404; 213 Xvfb passes and wheel assets verified; review task `node:delegated-task:command%3Amcp%3A886e53dc-e688-4276-adc8-1bb86518ad36%3Adelegate-task%3A0001-t6-codex-review-r1`.
 2026-12-01 0001-t6 implementation launched — gpt-6.1-sol; task `node:delegated-task:command%3Amcp%3A886e53dc-e688-4276-adc8-1bb86518ad36%3Adelegate-task%3A0001-t6-codex-impl-r1`; thread `thread:delegated-task:command%3Amcp%3A886e53dc-e688-4276-adc8-1bb86518ad36%3Adelegate-task%3A0001-t6-codex-impl-r1`.
 2026-12-01 0001-t6 — stage, preview and package wiring dispatched independently of the Pi hardware gate; T3 renderer, T4 UI and T5 installer are merged.
