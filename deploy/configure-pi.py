@@ -61,6 +61,11 @@ def boot_inputs(boot):
                     f"config.txt:{number}: unsupported {directive!r}; "
                     "use the default cmdline.txt with no os_prefix before installing"
                 )
+        if separator and key == "upstream_kernel" and value.strip() != "0":
+            raise ValueError(
+                f"config.txt:{number}: unsupported {directive!r}; "
+                "disable upstream_kernel before installing; it can select upstream/cmdline.txt"
+            )
         include = re.fullmatch(r"include\s+(.+)", directive)
         if include and include[1] != "visualz-config.txt":
             raise ValueError(

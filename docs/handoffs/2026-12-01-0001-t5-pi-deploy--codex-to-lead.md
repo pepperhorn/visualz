@@ -147,3 +147,27 @@ pytest 156 passed with 3 display-dependent skips; deployment suite 37 passed;
 systemd unit verification, Bash syntax/help and whitespace checks pass. Systemd
 still emits the same unrelated host xfs_scrub CPUAccounting warnings. Hardware
 acceptance remains outstanding; no videopi access, deployment, merge or monitoring.
+
+## Review round 3 fix
+
+Review: https://github.com/pepperhorn/visualz/pull/8#pullrequestreview-6127131743
+at `72bb284e3e2d23ece0800b2d22cfff4dc02ef633`.
+
+Boot preflight now rejects `upstream_kernel` unless explicitly disabled with `0`,
+including directives under filters and enabled entries followed by a disabled
+entry. This prevents implicit selection of `upstream/cmdline.txt`. The existing
+read-only installer check runs before apt or any target modification; the edit
+path repeats the same validation before staging files.
+
+Regression coverage exercises both CLI validation and editing against fixtures
+with root and upstream command-line files plus kernel/DTB filenames. Enabled,
+filtered, whitespace/comment and hexadecimal cases fail clearly with all fixture
+files unchanged. Explicit zero and commented-out enablement still permit the
+standard boot edit. All earlier regression tests remain passing.
+
+Orch-deslop removed an unnecessary mixed-type conversion from the new fixture and
+reviewed the five-line guard and guide prose. Verification rerun: ShellCheck and
+ruff clean, full pytest 156 passed and 3 display-dependent skips, deployment suite
+46 passed; systemd verification, Bash syntax/help and whitespace checks pass.
+Only the existing unrelated host xfs_scrub CPUAccounting warnings remain. No
+videopi access, deployment, merge or monitoring. Hardware acceptance stays open.

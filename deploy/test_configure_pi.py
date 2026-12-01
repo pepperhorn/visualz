@@ -207,3 +207,53 @@ def test_custom_cmdline_check_has_clear_error_and_no_side_effects(tmp_path):
     assert "use the default cmdline.txt" in result.stderr
     assert "Traceback" not in result.stderr
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == originals
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "upstream_kernel=1",
+        "[pi3]\nupstream_kernel = 1 # implicit prefix",
+        "upstream_kernel=0x1",
+        "[pi4]\nupstream_kernel=1\n[all]\nupstream_kernel=0",
+    ],
+)
+@pytest.mark.parametrize("check_only", [False, True])
+def test_upstream_kernel_rejection_preserves_both_command_lines(tmp_path, selection, check_only):
+    (tmp_path / "upstream").mkdir()
+    originals = {
+        "config.txt": f"[all]\n{selection}\n".encode(),
+        "cmdline.txt": b"root=default video=HDMI-A-1:1920x1080@60\n",
+        "upstream/cmdline.txt": b"root=upstream video=HDMI-A-1:1920x1080@60\n",
+        "upstream/kernel7.img": b"fixture kernel",
+        "upstream/bcm2709-rpi-2-b.dtb": b"fixture DTB",
+    }
+    for name, contents in originals.items():
+        (tmp_path / name).write_bytes(contents)
+    before = {
+        str(path.relative_to(tmp_path)): path.read_bytes()
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    }
+    result = subprocess.run(
+        [os.sys.executable, str(Path(module.__file__)), str(tmp_path)]
+        + (["--check"] if check_only else []),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "unsupported" in result.stderr
+    assert "disable upstream_kernel" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert {
+        str(path.relative_to(tmp_path)): path.read_bytes()
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    } == before
+
+
+def test_disabled_upstream_kernel_does_not_prevent_standard_boot_edits(tmp_path):
+    (tmp_path / "config.txt").write_text("[all]\n# upstream_kernel=1\nupstream_kernel = 0\n")
+    (tmp_path / "cmdline.txt").write_text("root=x\n")
+    module.configure(tmp_path)
+    assert module.HDMI_MODE in (tmp_path / "cmdline.txt").read_text()
