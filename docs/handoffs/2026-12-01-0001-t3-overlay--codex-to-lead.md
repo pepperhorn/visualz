@@ -7,7 +7,7 @@
 - **Branch:** orch/0001-t3-overlay
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-ff6c1914-9b17096db83c277b
 - **Base commit:** 67b08f9 (dispatch base)
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/10
 - **Port:** 5213 (no server started)
 - **Status:** blocked on caller/package wiring outside ownership; owned renderer work complete
 
@@ -53,7 +53,7 @@ All checks passed!
 16 passed, 1 warning in 0.86s (Xvfb overlay tests)
 ```
 
-A further full verification after normalizing licence line endings is recorded in the PR. Four headless skips require a display. All display-dependent coverage also passed in a combined Xvfb run: overlay, media ingest/GL, smoke and application-process tests, 28 passed. The sole Xvfb warning is pygame's upstream pkg_resources deprecation.
+A further full verification after normalizing licence line endings passed: 171 passed, 4 skipped in 11.97s. Four headless skips require a display. All display-dependent coverage also passed in a combined Xvfb run: overlay, media ingest/GL, smoke and application-process tests, 28 passed. The sole Xvfb warning is pygame's upstream pkg_resources deprecation.
 
 ## Decisions made
 
