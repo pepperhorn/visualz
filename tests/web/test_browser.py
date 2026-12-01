@@ -44,7 +44,9 @@ async def test_phone_editors_sync_camera_and_reconnect(api):
         )
         await page.get_by_role("button", name="Look", exact=True).click()
         await page.get_by_label("Colour depth", exact=True).fill("full")
-        async with page.expect_response("**/api/state"):
+        async with page.expect_response(
+            lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH"
+        ):
             await page.get_by_label("Colour depth", exact=True).press("Tab")
         assert store.get()["settings"]["look"]["colour_depth"] == "full"
         page.once("dialog", lambda dialog: dialog.accept("Custom"))
@@ -54,14 +56,18 @@ async def test_phone_editors_sync_camera_and_reconnect(api):
             .click()
         )
         await page.get_by_role("group", name="Custom", exact=True).wait_for()
-        async with page.expect_response("**/api/state"):
+        async with page.expect_response(
+            lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH"
+        ):
             await page.get_by_label("Palette", exact=True).select_option('"Custom"')
         assert store.get()["settings"]["look"]["palette"] == "Custom"
         await page.get_by_role("button", name="Overlays", exact=True).click()
         await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
         dialog = page.get_by_role("dialog")
         await dialog.get_by_label("Text", exact=True).first.fill("{{song}} live")
-        async with page.expect_response("**/api/overlays/lower-third"):
+        async with page.expect_response(
+            lambda r: r.url.endswith("/api/overlays/lower-third") and r.request.method == "PATCH"
+        ):
             await dialog.get_by_label("Text", exact=True).first.press("Tab")
         assert store.get()["overlays"]["lower-third"]["texts"][0]["text"] == "{{song}} live"
         await dialog.get_by_role("button", name="Close", exact=True).click()
@@ -81,7 +87,9 @@ async def test_phone_editors_sync_camera_and_reconnect(api):
         page.once("dialog", lambda dialog: dialog.accept("Crowd"))
         await page.get_by_role("button", name="New picture set", exact=True).click()
         await dialog.get_by_role("heading", name="Crowd", exact=True).wait_for()
-        async with page.expect_response("**/api/picture_sets/*"):
+        async with page.expect_response(
+            lambda r: "/api/picture_sets/" in r.url and r.request.method == "PATCH"
+        ):
             await dialog.get_by_role("button", name="Add item", exact=True).click()
         picture_set = next(iter(store.get()["picture_sets"].values()))
         assert (

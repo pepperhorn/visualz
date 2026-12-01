@@ -289,6 +289,18 @@
       .live-tag {
         color: var(--accent);
       }
+      .editor-controls {
+        position: sticky;
+        bottom: -20px;
+        background: #171c26;
+        padding: 12px 0;
+        z-index: 2;
+      }
+      #editor-notice {
+        padding: 12px;
+        border: 1px solid var(--accent);
+        white-space: pre-wrap;
+      }
     </style>
   </head>
   <body>
@@ -299,7 +311,8 @@
       </div>
       <div>
         <span id="connection" class="connection" role="status">Connecting…</span
-        ><br /><small id="fps">Stage status pending</small>
+        ><br /><small id="fps">Stage status pending</small
+        ><small id="save-status" role="status">Changes saved</small>
       </div>
     </header>
     <nav aria-label="Control sections" id="nav"></nav>
@@ -310,12 +323,17 @@
         <button data-slide="prev" aria-label="Previous overlay">← Prev</button
         ><button data-slide="next" aria-label="Next overlay">Next →</button
         ><button data-slide="clear">Clear overlay</button
-        ><button id="blackout" class="danger blackout" aria-pressed="false">
+        ><button
+          id="blackout"
+          data-blackout
+          class="danger blackout"
+          aria-pressed="false"
+        >
           Blackout
         </button>
       </div>
     </footer>
-    <dialog id="editor">
+    <dialog id="editor" aria-labelledby="editor-title">
       <div class="dialog-head row">
         <h2 id="editor-title">Edit</h2>
         <button id="close-editor">Close</button>
@@ -324,11 +342,22 @@
         Changes save automatically. Text supports {{band}}, {{song}} and your
         own variables. Channels use zero-based numbers.
       </p>
+      <small id="editor-save-status" role="status">Changes saved</small>
+      <div id="editor-notice" role="status" hidden></div>
       <div id="editor-fields"></div>
       <div id="editor-tools"></div>
+      <div class="editor-controls row" aria-label="Show controls">
+        <button data-slide="prev" aria-label="Previous overlay">← Prev</button>
+        <button data-slide="next" aria-label="Next overlay">Next →</button>
+        <button data-slide="clear">Clear overlay</button>
+        <button data-blackout class="danger blackout" aria-pressed="false">
+          Blackout
+        </button>
+      </div>
     </dialog>
     <script type="module">
-      export const copy = (value) => JSON.parse(JSON.stringify(value));
+      export const copy = (value) =>
+        value === undefined ? undefined : JSON.parse(JSON.stringify(value));
       export const uid = () =>
         "ui-" +
         (globalThis.crypto?.randomUUID?.() ||
@@ -479,13 +508,15 @@
           if (cls) n.className = cls;
           return n;
         };
-        const run = (fn) => async () => {
-          try {
-            await fn();
-          } catch (e) {
-            notify(e.message, true);
-          }
-        };
+        const run =
+          (fn) =>
+          async (...args) => {
+            try {
+              await fn(...args);
+            } catch (e) {
+              notify(e.message, true);
+            }
+          };
         const button = (text, fn, cls) => {
           const b = el("button", text, cls);
           b.type = "button";
@@ -493,6 +524,7 @@
           return b;
         };
         let state,
+          serverState,
           schemas,
           status = {},
           page = "Live",
@@ -500,13 +532,18 @@
           editing = null,
           noticeTimer;
         function notify(message, error = false) {
-          const n = $("notice");
-          n.textContent = message;
-          n.className = "notice" + (error ? " error" : "");
-          n.hidden = false;
+          for (const n of [$("notice"), $("editor-notice")]) {
+            n.textContent = message;
+            n.className =
+              (n.id === "notice" ? "notice " : "") + (error ? "error" : "");
+            n.hidden = false;
+          }
           clearTimeout(noticeTimer);
           noticeTimer = setTimeout(
-            () => (n.hidden = true),
+            () => {
+              $("notice").hidden = true;
+              $("editor-notice").hidden = true;
+            },
             error ? 12000 : 3500,
           );
         }
@@ -526,21 +563,164 @@
           onError: (e) => notify(e, true),
           onResult: () => notify("Stage accepted the request"),
         });
+        const pendingEdits = [];
+        let saveTail = Promise.resolve(),
+          saveFailed = false;
+        const at = (value, path) => path.reduce((v, key) => v?.[key], value);
+        function updateAt(value, path, apply) {
+          if (!path.length) return apply(copy(value));
+          const next = copy(value),
+            key = path[0];
+          next[key] = updateAt(next[key], path.slice(1), apply);
+          return next;
+        }
+        const nested = (path, value) =>
+          path.reduceRight((v, key) => ({ [key]: v }), value);
+        function project() {
+          for (const id of ["save-status", "editor-save-status"])
+            $(id).textContent = pendingEdits.length
+              ? "Saving…"
+              : saveFailed
+                ? "Save failed"
+                : "Changes saved";
+          state = copy(serverState);
+          for (const job of pendingEdits) {
+            if (
+              !["settings", "now_playing"].includes(job.path[0]) &&
+              !state[job.path[0]][job.path[1]]
+            )
+              continue;
+            state = updateAt(state, job.path, () => job.preview);
+          }
+        }
+        function edit(path, apply, replace = false) {
+          if (!connected)
+            throw Error("Stage disconnected. Changes were not sent.");
+          // An array is one server field; rebase each queued operation on its latest value.
+          const arrayIndex = path.findIndex((_, i) =>
+            Array.isArray(at(state, path.slice(0, i))),
+          );
+          if (arrayIndex >= 0) {
+            const suffix = path.slice(arrayIndex),
+              original = apply;
+            path = path.slice(0, arrayIndex);
+            apply = (value) => updateAt(value, suffix, original);
+          }
+          const job = {
+            path,
+            apply,
+            replace,
+            preview: apply(copy(at(state, path))),
+          };
+          pendingEdits.push(job);
+          project();
+          queueMicrotask(render);
+          const work = saveTail
+            .then(async () => {
+              if (!connected)
+                throw Error("Stage disconnected. Changes were not sent.");
+              const latest = await client.request("/api/state");
+              const value = job.apply(copy(at(latest, job.path)));
+              const collection = !["settings", "now_playing"].includes(
+                job.path[0],
+              );
+              const prefix = collection ? 2 : 0;
+              const endpoint = collection
+                ? `/api/${job.path[0]}/${job.path[1]}`
+                : "/api/state";
+              if (job.replace) {
+                const document = updateAt(
+                  at(latest, job.path.slice(0, prefix)),
+                  job.path.slice(prefix),
+                  () => value,
+                );
+                await client.request(endpoint, "PUT", document);
+              } else
+                await client.request(
+                  endpoint,
+                  "PATCH",
+                  nested(job.path.slice(prefix), value),
+                );
+              saveFailed = false;
+            })
+            .catch((error) => {
+              saveFailed = true;
+              throw error;
+            });
+          const settled = work.finally(async () => {
+            pendingEdits.splice(pendingEdits.indexOf(job), 1);
+            receive(await client.request("/api/state"));
+          });
+          saveTail = settled.catch(() => {});
+          return settled;
+        }
+        const setField = (path, value) => edit(path, () => value);
         async function patch(value) {
           if (!connected)
             throw Error("Stage disconnected. Changes were not sent.");
-          receive(await client.patch(value));
+          await client.patch(value);
         }
         function receive(value) {
-          state = value;
-          $("blackout").textContent = value.settings.blackout.enabled
-            ? "Restore stage"
-            : "Blackout";
-          $("blackout").setAttribute(
-            "aria-pressed",
-            String(value.settings.blackout.enabled),
-          );
+          serverState = value;
+          project();
+          for (const b of document.querySelectorAll("[data-blackout]")) {
+            b.textContent = state.settings.blackout.enabled
+              ? "Restore stage"
+              : "Blackout";
+            b.setAttribute(
+              "aria-pressed",
+              String(state.settings.blackout.enabled),
+            );
+          }
           render();
+        }
+        // Reconcile controls in place so unrelated broadcasts preserve focus and drafts.
+        function reconcile(parent, fresh) {
+          const wanted = [...fresh.childNodes];
+          wanted.forEach((node, index) => {
+            const key = node.nodeType === 1 ? node.dataset.key : null;
+            const current = key
+              ? [...parent.childNodes].find(
+                  (n) => n.nodeType === 1 && n.dataset.key === key,
+                )
+              : parent.childNodes[index];
+            if (
+              !current ||
+              current.nodeType !== node.nodeType ||
+              current.nodeName !== node.nodeName ||
+              (key && current.dataset.key !== key)
+            ) {
+              parent.insertBefore(node, parent.childNodes[index] || null);
+              return;
+            }
+            if (current !== parent.childNodes[index])
+              parent.insertBefore(current, parent.childNodes[index] || null);
+            if (node.nodeType === 3) {
+              if (current.data !== node.data) current.data = node.data;
+              return;
+            }
+            for (const attr of [...current.attributes])
+              if (!node.hasAttribute(attr.name))
+                current.removeAttribute(attr.name);
+            for (const attr of [...node.attributes])
+              if (current.getAttribute(attr.name) !== attr.value)
+                current.setAttribute(attr.name, attr.value);
+            current.onclick = node.onclick;
+            current.onchange = node.onchange;
+            if (current !== document.activeElement) {
+              if ("value" in node && current.value !== node.value)
+                current.value = node.value;
+              if ("checked" in node) current.checked = node.checked;
+            }
+            reconcile(current, node);
+            if (
+              current.tagName === "SELECT" &&
+              current !== document.activeElement
+            )
+              current.value = node.value;
+          });
+          while (parent.childNodes.length > wanted.length)
+            parent.lastChild.remove();
         }
         function telemetry(value) {
           const devicesChanged =
@@ -710,8 +890,9 @@
           };
           return fill(value, schema);
         }
-        function inputField(schema, value, path, onChange) {
+        function inputField(schema, value, path) {
           const wrap = el("div");
+          wrap.dataset.key = JSON.stringify(path);
           let actual = schema;
           if (schema.anyOf)
             actual =
@@ -720,36 +901,33 @@
           const type = Array.isArray(actual.type)
             ? actual.type.find((t) => t !== "null")
             : actual.type;
+          const set = (value) => setField(path, value);
           if (type === "object" && actual.properties) {
             const box = el("fieldset");
             box.append(el("legend", label(path.at(-1))));
-            if (value === null) {
+            if (value === null)
               box.append(
                 button("Add " + label(path.at(-1)), () =>
-                  onChange(formSeed(actual)),
+                  set(formSeed(actual, path.at(-1))),
                 ),
               );
-            } else
+            else
               for (const [key, child] of Object.entries(actual.properties)) {
-                if (key === "id") continue;
-                if (path.length === 1 && key === "camera") continue;
+                if (key === "id" || (path.length === 2 && key === "camera"))
+                  continue;
                 if (!(key in value)) {
                   box.append(
                     button("Add " + label(key), () =>
-                      onChange({ ...value, [key]: formSeed(child, key) }),
+                      setField([...path, key], formSeed(child, key)),
                     ),
                   );
                   continue;
                 }
-                box.append(
-                  inputField(child, value[key], [...path, key], (v) =>
-                    onChange({ ...value, [key]: v }),
-                  ),
-                );
+                box.append(inputField(child, value[key], [...path, key]));
               }
             if (schema.anyOf && value !== null)
               box.append(
-                button("Remove " + label(path.at(-1)), () => onChange(null)),
+                button("Remove " + label(path.at(-1)), () => set(null)),
               );
             wrap.append(box);
             return wrap;
@@ -759,39 +937,39 @@
             box.append(el("legend", label(path.at(-1))));
             value.forEach((item, i) => {
               const row = el("div");
-              row.append(
-                inputField(actual.items, item, [...path, String(i)], (v) => {
-                  const next = copy(value);
-                  next[i] = v;
-                  return onChange(next);
-                }),
-              );
+              row.dataset.key = JSON.stringify([...path, i]);
+              row.append(inputField(actual.items, item, [...path, i]));
               const actions = el("div", undefined, "row item-actions");
               actions.append(
                 button("Remove", () =>
-                  onChange(value.filter((_, n) => n !== i)),
+                  edit(path, (current) => current.filter((_, n) => n !== i)),
                 ),
-                button("↑", () => {
-                  if (i) {
-                    const next = copy(value);
-                    [next[i - 1], next[i]] = [next[i], next[i - 1]];
-                    return onChange(next);
-                  }
-                }),
+                button("↑", () =>
+                  edit(path, (current) => {
+                    if (i)
+                      [current[i - 1], current[i]] = [
+                        current[i],
+                        current[i - 1],
+                      ];
+                    return current;
+                  }),
+                ),
               );
               row.append(actions);
               box.append(row);
             });
             box.append(
               button("Add item", () =>
-                onChange([
-                  ...value,
-                  path.includes("auto_cycle")
+                edit(path, (current) => {
+                  const next = path.includes("auto_cycle")
                     ? Object.keys(state.settings.modes).find(
-                        (mode) => !value.includes(mode),
-                      ) || value[0]
-                    : formSeed(actual.items),
-                ]),
+                        (mode) => !current.includes(mode),
+                      )
+                    : formSeed(actual.items);
+                  if (next === undefined)
+                    throw Error("All modes are already selected.");
+                  return [...current, next];
+                }),
               ),
             );
             wrap.append(box);
@@ -806,20 +984,20 @@
             box.append(el("legend", label(path.at(-1))));
             for (const [key, item] of Object.entries(value)) {
               box.append(
-                inputField(
-                  actual.additionalProperties,
-                  item,
-                  [...path, key],
-                  (v) => onChange({ ...value, [key]: v }),
-                ),
+                inputField(actual.additionalProperties, item, [...path, key]),
               );
               if (path[0] !== "settings")
                 box.append(
-                  button("Remove " + key, () => {
-                    const next = copy(value);
-                    delete next[key];
-                    return onChange(next);
-                  }),
+                  button("Remove " + key, () =>
+                    edit(
+                      path,
+                      (current) => {
+                        delete current[key];
+                        return current;
+                      },
+                      true,
+                    ),
+                  ),
                 );
             }
             box.append(
@@ -828,10 +1006,10 @@
                 if (!key) return;
                 if (["__proto__", "constructor", "prototype"].includes(key))
                   throw Error("Choose another name");
-                return onChange({
-                  ...value,
-                  [key]: formSeed(actual.additionalProperties),
-                });
+                return setField(
+                  [...path, key],
+                  formSeed(actual.additionalProperties),
+                );
               }),
             );
             wrap.append(box);
@@ -841,6 +1019,20 @@
           field.append(el("span", label(path.at(-1))));
           const opts = actual.enum || choices(path, value);
           let input;
+          const save = (value) => {
+            if (path.includes("items") && path.at(-1) === "asset")
+              return edit(path.slice(0, -1), (item) => ({
+                ...item,
+                asset: value,
+                type:
+                  Object.values(state.assets).find(
+                    (asset) => asset.path === value,
+                  )?.kind === "clip"
+                    ? "clip"
+                    : "picture",
+              }));
+            return set(value);
+          };
           if (opts?.length) {
             input = el("select");
             const options = [...opts];
@@ -854,11 +1046,15 @@
               input.append(o);
             });
             input.value = JSON.stringify(value);
-            input.onchange = run(() => onChange(JSON.parse(input.value)));
-          } else if (type === "object" || type === "array") {
+            input.onchange = run((event) =>
+              save(JSON.parse(event.currentTarget.value)),
+            );
+          } else if (type === "object") {
             input = el("textarea");
             input.value = JSON.stringify(value, null, 2);
-            input.onchange = run(() => onChange(JSON.parse(input.value)));
+            input.onchange = run((event) =>
+              save(JSON.parse(event.currentTarget.value)),
+            );
           } else {
             input = el("input");
             input.type =
@@ -876,7 +1072,8 @@
             input.step = type === "integer" ? "1" : "any";
             if (actual.pattern) input.pattern = actual.pattern;
             if (actual.maxLength) input.maxLength = actual.maxLength;
-            input.onchange = run(() => {
+            input.onchange = run((event) => {
+              const input = event.currentTarget;
               if (!input.reportValidity()) return;
               let v =
                 input.type === "checkbox"
@@ -884,17 +1081,20 @@
                   : input.type === "number"
                     ? Number(input.value)
                     : input.value;
-              if (schema.anyOf) {
-                const constant = schema.anyOf.find((s) => s.const === v);
-                if (!constant && schema.anyOf.some((s) => s.type === "integer"))
-                  v = Number(v);
-              }
-              return onChange(v);
+              if (
+                schema.anyOf &&
+                !schema.anyOf.some((s) => s.const === v) &&
+                schema.anyOf.some((s) => s.type === "integer")
+              )
+                v = Number(v);
+              return save(v);
             });
           }
           input.setAttribute("aria-label", label(path.at(-1)));
           field.append(input);
           wrap.append(field);
+          if (schema.anyOf?.some((s) => s.type === "null") && type !== "object")
+            wrap.append(button("Unset " + label(path.at(-1)), () => set(null)));
           if (
             typeof value === "string" &&
             /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value)
@@ -906,25 +1106,26 @@
               "aria-label",
               label(path.at(-1)) + " colour picker",
             );
-            picker.onchange = run(() =>
-              onChange(
-                picker.value + (value.length === 9 ? value.slice(7) : ""),
+            picker.onchange = run((event) =>
+              set(
+                event.currentTarget.value +
+                  (value.length === 9 ? value.slice(7) : ""),
               ),
             );
             wrap.append(picker);
           }
-          if (schema.anyOf?.some((s) => s.const !== undefined)) {
-            const hint = el(
-              "small",
-              "Use " +
-                schema.anyOf
-                  .filter((s) => s.const !== undefined)
-                  .map((s) => s.const)
-                  .join(", ") +
-                " or a number.",
+          if (schema.anyOf?.some((s) => s.const !== undefined))
+            wrap.append(
+              el(
+                "small",
+                "Use " +
+                  schema.anyOf
+                    .filter((s) => s.const !== undefined)
+                    .map((s) => s.const)
+                    .join(", ") +
+                  " or a number.",
+              ),
             );
-            wrap.append(hint);
-          }
           return wrap;
         }
         function label(key) {
@@ -939,16 +1140,26 @@
                 schemas.settings.properties[key],
                 state.settings[key],
                 ["settings", key],
-                (value) => patch({ settings: { [key]: value } }),
               ),
             );
+        }
+        function previewURL(overlay) {
+          let hash = 2166136261;
+          const content = JSON.stringify([
+            overlay,
+            state.now_playing,
+            state.settings.theme,
+          ]);
+          for (let i = 0; i < content.length; i++)
+            hash = Math.imul(hash ^ content.charCodeAt(i), 16777619);
+          return `/api/overlays/${overlay.id}/preview?t=${(hash >>> 0).toString(16)}`;
         }
         function slides(parent) {
           const list = el("div", undefined, "grid");
           for (const overlay of ordered(state.overlays)) {
             const c = el("div", undefined, "slide card");
             const img = el("img");
-            img.src = `/api/overlays/${overlay.id}/preview?t=${encodeURIComponent(JSON.stringify([overlay, state.now_playing, state.settings.theme]))}`;
+            img.src = previewURL(overlay);
             img.alt = overlay.name + " preview";
             img.loading = "lazy";
             c.append(
@@ -966,8 +1177,7 @@
         }
         function render() {
           if (!state || !schemas) return;
-          const root = $("main");
-          root.replaceChildren();
+          const root = el("div");
           for (const b of $("nav").children)
             b.setAttribute("aria-pressed", String(b.textContent === page));
           root.append(el("h2", page));
@@ -987,12 +1197,9 @@
             modes.append(buttons);
             const now = card("Now playing", grid);
             now.append(
-              inputField(
-                schemas.now_playing,
-                state.now_playing,
-                ["now_playing"],
-                (value) => patch({ now_playing: value }),
-              ),
+              inputField(schemas.now_playing, state.now_playing, [
+                "now_playing",
+              ]),
             );
             const auto = card("Auto-cycle", root);
             settingsForm(auto, ["fade_seconds", "auto_cycle"]);
@@ -1118,12 +1325,15 @@
               row.append(el("h3", a.name || a.id), el("p", a.path, "hint"));
               if (a.warnings)
                 row.append(el("p", JSON.stringify(a.warnings), "hint"));
+              if (["image", "clip"].includes(a.kind))
+                row.append(
+                  button("Use as kaleido source", () =>
+                    patch({
+                      settings: { mode: "kaleido", source_asset: a.path },
+                    }),
+                  ),
+                );
               row.append(
-                button("Use as kaleido source", () =>
-                  patch({
-                    settings: { mode: "kaleido", source_asset: a.path },
-                  }),
-                ),
                 button("Reconvert original", () =>
                   client.command("media", "reconvert", { asset_id: a.id }),
                 ),
@@ -1159,6 +1369,7 @@
               ),
             );
           }
+          reconcile($("main"), root);
           if (editing) syncEditor();
         }
         const names = {
@@ -1280,24 +1491,16 @@
           editing.revision = revision;
           $("editor-title").textContent = value.name;
           const fields = $("editor-fields");
-          fields.replaceChildren(
-            inputField(
-              schemas[names[collection]],
-              value,
-              [collection],
-              async (next) => {
-                await client.request(`/api/${collection}/${id}`, "PUT", next);
-                state[collection][id] = next;
-                syncEditor();
-              },
-            ),
+          const freshFields = el("div");
+          freshFields.append(
+            inputField(schemas[names[collection]], value, [collection, id]),
           );
-          const tools = $("editor-tools");
-          tools.replaceChildren();
+          reconcile(fields, freshFields);
+          const tools = el("div");
           if (collection === "overlays") {
             const img = el("img", undefined, "preview");
             img.alt = "Saved overlay preview";
-            img.src = `/api/overlays/${id}/preview?t=${Date.now()}`;
+            img.src = previewURL(value);
             tools.append(img);
           }
           if (collection === "picture_sets") {
@@ -1306,19 +1509,11 @@
             c.hidden = !status.camera?.present;
             c.append(
               el("h3", "Camera"),
-              inputField(
-                schemas.picture_set.properties.camera,
-                value.camera,
-                ["camera"],
-                async (camera) => {
-                  await client.request(`/api/picture_sets/${id}`, "PATCH", {
-                    camera,
-                  });
-                  state.picture_sets[id].camera = camera;
-                  editing.revision = "";
-                  syncEditor();
-                },
-              ),
+              inputField(schemas.picture_set.properties.camera, value.camera, [
+                collection,
+                id,
+                "camera",
+              ]),
               button("Snap now", () =>
                 client.command("camera", "snap", { set_id: id }),
               ),
@@ -1334,6 +1529,7 @@
             c.append(img);
             tools.append(c);
           }
+          reconcile($("editor-tools"), tools);
         }
         function uploadControl(title, accept, upload) {
           const label = el("label", undefined, "field");
@@ -1341,7 +1537,8 @@
           const input = el("input");
           input.type = "file";
           input.accept = accept;
-          input.onchange = run(async () => {
+          input.onchange = run(async (event) => {
+            const input = event.currentTarget;
             const file = input.files[0];
             if (!file) return;
             input.disabled = true;
@@ -1407,13 +1604,14 @@
           b.onclick = run(() =>
             client.request("/api/overlays/" + b.dataset.slide, "POST"),
           );
-        $("blackout").onclick = run(() =>
-          patch({
-            settings: {
-              blackout: { enabled: !state?.settings.blackout.enabled },
-            },
-          }),
-        );
+        for (const blackout of document.querySelectorAll("[data-blackout]"))
+          blackout.onclick = run(() =>
+            patch({
+              settings: {
+                blackout: { enabled: !state?.settings.blackout.enabled },
+              },
+            }),
+          );
         $("close-editor").onclick = () => $("editor").close();
         $("editor").onclose = () => {
           editing = null;
