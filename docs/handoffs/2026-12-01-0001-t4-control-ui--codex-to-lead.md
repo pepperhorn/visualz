@@ -10,7 +10,7 @@
 - **Branch:** orch/0001-t4-control-ui
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-bc037c47-b6b9e50cba85092a
 - **Base commit:** dd408077f32a910a9935c6ff7cd2c61138c79b23
-- **PR:** pending creation; branch will be pushed as a draft
+- **PR:** https://github.com/pepperhorn/visualz/pull/9 (draft)
 - **Port:** 5214 (no persistent server left running)
 - **Status:** closed
 
@@ -88,6 +88,6 @@ Orch-deslop: removed an unused connection flag and a redundant browser test oper
 ## Return
 
 - **Outcome:** control-side implementation complete; ready for independent review and worker integration.
-- **Commits:** dispatch acknowledgement 63c8d74; implementation and return on this branch.
+- **Commits:** dispatch acknowledgement 63c8d74; implementation and return 2ce0e08; subsequent documentation commit records the PR URL.
 - **Follow-ups:** review the draft PR; integrate with T2/T3 and verify preview context and real hardware criteria before deployment.
 - **For GBrain (lead to promote):** packaged web assets currently include only index.html; keep static assets inline or update packaging when splitting files. The preview seam needs a source for theme and uploaded-asset context.
