@@ -1,12 +1,1434 @@
-<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>visualz · scaffold</title><body><h1>visualz</h1><p id="connection">Connecting…</p>
-<pre id="state"></pre><script>
-function connect() {
- const ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws`);
- ws.onopen=()=>document.getElementById('connection').textContent='Connected';
- ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.type==='state')
- document.getElementById('state').textContent=JSON.stringify(m.state,null,2)};
- ws.onclose=()=>{document.getElementById('connection').textContent='Reconnecting…';setTimeout(connect,1000)};
-} connect();
-</script></body></html>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Visualz · Show control</title>
+    <style>
+      :root {
+        font-family: system-ui, sans-serif;
+        color: #f2f3f7;
+        background: #101218;
+        --accent: #bafd63;
+        --panel: #1b1f29;
+        --line: #353c4c;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+        background: #252b38;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        min-height: 44px;
+        padding: 10px;
+        max-width: 100%;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:hover,
+      button[aria-pressed="true"] {
+        border-color: var(--accent);
+      }
+      button[aria-pressed="true"] {
+        color: var(--accent);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: wait;
+      }
+      a {
+        color: var(--accent);
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0 0 14px;
+      }
+      h1 {
+        font-size: 22px;
+        letter-spacing: 0.12em;
+      }
+      h2 {
+        font-size: 20px;
+      }
+      h3 {
+        font-size: 16px;
+      }
+      header {
+        padding: 18px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        border-bottom: 1px solid var(--line);
+      }
+      header small {
+        display: block;
+        color: #b9c0d0;
+        margin-top: 5px;
+      }
+      .connection {
+        font-size: 13px;
+      }
+      nav {
+        display: flex;
+        gap: 6px;
+        overflow-x: auto;
+        padding: 12px;
+        position: sticky;
+        top: 0;
+        background: #101218;
+        z-index: 2;
+      }
+      nav button {
+        white-space: nowrap;
+      }
+      main {
+        max-width: 1120px;
+        margin: auto;
+        padding: 12px 16px 180px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+        gap: 16px;
+      }
+      .card,
+      fieldset {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 16px;
+        margin: 0 0 16px;
+        min-width: 0;
+      }
+      legend {
+        color: #c9d0df;
+        padding: 0 6px;
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .row > * {
+        min-width: 0;
+      }
+      .stack {
+        display: grid;
+        gap: 10px;
+      }
+      label.field {
+        display: grid;
+        gap: 6px;
+        font-size: 14px;
+        margin-bottom: 12px;
+      }
+      label.check {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      input:not([type="checkbox"]),
+      select,
+      textarea {
+        width: 100%;
+      }
+      input[type="checkbox"] {
+        width: 22px;
+        height: 22px;
+        min-height: 22px;
+        accent-color: var(--accent);
+      }
+      textarea {
+        min-height: 100px;
+        font-family: monospace;
+      }
+      small,
+      .muted {
+        color: #aab4c7;
+      }
+      .mode-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .mode-grid button {
+        padding: 18px 8px;
+        text-transform: capitalize;
+      }
+      .slide {
+        display: grid;
+        gap: 8px;
+      }
+      .slide img,
+      .preview {
+        width: 100%;
+        aspect-ratio: 16/9;
+        object-fit: contain;
+        background: #080a10;
+        border-radius: 6px;
+      }
+      .slide button {
+        width: 100%;
+      }
+      .list {
+        display: grid;
+        gap: 12px;
+      }
+      .toolbar {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        background: #161a24;
+        border-top: 1px solid var(--line);
+        padding: 10px max(12px, env(safe-area-inset-right))
+          max(10px, env(safe-area-inset-bottom));
+        z-index: 3;
+      }
+      .toolbar .row {
+        justify-content: center;
+      }
+      .danger {
+        background: #602936;
+        border-color: #a34b60;
+      }
+      .blackout {
+        font-weight: 750;
+        min-width: 135px;
+      }
+      .notice {
+        position: fixed;
+        top: 82px;
+        right: 12px;
+        left: 12px;
+        max-width: 700px;
+        margin: auto;
+        z-index: 5;
+        padding: 14px;
+        background: #243b25;
+        border: 1px solid #8bca69;
+        border-radius: 8px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .notice.error {
+        background: #542432;
+        border-color: #ed8b9f;
+      }
+      .notice[hidden],
+      [hidden] {
+        display: none !important;
+      }
+      dialog {
+        color: inherit;
+        background: #171c26;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        width: min(760px, 96vw);
+        max-height: 90dvh;
+        padding: 20px;
+      }
+      dialog::backdrop {
+        background: #000b;
+      }
+      .dialog-head {
+        position: sticky;
+        top: -20px;
+        background: #171c26;
+        padding: 10px 0;
+        z-index: 1;
+      }
+      meter {
+        width: 100%;
+        height: 22px;
+        accent-color: var(--accent);
+      }
+      pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      details {
+        margin: 12px 0;
+      }
+      summary {
+        cursor: pointer;
+        padding: 12px 0;
+      }
+      input:focus,
+      select:focus,
+      textarea:focus,
+      button:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      .swatch {
+        width: 55px !important;
+      }
+      .item-actions {
+        margin-bottom: 12px;
+      }
+      .hint {
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .live-tag {
+        color: var(--accent);
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>VISUALZ</h1>
+        <small>Live show control</small>
+      </div>
+      <div>
+        <span id="connection" class="connection" role="status">Connecting…</span
+        ><br /><small id="fps">Stage status pending</small>
+      </div>
+    </header>
+    <nav aria-label="Control sections" id="nav"></nav>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <main id="main"><p>Connecting to your stage…</p></main>
+    <footer class="toolbar">
+      <div class="row">
+        <button data-slide="prev" aria-label="Previous overlay">← Prev</button
+        ><button data-slide="next" aria-label="Next overlay">Next →</button
+        ><button data-slide="clear">Clear overlay</button
+        ><button id="blackout" class="danger blackout" aria-pressed="false">
+          Blackout
+        </button>
+      </div>
+    </footer>
+    <dialog id="editor">
+      <div class="dialog-head row">
+        <h2 id="editor-title">Edit</h2>
+        <button id="close-editor">Close</button>
+      </div>
+      <p class="hint">
+        Changes save automatically. Text supports {{band}}, {{song}} and your
+        own variables. Channels use zero-based numbers.
+      </p>
+      <div id="editor-fields"></div>
+      <div id="editor-tools"></div>
+    </dialog>
+    <script type="module">
+      export const copy = (value) => JSON.parse(JSON.stringify(value));
+      export const uid = () =>
+        "ui-" +
+        (globalThis.crypto?.randomUUID?.() ||
+          `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+      export const ordered = (values) =>
+        Object.values(values).sort(
+          (a, b) => (a.order || 0) - (b.order || 0) || a.id.localeCompare(b.id),
+        );
+      export function seed(schema) {
+        if ("const" in schema) return schema.const;
+        if (schema.enum) return schema.enum[0];
+        if (schema.anyOf)
+          return seed(schema.anyOf.find((s) => s.type !== "null"));
+        const type = Array.isArray(schema.type) ? schema.type[0] : schema.type;
+        if (type === "object")
+          return Object.fromEntries(
+            (schema.required || []).map((k) => [k, seed(schema.properties[k])]),
+          );
+        if (type === "array")
+          return Array.from({ length: schema.minItems || 0 }, () =>
+            seed(schema.items),
+          );
+        if (type === "boolean") return false;
+        if (type === "number" || type === "integer")
+          return Math.max(0, schema.minimum || 0);
+        if (type === "null") return null;
+        if (
+          schema.pattern?.startsWith("^(#") ||
+          schema.pattern?.startsWith("^#")
+        )
+          return "#ffffff";
+        return "";
+      }
+      export class ControlClient {
+        constructor({
+          onState,
+          onTelemetry,
+          onConnection,
+          onError,
+          onResult,
+          Socket = globalThis.WebSocket,
+          fetcher = globalThis.fetch.bind(globalThis),
+          location = globalThis.location,
+          timer = globalThis.setTimeout.bind(globalThis),
+        }) {
+          Object.assign(this, {
+            onState,
+            onTelemetry,
+            onConnection,
+            onError,
+            onResult,
+            Socket,
+            fetcher,
+            location,
+            timer,
+          });
+          this.attempt = 0;
+          this.pending = new Set();
+        }
+        connect() {
+          this.onConnection(false);
+          const ws = (this.ws = new this.Socket(
+            `${this.location.protocol === "https:" ? "wss:" : "ws:"}//${this.location.host}/ws`,
+          ));
+          ws.onopen = () => {
+            this.attempt = 0;
+          };
+          ws.onmessage = (event) => {
+            const msg = JSON.parse(event.data);
+            if (msg.type === "state") {
+              this.onState(msg.state);
+              this.onConnection(true);
+            }
+            if (msg.type === "telemetry") this.onTelemetry(msg);
+            if (msg.type === "error") {
+              this.pending.delete(msg.id);
+              this.onError(msg.error);
+            }
+            if (msg.type === "command_result" && this.pending.delete(msg.id)) {
+              if (msg.error) this.onError(msg.error);
+              else this.onResult(msg);
+            }
+          };
+          ws.onclose = () => {
+            if (this.ws !== ws) return;
+            this.onConnection(false);
+            if (this.pending.size)
+              this.onError(
+                "Connection lost. A command may have run; check the stage before retrying.",
+              );
+            this.pending.clear();
+            this.timer(
+              () => this.connect(),
+              Math.min(10000, 500 * 2 ** this.attempt++),
+            );
+          };
+          ws.onerror = () => ws.close();
+        }
+        async request(path, method = "GET", body) {
+          const raw = body instanceof FormData || body instanceof Blob;
+          const response = await this.fetcher(path, {
+            method,
+            headers:
+              body !== undefined && !raw
+                ? { "Content-Type": "application/json" }
+                : {},
+            body:
+              body === undefined
+                ? undefined
+                : raw
+                  ? body
+                  : JSON.stringify(body),
+          });
+          if (!response.ok) {
+            const message = await response.text();
+            let error;
+            try {
+              error = JSON.parse(message).error;
+            } catch {
+              error = message;
+            }
+            throw Error(error || `Request failed (${response.status})`);
+          }
+          return response.json();
+        }
+        patch(patch) {
+          return this.request("/api/state", "PATCH", patch);
+        }
+        command(target, name, args = {}) {
+          if (this.ws?.readyState !== 1)
+            throw Error(
+              "Stage disconnected. Reconnect before sending commands.",
+            );
+          const id = uid();
+          this.pending.add(id);
+          this.ws.send(
+            JSON.stringify({ type: "command", id, target, name, args }),
+          );
+          return id;
+        }
+      }
+
+      if (typeof document !== "undefined") {
+        const $ = (id) => document.getElementById(id);
+        const el = (tag, text, cls) => {
+          const n = document.createElement(tag);
+          if (text !== undefined) n.textContent = text;
+          if (cls) n.className = cls;
+          return n;
+        };
+        const run = (fn) => async () => {
+          try {
+            await fn();
+          } catch (e) {
+            notify(e.message, true);
+          }
+        };
+        const button = (text, fn, cls) => {
+          const b = el("button", text, cls);
+          b.type = "button";
+          b.onclick = run(fn);
+          return b;
+        };
+        let state,
+          schemas,
+          status = {},
+          page = "Live",
+          connected = false,
+          editing = null,
+          noticeTimer;
+        function notify(message, error = false) {
+          const n = $("notice");
+          n.textContent = message;
+          n.className = "notice" + (error ? " error" : "");
+          n.hidden = false;
+          clearTimeout(noticeTimer);
+          noticeTimer = setTimeout(
+            () => (n.hidden = true),
+            error ? 12000 : 3500,
+          );
+        }
+        const client = new ControlClient({
+          onState: receive,
+          onTelemetry: telemetry,
+          onConnection: (online) => {
+            connected = online;
+            $("connection").textContent = online
+              ? "● Connected"
+              : "○ Reconnecting…";
+            if (!online) {
+              $("fps").textContent = "Meter offline";
+              if ($("level")) $("level").value = 0;
+            }
+          },
+          onError: (e) => notify(e, true),
+          onResult: () => notify("Stage accepted the request"),
+        });
+        async function patch(value) {
+          if (!connected)
+            throw Error("Stage disconnected. Changes were not sent.");
+          receive(await client.patch(value));
+        }
+        function receive(value) {
+          state = value;
+          $("blackout").textContent = value.settings.blackout.enabled
+            ? "Restore stage"
+            : "Blackout";
+          $("blackout").setAttribute(
+            "aria-pressed",
+            String(value.settings.blackout.enabled),
+          );
+          render();
+        }
+        function telemetry(value) {
+          const devicesChanged =
+            JSON.stringify([status.audio?.devices, status.camera?.devices]) !==
+            JSON.stringify([value.audio?.devices, value.camera?.devices]);
+          if (value.media?.error && value.media.error !== status.media?.error)
+            notify(value.media.error, true);
+          status = value;
+          if (devicesChanged) {
+            if (editing) editing.revision = "";
+            render();
+          }
+          const s = value.stage || {};
+          $("fps").textContent =
+            `${s.fps == null ? "—" : Number(s.fps).toFixed(1)} fps · ${s.hardware_profile || "profile pending"}`;
+          const level = $("level");
+          if (level) {
+            level.value = Math.max(
+              0,
+              Math.min(1, value.audio?.levels?.level || 0),
+            );
+            $("audio-status").textContent = value.audio?.devices?.length
+              ? "Signal level"
+              : "No capture device reported";
+          }
+          const camera = $("camera-controls");
+          if (camera) camera.hidden = !value.camera?.present;
+          const photo = $("camera-photo");
+          if (photo) photo.hidden = !value.camera?.latest;
+          if (photo && value.camera?.latest) {
+            photo.hidden = false;
+            const src = `/api/stage/image/${encodeURIComponent(value.camera.latest)}`;
+            if (
+              photo.dataset.source !== src ||
+              Date.now() - Number(photo.dataset.at || 0) > 2000
+            ) {
+              photo.src = src + "?t=" + Date.now();
+              photo.dataset.source = src;
+              photo.dataset.at = Date.now();
+            }
+          }
+          const problems = $("problems");
+          if (problems) renderProblems(problems);
+        }
+        function card(title, parent) {
+          const c = el("section", undefined, "card");
+          c.append(el("h2", title));
+          parent.append(c);
+          return c;
+        }
+        function choices(path, value) {
+          const key = path.at(-1);
+          if (
+            key === "mode" ||
+            (path.includes("auto_cycle") && path.at(-2) === "modes")
+          )
+            return Object.keys(state.settings.modes);
+          if (key === "palette") return Object.keys(state.settings.palettes);
+          if (key === "font")
+            return [
+              "Poppins",
+              "Press Start 2P",
+              "VT323",
+              "Silkscreen",
+              "Pixelify Sans",
+              "Anton",
+              "Bebas Neue",
+              "Archivo Black",
+              "Rubik Mono One",
+              "Monoton",
+              "Shrikhand",
+              "Righteous",
+              "Bungee",
+              "Bungee Shade",
+              "Inter",
+              "Space Grotesk",
+              "Space Mono",
+            ];
+          if (key === "picture_set")
+            return [null, ...Object.keys(state.picture_sets)];
+          if (key === "device")
+            return [
+              null,
+              ...(
+                status[path.includes("audio") ? "audio" : "camera"]?.devices ||
+                []
+              ).map((d) => d.id),
+              ...(value ? [value] : []),
+            ];
+          if (key === "asset" || key === "source_asset" || key === "font_asset")
+            return [
+              ...(key !== "asset" ? [null] : []),
+              ...Object.values(state.assets)
+                .filter((a) =>
+                  key === "font_asset"
+                    ? a.kind === "font"
+                    : path.includes("logo")
+                      ? ["image", "logo"].includes(a.kind)
+                      : ["image", "clip"].includes(a.kind),
+                )
+                .map((a) => a.path),
+            ];
+          return null;
+        }
+        function choiceLabel(path, value) {
+          const key = path.at(-1);
+          if (key === "device") {
+            const device = (
+              status[path.includes("audio") ? "audio" : "camera"]?.devices || []
+            ).find((d) => d.id === value);
+            if (device)
+              return (
+                device.name +
+                (device.channels ? ` · ${device.channels} channels` : "")
+              );
+          }
+          if (key === "picture_set")
+            return state.picture_sets[value]?.name || value;
+          const asset = Object.values(state.assets).find(
+            (a) => a.path === value,
+          );
+          return asset ? asset.name : String(value);
+        }
+        function formSeed(schema, field) {
+          const value = seed(schema);
+          const fill = (value, s) => {
+            if (s.anyOf) s = s.anyOf.find((v) => v.type !== "null");
+            if (s.pattern?.startsWith("^assets/")) {
+              const asset = Object.values(state.assets).find((a) =>
+                field === "font_asset"
+                  ? a.kind === "font"
+                  : field === "logo"
+                    ? ["image", "logo"].includes(a.kind)
+                    : ["image", "clip"].includes(a.kind),
+              );
+              if (!asset) throw Error("Upload an asset first.");
+              return asset.path;
+            }
+            if (s.properties && value)
+              for (const key of Object.keys(value))
+                value[key] =
+                  key === "font"
+                    ? "Poppins"
+                    : fill(value[key], s.properties[key]);
+            if (s.properties?.text && s.properties?.font)
+              Object.assign(value, {
+                text: "New text",
+                font: "Poppins",
+                size: 48,
+                colour: "@text",
+              });
+            if (s.properties?.corner && s.properties?.opacity)
+              Object.assign(value, {
+                corner: "bottom-right",
+                size: 160,
+                margin: 24,
+                opacity: 1,
+              });
+            if (s.properties?.asset && s.properties?.type && value.asset) {
+              value.type =
+                Object.values(state.assets).find((a) => a.path === value.asset)
+                  ?.kind === "clip"
+                  ? "clip"
+                  : "picture";
+            }
+            return value;
+          };
+          return fill(value, schema);
+        }
+        function inputField(schema, value, path, onChange) {
+          const wrap = el("div");
+          let actual = schema;
+          if (schema.anyOf)
+            actual =
+              schema.anyOf.find((s) => s.type === typeof value) ||
+              schema.anyOf.find((s) => s.type !== "null");
+          const type = Array.isArray(actual.type)
+            ? actual.type.find((t) => t !== "null")
+            : actual.type;
+          if (type === "object" && actual.properties) {
+            const box = el("fieldset");
+            box.append(el("legend", label(path.at(-1))));
+            if (value === null) {
+              box.append(
+                button("Add " + label(path.at(-1)), () =>
+                  onChange(formSeed(actual)),
+                ),
+              );
+            } else
+              for (const [key, child] of Object.entries(actual.properties)) {
+                if (key === "id") continue;
+                if (path.length === 1 && key === "camera") continue;
+                if (!(key in value)) {
+                  box.append(
+                    button("Add " + label(key), () =>
+                      onChange({ ...value, [key]: formSeed(child, key) }),
+                    ),
+                  );
+                  continue;
+                }
+                box.append(
+                  inputField(child, value[key], [...path, key], (v) =>
+                    onChange({ ...value, [key]: v }),
+                  ),
+                );
+              }
+            if (schema.anyOf && value !== null)
+              box.append(
+                button("Remove " + label(path.at(-1)), () => onChange(null)),
+              );
+            wrap.append(box);
+            return wrap;
+          }
+          if (type === "array") {
+            const box = el("fieldset");
+            box.append(el("legend", label(path.at(-1))));
+            value.forEach((item, i) => {
+              const row = el("div");
+              row.append(
+                inputField(actual.items, item, [...path, String(i)], (v) => {
+                  const next = copy(value);
+                  next[i] = v;
+                  return onChange(next);
+                }),
+              );
+              const actions = el("div", undefined, "row item-actions");
+              actions.append(
+                button("Remove", () =>
+                  onChange(value.filter((_, n) => n !== i)),
+                ),
+                button("↑", () => {
+                  if (i) {
+                    const next = copy(value);
+                    [next[i - 1], next[i]] = [next[i], next[i - 1]];
+                    return onChange(next);
+                  }
+                }),
+              );
+              row.append(actions);
+              box.append(row);
+            });
+            box.append(
+              button("Add item", () =>
+                onChange([
+                  ...value,
+                  path.includes("auto_cycle")
+                    ? Object.keys(state.settings.modes).find(
+                        (mode) => !value.includes(mode),
+                      ) || value[0]
+                    : formSeed(actual.items),
+                ]),
+              ),
+            );
+            wrap.append(box);
+            return wrap;
+          }
+          if (
+            type === "object" &&
+            actual.additionalProperties &&
+            actual.additionalProperties !== true
+          ) {
+            const box = el("fieldset");
+            box.append(el("legend", label(path.at(-1))));
+            for (const [key, item] of Object.entries(value)) {
+              box.append(
+                inputField(
+                  actual.additionalProperties,
+                  item,
+                  [...path, key],
+                  (v) => onChange({ ...value, [key]: v }),
+                ),
+              );
+              if (path[0] !== "settings")
+                box.append(
+                  button("Remove " + key, () => {
+                    const next = copy(value);
+                    delete next[key];
+                    return onChange(next);
+                  }),
+                );
+            }
+            box.append(
+              button("Add named entry", () => {
+                const key = prompt("Name");
+                if (!key) return;
+                if (["__proto__", "constructor", "prototype"].includes(key))
+                  throw Error("Choose another name");
+                return onChange({
+                  ...value,
+                  [key]: formSeed(actual.additionalProperties),
+                });
+              }),
+            );
+            wrap.append(box);
+            return wrap;
+          }
+          const field = el("label", undefined, "field");
+          field.append(el("span", label(path.at(-1))));
+          const opts = actual.enum || choices(path, value);
+          let input;
+          if (opts?.length) {
+            input = el("select");
+            const options = [...opts];
+            if (!options.includes(value)) options.push(value);
+            options.forEach((v) => {
+              const o = el(
+                "option",
+                v === null ? "None / automatic" : choiceLabel(path, v),
+              );
+              o.value = JSON.stringify(v);
+              input.append(o);
+            });
+            input.value = JSON.stringify(value);
+            input.onchange = run(() => onChange(JSON.parse(input.value)));
+          } else if (type === "object" || type === "array") {
+            input = el("textarea");
+            input.value = JSON.stringify(value, null, 2);
+            input.onchange = run(() => onChange(JSON.parse(input.value)));
+          } else {
+            input = el("input");
+            input.type =
+              type === "boolean"
+                ? "checkbox"
+                : !schema.anyOf && (type === "number" || type === "integer")
+                  ? "number"
+                  : "text";
+            if (input.type === "checkbox") {
+              input.checked = value;
+              field.classList.add("check");
+            } else input.value = value ?? "";
+            if (actual.minimum !== undefined) input.min = actual.minimum;
+            if (actual.maximum !== undefined) input.max = actual.maximum;
+            input.step = type === "integer" ? "1" : "any";
+            if (actual.pattern) input.pattern = actual.pattern;
+            if (actual.maxLength) input.maxLength = actual.maxLength;
+            input.onchange = run(() => {
+              if (!input.reportValidity()) return;
+              let v =
+                input.type === "checkbox"
+                  ? input.checked
+                  : input.type === "number"
+                    ? Number(input.value)
+                    : input.value;
+              if (schema.anyOf) {
+                const constant = schema.anyOf.find((s) => s.const === v);
+                if (!constant && schema.anyOf.some((s) => s.type === "integer"))
+                  v = Number(v);
+              }
+              return onChange(v);
+            });
+          }
+          input.setAttribute("aria-label", label(path.at(-1)));
+          field.append(input);
+          wrap.append(field);
+          if (
+            typeof value === "string" &&
+            /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value)
+          ) {
+            const picker = el("input", undefined, "swatch");
+            picker.type = "color";
+            picker.value = value.slice(0, 7);
+            picker.setAttribute(
+              "aria-label",
+              label(path.at(-1)) + " colour picker",
+            );
+            picker.onchange = run(() =>
+              onChange(
+                picker.value + (value.length === 9 ? value.slice(7) : ""),
+              ),
+            );
+            wrap.append(picker);
+          }
+          if (schema.anyOf?.some((s) => s.const !== undefined)) {
+            const hint = el(
+              "small",
+              "Use " +
+                schema.anyOf
+                  .filter((s) => s.const !== undefined)
+                  .map((s) => s.const)
+                  .join(", ") +
+                " or a number.",
+            );
+            wrap.append(hint);
+          }
+          return wrap;
+        }
+        function label(key) {
+          return String(key)
+            .replaceAll("_", " ")
+            .replace(/^./, (s) => s.toUpperCase());
+        }
+        function settingsForm(parent, keys) {
+          for (const key of keys)
+            parent.append(
+              inputField(
+                schemas.settings.properties[key],
+                state.settings[key],
+                ["settings", key],
+                (value) => patch({ settings: { [key]: value } }),
+              ),
+            );
+        }
+        function slides(parent) {
+          const list = el("div", undefined, "grid");
+          for (const overlay of ordered(state.overlays)) {
+            const c = el("div", undefined, "slide card");
+            const img = el("img");
+            img.src = `/api/overlays/${overlay.id}/preview?t=${encodeURIComponent(JSON.stringify([overlay, state.now_playing, state.settings.theme]))}`;
+            img.alt = overlay.name + " preview";
+            img.loading = "lazy";
+            c.append(
+              img,
+              button(
+                (state.active_overlay === overlay.id ? "● " : "") +
+                  overlay.name,
+                () =>
+                  client.request(`/api/overlays/${overlay.id}/live`, "POST"),
+              ),
+            );
+            list.append(c);
+          }
+          parent.append(list);
+        }
+        function render() {
+          if (!state || !schemas) return;
+          const root = $("main");
+          root.replaceChildren();
+          for (const b of $("nav").children)
+            b.setAttribute("aria-pressed", String(b.textContent === page));
+          root.append(el("h2", page));
+          if (page === "Live") {
+            const grid = el("div", undefined, "grid");
+            root.append(grid);
+            const modes = card("Visual mode", grid);
+            const buttons = el("div", undefined, "mode-grid");
+            for (const mode of Object.keys(state.settings.modes)) {
+              const b = button(mode, () => patch({ settings: { mode } }));
+              b.setAttribute(
+                "aria-pressed",
+                String(state.settings.mode === mode),
+              );
+              buttons.append(b);
+            }
+            modes.append(buttons);
+            const now = card("Now playing", grid);
+            now.append(
+              inputField(
+                schemas.now_playing,
+                state.now_playing,
+                ["now_playing"],
+                (value) => patch({ now_playing: value }),
+              ),
+            );
+            const auto = card("Auto-cycle", root);
+            settingsForm(auto, ["fade_seconds", "auto_cycle"]);
+            root.append(el("h2", "Overlay slides"));
+            slides(root);
+            const gallery = card("Gallery cue", root);
+            gallery.append(
+              button("Previous picture", () =>
+                client.command("gallery", "prev"),
+              ),
+              button("Next picture", () => client.command("gallery", "next")),
+            );
+          }
+          if (page === "Look") {
+            settingsForm(root, [
+              "look",
+              "theme",
+              "palettes",
+              "modes",
+              "source_asset",
+              "picture_set",
+            ]);
+            root.append(
+              el(
+                "p",
+                "Mode parameters follow the stage mode contract. Palette colours accept hex with optional alpha; overlay colours also accept @primary, @accent, @text and @background.",
+                "hint",
+              ),
+            );
+          }
+          if (page === "Audio") {
+            const c = card("Input signal", root);
+            const m = el("meter");
+            m.id = "level";
+            m.min = 0;
+            m.max = 1;
+            m.value = status.audio?.levels?.level || 0;
+            m.setAttribute("aria-label", "Audio input level");
+            const s = el("small", "Waiting for signal");
+            s.id = "audio-status";
+            c.append(
+              m,
+              s,
+              button("Refresh devices", () =>
+                client.command("audio", "refresh_devices"),
+              ),
+            );
+            root.append(
+              el(
+                "p",
+                "Channels are zero-based: 0 is input 1, 1 is input 2.",
+                "hint",
+              ),
+            );
+            settingsForm(root, ["audio"]);
+          }
+          if (page === "Overlays") {
+            root.append(
+              button("New template", () => create("overlays")),
+              uploadControl(
+                "Import overlay ZIP",
+                "application/zip",
+                async (file) => {
+                  await client.request("/api/overlays/import", "POST", file);
+                  notify("Template imported");
+                },
+              ),
+            );
+            collectionList(root, "overlays");
+            root.append(
+              button("Reload hand-edited files", () =>
+                client.command("overlays", "reload"),
+              ),
+            );
+            const problems = card("Hand-edited files", root);
+            problems.id = "problems";
+            renderProblems(problems);
+          }
+          if (page === "Scenes") {
+            root.append(button("Save current scene", () => create("scenes")));
+            collectionList(root, "scenes");
+          }
+          if (page === "Assets") {
+            const uploads = card("Upload media", root);
+            uploads.append(
+              el(
+                "p",
+                "Clips convert to a small silent loop; clips over 60 seconds are trimmed. Logos can be images or loops up to 10 seconds. Originals are kept.",
+                "hint",
+              ),
+            );
+            for (const [kind, accept] of [
+              ["image", "image/jpeg,image/png,image/webp"],
+              ["logo", "image/*,video/mp4,video/webm"],
+              ["clip", "video/mp4,video/webm,image/gif"],
+              ["font", ".ttf,.otf"],
+            ])
+              uploads.append(
+                uploadControl("Upload " + kind, accept, async (file) => {
+                  const form = new FormData();
+                  form.append("file", file);
+                  const asset = await client.request(
+                    "/api/assets?kind=" + kind,
+                    "POST",
+                    form,
+                  );
+                  notify(
+                    "Uploaded " +
+                      file.name +
+                      (asset.warnings?.length
+                        ? " · " + asset.warnings.join(" · ")
+                        : ""),
+                  );
+                }),
+              );
+            root.append(
+              button("New picture set", () => create("picture_sets")),
+            );
+            collectionList(root, "picture_sets");
+            const c = card("Media library", root);
+            for (const a of Object.values(state.assets)) {
+              const row = el("div", undefined, "card");
+              row.append(el("h3", a.name || a.id), el("p", a.path, "hint"));
+              if (a.warnings)
+                row.append(el("p", JSON.stringify(a.warnings), "hint"));
+              row.append(
+                button("Use as kaleido source", () =>
+                  patch({
+                    settings: { mode: "kaleido", source_asset: a.path },
+                  }),
+                ),
+                button("Reconvert original", () =>
+                  client.command("media", "reconvert", { asset_id: a.id }),
+                ),
+                button("Delete asset", async () => {
+                  if (confirm("Delete this asset?"))
+                    await client.request("/api/assets/" + a.id, "DELETE");
+                }),
+              );
+              c.append(row);
+            }
+          }
+          if (page === "System") {
+            settingsForm(root, ["stage", "hardware_profile", "blackout"]);
+            root.append(
+              el(
+                "p",
+                "Auto resolution uses the detected hardware profile. Restart the stage after changing output dimensions.",
+                "hint",
+              ),
+            );
+            const c = card("Stage", root);
+            const pre = el("pre");
+            pre.textContent = JSON.stringify(status.stage || {}, null, 2);
+            c.append(
+              pre,
+              button(
+                "Restart stage",
+                () => {
+                  if (confirm("Restart the stage process?"))
+                    client.command("stage", "restart");
+                },
+                "danger",
+              ),
+            );
+          }
+          if (editing) syncEditor();
+        }
+        const names = {
+          overlays: "overlay",
+          scenes: "scene",
+          picture_sets: "picture_set",
+        };
+        async function create(collection) {
+          const name = prompt(collection === "scenes" ? "Scene name" : "Name");
+          if (!name) return;
+          let value = seed(schemas[names[collection]]);
+          Object.assign(value, { id: uid(), name });
+          if (collection === "overlays") {
+            value.logo = null;
+            value.order = Object.keys(state.overlays).length;
+            value.animation = {
+              enter: "fade",
+              leave: "fade",
+              duration: 0.4,
+              show_seconds: 10,
+              repeat_minutes: 0,
+            };
+          }
+          if (collection === "scenes") {
+            const s = state.settings;
+            Object.assign(value, {
+              mode: s.mode,
+              look: copy(s.look),
+              modes: copy(s.modes),
+              picture_set: s.picture_set,
+              source_asset: s.source_asset,
+            });
+          }
+          if (collection === "picture_sets") {
+            Object.assign(value, { interval: 30, amount: 0.5 });
+            Object.assign(value.camera, {
+              device: null,
+              interval: 30,
+              keep_count: 12,
+              brightness: 0,
+            });
+          }
+          await client.request("/api/" + collection, "POST", value);
+          state[collection][value.id] = value;
+          openEditor(collection, value.id);
+          render();
+        }
+        function collectionList(parent, collection) {
+          const list = el("div", undefined, "list");
+          for (const value of ordered(state[collection])) {
+            const c = el("div", undefined, "card");
+            c.append(el("h3", value.name));
+            const row = el("div", undefined, "row");
+            if (collection !== "picture_sets")
+              row.append(
+                button("Take live", () =>
+                  client.request(`/api/${collection}/${value.id}/live`, "POST"),
+                ),
+              );
+            else
+              row.append(
+                button("Use in gallery", () =>
+                  patch({
+                    settings: { mode: "gallery", picture_set: value.id },
+                  }),
+                ),
+              );
+            row.append(
+              button("Edit", () => openEditor(collection, value.id)),
+              button("Delete", async () => {
+                if (confirm("Delete " + value.name + "?"))
+                  await client.request(
+                    `/api/${collection}/${value.id}`,
+                    "DELETE",
+                  );
+              }),
+            );
+            if (collection === "overlays") {
+              const a = el("a", "Export ZIP");
+              a.href = `/api/overlays/${value.id}/export`;
+              a.download = value.id + ".zip";
+              row.append(
+                a,
+                button("Move up", async () => {
+                  const ids = ordered(state.overlays).map((v) => v.id),
+                    i = ids.indexOf(value.id);
+                  if (i) {
+                    [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]];
+                    await client.request("/api/overlays/order", "POST", ids);
+                  }
+                }),
+              );
+            }
+            c.append(row);
+            list.append(c);
+          }
+          if (!list.childElementCount) list.append(el("p", "None saved yet."));
+          parent.append(list);
+        }
+        function openEditor(collection, id) {
+          editing = { collection, id, revision: "" };
+          syncEditor();
+          $("editor").showModal();
+        }
+        function syncEditor() {
+          const { collection, id } = editing,
+            value = state[collection][id];
+          if (!value) {
+            $("editor").close();
+            editing = null;
+            return;
+          }
+          const revision = JSON.stringify([
+            value,
+            state.now_playing,
+            state.settings.theme,
+          ]);
+          if (editing.revision === revision) return;
+          editing.revision = revision;
+          $("editor-title").textContent = value.name;
+          const fields = $("editor-fields");
+          fields.replaceChildren(
+            inputField(
+              schemas[names[collection]],
+              value,
+              [collection],
+              async (next) => {
+                await client.request(`/api/${collection}/${id}`, "PUT", next);
+                state[collection][id] = next;
+                syncEditor();
+              },
+            ),
+          );
+          const tools = $("editor-tools");
+          tools.replaceChildren();
+          if (collection === "overlays") {
+            const img = el("img", undefined, "preview");
+            img.alt = "Saved overlay preview";
+            img.src = `/api/overlays/${id}/preview?t=${Date.now()}`;
+            tools.append(img);
+          }
+          if (collection === "picture_sets") {
+            const c = el("div");
+            c.id = "camera-controls";
+            c.hidden = !status.camera?.present;
+            c.append(
+              el("h3", "Camera"),
+              inputField(
+                schemas.picture_set.properties.camera,
+                value.camera,
+                ["camera"],
+                async (camera) => {
+                  await client.request(`/api/picture_sets/${id}`, "PATCH", {
+                    camera,
+                  });
+                  state.picture_sets[id].camera = camera;
+                  editing.revision = "";
+                  syncEditor();
+                },
+              ),
+              button("Snap now", () =>
+                client.command("camera", "snap", { set_id: id }),
+              ),
+              button("Delete all camera photos", () => {
+                if (confirm("Delete all camera photos in this set?"))
+                  client.command("camera", "delete_all", { set_id: id });
+              }),
+            );
+            const img = el("img", undefined, "preview");
+            img.id = "camera-photo";
+            img.alt = "Latest camera photo";
+            img.hidden = true;
+            c.append(img);
+            tools.append(c);
+          }
+        }
+        function uploadControl(title, accept, upload) {
+          const label = el("label", undefined, "field");
+          label.append(el("span", title));
+          const input = el("input");
+          input.type = "file";
+          input.accept = accept;
+          input.onchange = run(async () => {
+            const file = input.files[0];
+            if (!file) return;
+            input.disabled = true;
+            notify("Uploading and converting " + file.name + "…");
+            try {
+              await upload(file);
+            } finally {
+              input.disabled = false;
+              input.value = "";
+            }
+          });
+          label.append(input);
+          return label;
+        }
+        function renderProblems(parent) {
+          parent.replaceChildren(el("h2", "Hand-edited files"));
+          let count = 0;
+          for (const collection of ["overlays", "scenes", "picture_sets"]) {
+            const entries = status.stage?.["rejected_" + collection] || [];
+            count += entries.length;
+            if (entries.length)
+              parent.append(
+                el(
+                  "h3",
+                  `${label(collection)}: ${status.stage["rejected_" + collection + "_total"] ?? entries.length} total`,
+                ),
+              );
+            for (const item of entries) {
+              const row = el("div", undefined, "card");
+              row.append(
+                el(
+                  "p",
+                  `${item.file}: ${item.error} (${item.kind || "invalid"}${item.resolved ? ", resolved" : ""})`,
+                ),
+                button("Dismiss", () =>
+                  client.command("overlays", "dismiss_rejected", {
+                    collection,
+                    file: item.file,
+                  }),
+                ),
+              );
+              parent.append(row);
+            }
+          }
+          if (!count) parent.append(el("p", "No rejected files reported."));
+        }
+        for (const name of [
+          "Live",
+          "Look",
+          "Audio",
+          "Overlays",
+          "Scenes",
+          "Assets",
+          "System",
+        ])
+          $("nav").append(
+            button(name, () => {
+              page = name;
+              render();
+            }),
+          );
+        for (const b of document.querySelectorAll("[data-slide]"))
+          b.onclick = run(() =>
+            client.request("/api/overlays/" + b.dataset.slide, "POST"),
+          );
+        $("blackout").onclick = run(() =>
+          patch({
+            settings: {
+              blackout: { enabled: !state?.settings.blackout.enabled },
+            },
+          }),
+        );
+        $("close-editor").onclick = () => $("editor").close();
+        $("editor").onclose = () => {
+          editing = null;
+        };
+        async function start() {
+          try {
+            schemas = await client.request("/api/schemas");
+            client.connect();
+          } catch (e) {
+            notify("Cannot load controls: " + e.message + ". Retrying…", true);
+            setTimeout(start, 2000);
+          }
+        }
+        start();
+      }
+    </script>
+  </body>
+</html>
