@@ -456,10 +456,11 @@
           };
           ws.onerror = () => ws.close();
         }
-        async request(path, method = "GET", body) {
+        async request(path, method = "GET", body, signal) {
           const raw = body instanceof FormData || body instanceof Blob;
           const response = await this.fetcher(path, {
             method,
+            signal,
             headers:
               body !== undefined && !raw
                 ? { "Content-Type": "application/json" }
@@ -557,6 +558,8 @@
           onConnection: (online) => {
             if (!online && connected) previewEpoch++;
             connected = online;
+            if (!online) suspendRefresh();
+            else refreshProtected();
             $("connection").textContent = online
               ? "● Connected"
               : "○ Reconnecting…";
@@ -649,26 +652,52 @@
             typeof parent === "object"
           );
         }
-        let reconciliationRunning = false,
-          reconciliationAgain = false;
-        async function refreshProtected() {
-          if (reconciliationRunning) {
-            reconciliationAgain = true;
+        let refreshRunning = false,
+          refreshDirty = false,
+          retryTimer = null,
+          retryDelay = 250,
+          refreshController = null,
+          refreshActive = true,
+          syncError = false;
+        const canRefresh = () => refreshActive && connected && !document.hidden;
+        function suspendRefresh() {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+          refreshController?.abort();
+        }
+        function refreshProtected() {
+          refreshDirty = protectedScopes.length > 0;
+          pumpRefresh();
+        }
+        async function pumpRefresh() {
+          if (
+            !refreshDirty ||
+            !canRefresh() ||
+            retryTimer !== null ||
+            refreshRunning
+          )
             return;
-          }
-          const scopes = [...protectedScopes];
-          if (!scopes.length) return;
-          const jobs = pendingEdits.filter((job) => job.acknowledged);
-          reconciliationRunning = true;
+          const scopes = [...protectedScopes],
+            jobs = pendingEdits.filter((job) => job.acknowledged);
+          refreshDirty = false;
+          refreshRunning = true;
+          const controller = (refreshController = new AbortController());
           const invalidationAtStart = invalidationGeneration,
             mutationAtStart = mutationGeneration;
           try {
-            const latest = await client.request("/api/state");
+            const latest = await client.request(
+              "/api/state",
+              "GET",
+              undefined,
+              controller.signal,
+            );
             if (
+              controller.signal.aborted ||
+              !canRefresh() ||
               invalidationAtStart !== invalidationGeneration ||
               mutationAtStart !== mutationGeneration
             ) {
-              reconciliationAgain = true;
+              refreshDirty = true;
               return;
             }
             for (const entry of scopes)
@@ -677,19 +706,33 @@
             for (const job of jobs)
               if (pendingEdits.includes(job))
                 pendingEdits.splice(pendingEdits.indexOf(job), 1);
+            refreshDirty = false;
+            retryDelay = 250;
+            if (syncError) notify("State synchronized");
+            syncError = false;
             project();
             render();
           } catch (error) {
-            notify(
-              "Saved changes await synchronization: " + error.message,
-              true,
-            );
+            refreshDirty = true;
+            if (controller.signal.aborted) return;
+            if (!syncError)
+              notify(
+                "State refresh failed; retrying automatically: " +
+                  error.message,
+                true,
+              );
+            syncError = true;
+            const timer = setTimeout(() => {
+              if (retryTimer !== timer) return;
+              retryTimer = null;
+              pumpRefresh();
+            }, retryDelay);
+            retryTimer = timer;
+            retryDelay = Math.min(5000, retryDelay * 2);
           } finally {
-            reconciliationRunning = false;
-            if (reconciliationAgain) {
-              reconciliationAgain = false;
-              queueMicrotask(refreshProtected);
-            }
+            refreshController = null;
+            refreshRunning = false;
+            if (refreshDirty) queueMicrotask(pumpRefresh);
           }
         }
         function edit(
@@ -1803,6 +1846,18 @@
         $("editor").onclose = () => {
           editing = null;
         };
+        window.addEventListener("pagehide", () => {
+          refreshActive = false;
+          suspendRefresh();
+        });
+        window.addEventListener("pageshow", () => {
+          refreshActive = true;
+          refreshProtected();
+        });
+        document.addEventListener("visibilitychange", () => {
+          if (document.hidden) suspendRefresh();
+          else refreshProtected();
+        });
         async function start() {
           try {
             schemas = await client.request("/api/schemas");

@@ -661,3 +661,122 @@ async def test_repeated_values_never_confirm_older_snapshots_or_block_next_row(a
         await field.input_value() for field in await dialog.get_by_label("Text", exact=True).all()
     ] == [repeated, "Valid next row"]
     assert not await dialog.locator("#editor-notice").is_visible()
+
+
+async def settled_protected_editor(page):
+    await page.get_by_role("button", name="Overlays", exact=True).click()
+    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
+    dialog = page.get_by_role("dialog")
+    await page.evaluate("""() => {
+        const socket=window.testSockets[0], deliver=socket.onmessage;
+        window.refreshStateMessages=[];
+        socket.onmessage=event=>{
+            if(JSON.parse(event.data).type==='state')window.refreshStateMessages.push(JSON.parse(event.data));
+            deliver(event);
+        };
+    }""")
+    old = await dialog.get_by_alt_text("Saved overlay preview", exact=True).get_attribute("src")
+    await dialog.get_by_label("Text", exact=True).first.fill("Cache protected")
+    await dialog.get_by_label("Text", exact=True).first.press("Tab")
+    await saved(page)
+    await page.wait_for_function(
+        "window.refreshStateMessages.some(message=>message.state.overlays['lower-third'].texts[0].text==='Cache protected')"
+    )
+    await page.wait_for_function(
+        "old => document.querySelector('#editor-tools img').getAttribute('src') !== old", arg=old
+    )
+    await page.evaluate("window.refreshStateMessages=[]")
+    return dialog
+
+
+@pytest.mark.parametrize("action", ["rename", "delete"])
+async def test_one_failed_refresh_recovers_without_another_broadcast(api, phone, action):
+    client, store = api
+    page = phone
+    dialog = await settled_protected_editor(page)
+    attempts = []
+
+    async def fail_once(route):
+        if route.request.method == "GET":
+            attempts.append(asyncio.get_running_loop().time())
+            if len(attempts) == 1:
+                await route.fulfill(status=503, json={"error": "One transient refresh failure"})
+                return
+        await route.continue_()
+
+    await page.route("**/api/state", fail_once)
+    if action == "rename":
+        store.patch({"overlays": {"lower-third": {"name": "Recovered remote title"}}})
+        await page.get_by_role("dialog", name="Recovered remote title", exact=True).wait_for()
+        await page.locator("#main h3", has_text="Recovered remote title").wait_for()
+    else:
+        assert (await client.delete("/api/overlays/lower-third")).status == 200
+        await dialog.wait_for(state="hidden")
+        assert await page.locator("#main h3", has_text="Lower third").count() == 0
+    assert len(attempts) == 2
+    assert attempts[1] - attempts[0] >= 0.2
+    assert await page.evaluate("window.refreshStateMessages.length") == 1
+    assert await page.locator("#connection").inner_text() == "● Connected"
+
+
+async def test_refresh_backoff_caps_resets_and_cancels_on_pagehide(api, phone):
+    _, store = api
+    page = phone
+    await settled_protected_editor(page)
+    await page.evaluate("""() => {
+        const schedule=window.setTimeout.bind(window),cancel=window.clearTimeout.bind(window);
+        let next=-1;
+        window.refreshTimers=[];window.cancelledRefreshTimers=[];
+        window.setTimeout=(callback,delay,...args)=>{
+            if([250,500,1000,2000,4000,5000].includes(delay)){
+                const timer={id:next--,delay,fire:()=>callback(...args)};
+                window.refreshTimers.push(timer);return timer.id;
+            }
+            return schedule(callback,delay,...args);
+        };
+        window.clearTimeout=id=>{window.cancelledRefreshTimers.push(id);cancel(id);};
+    }""")
+    allow_success = False
+    attempts = 0
+
+    async def fail_until_recovered(route):
+        nonlocal attempts
+        if route.request.method == "GET":
+            attempts += 1
+        if route.request.method == "GET" and not allow_success:
+            await route.fulfill(status=503, json={"error": "Controlled refresh outage"})
+        else:
+            await route.continue_()
+
+    await page.route("**/api/state", fail_until_recovered)
+    store.patch({"overlays": {"lower-third": {"name": "Backoff recovery"}}})
+    expected = [250, 500, 1000, 2000, 4000, 5000, 5000]
+    for index, delay in enumerate(expected):
+        await page.wait_for_function("n=>window.refreshTimers.length>n", arg=index)
+        assert await page.evaluate("n=>window.refreshTimers[n].delay", index) == delay
+        if index < len(expected) - 1:
+            await page.evaluate("n=>window.refreshTimers[n].fire()", index)
+    reads = attempts
+    await page.evaluate(
+        "window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))"
+    )
+    assert await page.evaluate(
+        "window.cancelledRefreshTimers.includes(window.refreshTimers.at(-1).id)"
+    )
+    await page.evaluate("window.refreshTimers.at(-1).fire()")
+    assert attempts == reads
+    allow_success = True
+    await page.evaluate(
+        "window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))"
+    )
+    await page.get_by_role("dialog", name="Backoff recovery", exact=True).wait_for()
+    assert attempts == reads + 1
+
+    # A successful refresh resets the next outage to the first backoff interval.
+    allow_success = False
+    store.patch({"overlays": {"lower-third": {"name": "Second outage"}}})
+    await page.wait_for_function("window.refreshTimers.length>7")
+    assert await page.evaluate("window.refreshTimers[7].delay") == 250
+    await page.evaluate(
+        "window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))"
+    )

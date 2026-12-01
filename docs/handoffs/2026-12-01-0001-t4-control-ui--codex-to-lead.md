@@ -60,10 +60,10 @@ Optional browser coverage needs `.venv/bin/pip install playwright` and `.venv/bi
 ```text
 $ .venv/bin/ruff check . && .venv/bin/pytest
 All checks passed!
-168 passed, 3 skipped
+171 passed, 3 skipped
 
 $ xvfb-run -a .venv/bin/pytest -q
-171 passed, 1 warning
+174 passed, 1 warning
 ```
 
 The three headless skips are the existing GL/smoke/process tests; all pass under Xvfb. The warning is pygame's upstream pkg_resources deprecation.
@@ -185,3 +185,29 @@ xvfb-run -a .venv/bin/pytest -q
 Orch-deslop removed the invalid equality-based retirement path, named local counters as request generations, and extracted the shared broadcast-holding test helper before re-running verification. Only web/index.html, tests/web/test_review_regressions.py and this return handoff changed.
 
 No API change is required for this fix. Its cost is additional coalesced GET /api/state reads after invalidations for edited resources. A future monotonic server revision could avoid those reads; that is an API change for the lead to plan separately. The existing server CAS limitation and T1/T3 renderer integration remain unchanged. No Pi access, merge or watching.
+
+
+## Review round 5 fix: transient refresh failures recover autonomously
+
+[Review 6129802024](https://github.com/pepperhorn/visualz/pull/9#pullrequestreview-6129802024) covered head `aee8099c707a2a7d51b168103207fa6c7b48dc50`. A failed reconciliation had left cached resources invalidated without scheduling another read, so a single 503 could hide a remote rename or deletion indefinitely.
+
+The refresh scheduler now retains an explicit dirty flag and retries failed GETs without another broadcast or user action. Backoff starts at 250 ms, doubles through 500 ms / 1 s / 2 s / 4 s and caps at 5 s. Success stops retries, resets the delay and reports synchronization recovery. There is at most one refresh request and one retry timer. HTTP mutations are not replayed. All prior invalidation/mutation-generation guards still run before cache updates.
+
+Refresh retries pause on disconnect, hidden pages and pagehide. Outstanding reads use an AbortController; suspended reads cannot apply results. Retry callbacks check their timer identity, so even a callback queued before cancellation cannot start an orphan read. Reconnect, visibility restoration and pageshow resume invalidated refreshes immediately. Protected cached values and acknowledged projections remain available during the interruption.
+
+The deterministic rename/deletion regression protects an editor resource, causes exactly the first subsequent GET /api/state to return 503, and verifies automatic recovery with exactly one state broadcast and two read attempts. Both the modal and list update, or the deleted editor closes, while the socket stays connected. The reviewed head was temporarily served and restored: the rename case failed waiting for the new dialog title, reproducing the indefinite staleness.
+
+A controlled-timer test exercises the backoff cap, success reset, pagehide cancellation, a deliberately fired canceled callback and pageshow recovery. It does not need real multi-second waits. All earlier ordering, stale-read, repeated-value, focus, preview, media and live-control regressions remain.
+
+Post-deslop verification:
+
+```text
+.venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+171 passed, 3 skipped
+
+xvfb-run -a .venv/bin/pytest -q
+174 passed, 1 warning
+```
+
+Orch-deslop flattened the aborted-read branch, renamed the running flag for the refresh scheduler and clarified retry feedback, then re-ran verification. Only web/index.html, tests/web/test_review_regressions.py and this return handoff changed. No API/dependency changes, Pi access, merge or watching.
