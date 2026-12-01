@@ -67,6 +67,7 @@ def test_x32_negotiation_configures_32_channels_before_open(monkeypatch):
             close=lambda: None,
         )
 
+    pcm.info = True
     alsa = SimpleNamespace(
         PCM=pcm,
         PCM_CAPTURE=1,
@@ -92,6 +93,7 @@ def test_x32_negotiation_configures_32_channels_before_open(monkeypatch):
             close=lambda: None,
         )
 
+    mono.info = True
     alsa.PCM = mono
     assert open_capture(alsa, "mono", 0, 1)[1] == 1
 

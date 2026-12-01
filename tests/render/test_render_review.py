@@ -38,9 +38,12 @@ def picture_set(items):
 class ReadySources:
     def __init__(self):
         self.ready, self.durations, self.requests = {}, {}, []
+        self.failed = (-1, {})
+        self.generation = 1
 
     def request(self, items, size, fit, positions):
         self.requests.append((items, positions))
+        return self.generation
 
     def close(self):
         pass
@@ -230,3 +233,98 @@ def test_worker_releases_decoder_for_still_empty_and_superseded_requests(tmp_pat
         proceed.set()
         sources.close()
         store.close()
+
+
+@pytest.mark.parametrize("trigger", ["seconds", "beats"])
+def test_real_corrupt_clip_is_skipped_by_automatic_gallery(stage, tmp_path, trigger):
+    engine, state, store = stage
+    directory = tmp_path / "assets" / "test"
+    directory.mkdir(parents=True)
+    Image.new("RGB", (32, 24), "red").save(directory / "red.png")
+    Image.new("RGB", (32, 24), "green").save(directory / "green.png")
+    (directory / "broken.mp4").write_bytes(b"not a video")
+    red, bad, green = ("assets/test/" + name for name in ("red.png", "broken.mp4", "green.png"))
+    ps = picture_set(
+        [
+            dict(asset=red, type="picture"),
+            dict(asset=bad, type="clip"),
+            dict(asset=green, type="picture"),
+        ]
+    )
+    ps.update(trigger=trigger, order="sequential")
+    state["settings"]["fade_seconds"] = 0.2
+    store.patch({"settings": state["settings"], "picture_sets": {"test": ps}})
+    state = store.get()
+    engine.media = Sources(store, None)
+
+    def wait_for(predicate):
+        with engine.media._condition:
+            assert engine.media._condition.wait_for(predicate, timeout=3)
+
+    pixels(engine, state, 0.0)
+    wait_for(lambda: red in engine.media.ready)
+    pixels(engine, state, 0.1)
+    held = pixels(engine, state, 0.5)
+    assert held[:, :, 0].mean() > 240
+    pixels(engine, state, 1.2, neutral(1))
+    assert engine.gallery_index == 1
+    wait_for(lambda: bad in engine.media.failed[1] and green in engine.media.ready)
+    np.testing.assert_array_equal(pixels(engine, state, 1.3, neutral(1)), held)
+    pixels(engine, state, 1.4, neutral(1))
+    assert engine.gallery_index == 2
+    assert not engine.gallery_waiting
+    visible = pixels(engine, state, 1.7, neutral(1))
+    assert visible[:, :, 1].mean() > 120
+    assert visible[:, :, 0].mean() < 5
+    assert engine.media._thread.is_alive()
+
+
+def test_stale_failure_generation_does_not_skip_waiting_source(stage):
+    engine, state, _ = stage
+    path = "assets/test/slow.mp4"
+    state["picture_sets"]["test"] = picture_set([dict(asset=path, type="clip")])
+    engine.media.generation = 2
+    engine.media.failed = (1, {path: "previous request failed"})
+    pixels(engine, state, 0.0)
+    pixels(engine, state, 5.0)
+    assert engine.gallery_waiting
+    assert engine.manual == 0
+
+
+def test_duplicate_clip_uses_current_slot_settings_in_both_directions(stage, monkeypatch):
+    engine, state, store = stage
+    path = "assets/test/shared.mp4"
+    ps = picture_set(
+        [
+            dict(asset=path, type="clip", playback="loop", audio_speed=False),
+            dict(asset=path, type="clip", playback="beat-jump", audio_speed=True),
+        ]
+    )
+    ps.update(trigger="manual", order="sequential")
+    store.patch({"picture_sets": {"test": ps}})
+    state["picture_sets"]["test"] = store.get()["picture_sets"]["test"]
+    state["settings"]["fade_seconds"] = 0
+    engine.media.ready[path] = (1.0, Image.new("RGBA", (96, 64), "red"))
+    engine.media.durations[path] = 60.0
+    jumps = []
+    monkeypatch.setattr(engine.rng, "uniform", lambda *args: jumps.append(True) or 38.37)
+    pixels(engine, state, 0.0)
+    pixels(engine, state, 0.1, dict(neutral(1), level=1.0))
+    items, positions = engine.media.requests[-1]
+    assert items[0]["playback"] == "loop"
+    assert positions[path] == pytest.approx(0.1)
+    assert not jumps
+    engine.next()
+    pixels(engine, state, 0.2, dict(neutral(2), level=1.0))
+    assert engine.gallery_index == 1
+    items, positions = engine.media.requests[-1]
+    assert items[0]["playback"] == "beat-jump"
+    assert positions[path] == pytest.approx(38.37)
+    assert len(jumps) == 1
+    pixels(engine, state, 0.3, dict(neutral(2), level=1.0))
+    assert engine.media.requests[-1][1][path] == pytest.approx(38.52)
+    engine.prev()
+    pixels(engine, state, 0.4, dict(neutral(3), level=1.0))
+    assert engine.gallery_index == 0
+    assert engine.media.requests[-1][1][path] == 0.0
+    assert len(jumps) == 1

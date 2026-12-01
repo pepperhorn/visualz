@@ -113,3 +113,57 @@ collected 256 items
 Chromium 159.0.8154.6 and Playwright were available locally; all 13 browser tests ran, with zero skips. Playwright was installed only in this worktree's dev venv; dependency manifests were not changed. The warning remains pygame's pkg_resources deprecation. The suite passed before and after orch-deslop. Cleanup flattened PCM setup, removed a duplicate cache-key assignment and an unused test-helper option, and made media consumer selection explicit. There are 14 new review regression cases (30 T2 tests total).
 
 The original physical Pi/mixer/camera checks and shared-main auto output sizing remain separate. No Pi access, deployment, merge or watch. Ready for a fresh review at the pushed head reported by the implementer.
+
+## Review round 2 — Bookworm binding and gallery failure paths
+
+Review: https://github.com/pepperhorn/visualz/pull/12#pullrequestreview-6141884268 at `9e9276ffbb61e5a2d67a8a24cc911ef3136cd170`. All three blockers addressed within T2 ownership. This section supersedes the earlier capture API and failure-path descriptions.
+
+1. **Actual Bookworm compatibility:** bindings without `PCM.info` use `NativePCM`, a ctypes adapter over libasound. It opens one nonblocking capture handle, sets interleaved access/format/channels/rate/period/buffer parameters before applying them, then reads applied channels/rate/format/period back from that same handle. Reads use the applied frame size, handle EAGAIN/overrun and close the owned handle on failure. The newer binding path retains its negotiated-parameter validation and prior mismatch regressions. No dependency, install script or shared interface changed.
+2. **Corrupt sources:** the source worker publishes failures with the request generation. An automatic gallery skips a failed waiting slot on the next draw, retaining its outgoing frame until a working source becomes ready. A pending successful source still receives its full fade. Failure publication and generation validation share the worker condition lock; playback configuration changes also change the generation. New Store-validated regressions use a real source worker and ffprobe on red PNG / corrupt MP4 / green PNG in both time and beat modes. They verify the held red pixels and eventual green output. A separate regression rejects an obsolete generation's failure.
+3. **Duplicate clip settings:** playback positions are computed from the current item first; an upcoming item sharing its asset cannot overwrite them. The regression switches both ways between loop/no-audio-speed and beat-jump/audio-speed slots sharing one clip. It checks the active loop's 0.1-second position during a beat, the active beat-jump's selected seek, subsequent audio-driven speed and the return to loop. Existing shuffle and duplicate-asset regressions remain.
+
+### Actual package used
+
+The reviewer-extracted Debian Bookworm amd64 package was reused without installing it into the OS or replacing the dev venv's newer binding:
+
+```text
+Package: python3-alsaaudio
+Version: 0.8.4-1.1+b7
+Architecture: amd64
+SHA256: 5ca5d8343dd4973f459a840870f5fa6114ae9e9f9dd184330c658d3296f216d7
+Extracted module: /tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages/alsaaudio.cpython-311-x86_64-linux-gnu.so
+```
+
+The compatibility subprocess imports that real extension, verifies the 0.8.4 metadata and missing `PCM.info`, reproduces the seven-keyword constructor TypeError, then opens native stereo and 32-channel capture on ALSA's `null` plugin. Applied configuration and 1024-frame byte counts are checked. Three additional real libasound cases check native S32_LE, S16_LE and FLOAT_LE at 32 channels / 48 kHz. This is off-device amd64 binding/host-libasound validation, not ARM or physical USB qualification. Bookworm's Raspbian armhf revision cited in review is 0.8.4-1.1+b4; the binding API version is the same.
+
+### Verification
+
+First, the full suite ran with the venv's newer binding and the actual Bookworm compatibility subprocess:
+
+```bash
+.venv/bin/ruff check .
+VISUALZ_BOOKWORM_ALSA_DIR=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages xvfb-run -a .venv/bin/pytest
+```
+
+```text
+All checks passed!
+264 passed, 1 warning in 47.77s
+```
+
+After orch-deslop, the full suite ran with the actual Bookworm binding taking precedence for the whole application/test process as well:
+
+```bash
+.venv/bin/ruff check .
+PYTHONPATH=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages VISUALZ_BOOKWORM_ALSA_DIR=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages xvfb-run -a .venv/bin/pytest
+```
+
+```text
+All checks passed!
+264 passed, 1 warning in 47.97s
+```
+
+Both runs include all 13 Chromium browser tests, zero skips. There are eight added regression cases in this round (38 T2 tests total). The sole warning is pygame's pkg_resources deprecation. To reproduce elsewhere, extract a Bookworm python3-alsaaudio deb with `dpkg-deb -x` and substitute its `usr/lib/python3/dist-packages` directory in the two variables above; no extracted binary is committed to this branch.
+
+Cleanup retained the native resource-release guards, named stable ALSA enum constants, corrected the void return signature and kept current-slot selection explicit. The source failure path reports ffprobe diagnostics instead of a secondary JSON key error. Prior negotiated-format, onset, decoder-lifetime, delayed-transition and camera-shutdown regressions remain passing.
+
+No Pi access, deployment, merge or watch. Physical acceptance and shared-main auto output sizing remain separate. Ready for independent review at the reported pushed head.

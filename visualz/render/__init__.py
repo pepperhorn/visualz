@@ -173,7 +173,10 @@ class Engine:
         elapsed = 0.0 if self.gallery_waiting else now - self.clip_start
         source_dt = 0 if self.source_time is None else max(0, now - self.source_time)
         self.source_time = now
-        for item in {item["asset"]: item for item in (current, upcoming)}.values():
+        playback_items = [current]
+        if upcoming["asset"] != current["asset"]:
+            playback_items.append(upcoming)
+        for item in playback_items:
             if item["type"] == "clip":
                 # Converted clips are bounded to sixty seconds; duration probing is worker-owned.
                 duration = self.media.durations.get(item["asset"], 60.0)
@@ -187,7 +190,7 @@ class Engine:
                     previous + source_dt * speed,
                     self.rng,
                 )
-        self.media.request(
+        generation = self.media.request(
             [current, upcoming], self.size, ps["fit"] if ps else "fill", self.clip_positions.copy()
         )
         keep = {current["asset"], upcoming["asset"]}
@@ -216,6 +219,15 @@ class Engine:
             self.gallery_cycle = Cycle()
             if ps:
                 self.gallery_cycle.tick(ps, now, audio["beat"], audio.get("beat_sequence"))
+        failed_generation, failures = self.media.failed
+        if (
+            self.gallery_waiting
+            and ps
+            and ps["trigger"] != "manual"
+            and failed_generation == generation
+            and current["asset"] in failures
+        ):
+            self.manual = 1
         progress = (
             0.0
             if self.gallery_waiting

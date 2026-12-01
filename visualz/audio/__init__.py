@@ -4,7 +4,7 @@ import time
 from threading import Event, Thread
 import numpy as np
 from visualz.audio.analysis import Features, neutral
-from visualz.audio.device import constraints, candidates
+from visualz.audio.device import constraints, candidates, NativePCM
 
 
 def open_capture(alsa, device, left, right):
@@ -12,16 +12,19 @@ def open_capture(alsa, device, left, right):
     error = None
     for count, rate, fmt, _, _, maximum in candidates(alsa, device, left, right):
         try:
-            pcm = alsa.PCM(
-                type=alsa.PCM_CAPTURE,
-                mode=alsa.PCM_NONBLOCK,
-                device=device,
-                channels=count,
-                rate=rate,
-                format=fmt,
-                periodsize=1024,
-            )
-        except alsa.ALSAAudioError as exc:
+            if hasattr(alsa.PCM, "info"):
+                pcm = alsa.PCM(
+                    type=alsa.PCM_CAPTURE,
+                    mode=alsa.PCM_NONBLOCK,
+                    device=device,
+                    channels=count,
+                    rate=rate,
+                    format=fmt,
+                    periodsize=1024,
+                )
+            else:
+                pcm = NativePCM(device, count, rate, fmt)
+        except (alsa.ALSAAudioError, OSError) as exc:
             error = exc
             continue
         try:

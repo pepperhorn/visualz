@@ -39,6 +39,7 @@ class Sources:
         self._wanted = None
         self._loading_generation = 0
         self.ready = {}
+        self.failed = (-1, {})
         self._cache = {}
         self.durations = {}
         self.dimensions = {}
@@ -51,12 +52,20 @@ class Sources:
 
     def request(self, items, size, fit, positions):
         with self._condition:
-            wanted = (tuple((item["asset"], item["type"]) for item in items), size, fit)
+            wanted = (
+                tuple(
+                    (item["asset"], item["type"], item.get("playback"), item.get("audio_speed"))
+                    for item in items
+                ),
+                size,
+                fit,
+            )
             if wanted != self._wanted:
                 self._generation += 1
                 self._wanted = wanted
             self._request = (items, size, fit, positions, self._generation)
-            self._condition.notify()
+            self._condition.notify_all()
+            return self._generation
 
     def _load(self, item, size, fit, position):
         key = item["asset"]
@@ -82,6 +91,10 @@ class Sources:
                     capture_output=True,
                     timeout=3,
                 )
+                if result.returncode:
+                    raise ValueError(
+                        "Clip probe failed: " + result.stderr.decode(errors="replace")[-300:]
+                    )
                 info = json.loads(result.stdout)
                 self.durations = {
                     **self.durations,
@@ -172,7 +185,7 @@ class Sources:
             clip = next((item for item in items if item["type"] == "clip"), None)
             if clip is None or self._decode_key != (clip["asset"], size, fit):
                 self._close_decoder()
-            ready = {}
+            ready, failures = {}, {}
             # Decode only the incoming clip; the outgoing GL texture freezes.
             clip_seen = False
             for item in items:
@@ -186,15 +199,19 @@ class Sources:
                         old if old and old[1] is image else (time.monotonic(), image)
                     )
                 except Exception as exc:
-                    self.store.runtime.publish_status("gallery", {"error": str(exc)})
-            if generation != self._generation:
-                continue
-            keys = {item["asset"] for item in items}
-            self._cache = {k: v for k, v in self._cache.items() if k[0] in keys}
-            self.durations = {k: v for k, v in self.durations.items() if k in keys}
-            self.dimensions = {k: v for k, v in self.dimensions.items() if k in keys}
-            self.ready = ready
+                    failures[item["asset"]] = str(exc)
+                    if generation == self._generation and not self._closed:
+                        self.store.runtime.publish_status("gallery", {"error": str(exc)})
             with self._condition:
+                if generation != self._generation:
+                    continue
+                keys = {item["asset"] for item in items}
+                self._cache = {k: v for k, v in self._cache.items() if k[0] in keys}
+                self.durations = {k: v for k, v in self.durations.items() if k in keys}
+                self.dimensions = {k: v for k, v in self.dimensions.items() if k in keys}
+                self.ready = ready
+                self.failed = (generation, failures)
+                self._condition.notify_all()
                 self._condition.wait_for(
                     lambda: self._closed or generation != self._generation, timeout=1 / 15
                 )
@@ -202,5 +219,5 @@ class Sources:
     def close(self):
         with self._condition:
             self._closed = True
-            self._condition.notify()
+            self._condition.notify_all()
         self._thread.join(4)
