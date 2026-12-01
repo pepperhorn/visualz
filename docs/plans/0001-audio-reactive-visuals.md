@@ -71,6 +71,14 @@ T1 lands first and fixes the seams: schemas, the GL helpers, and stub modules wi
 - **Verify:** `shellcheck deploy/*.sh` plus the whole-item command
 - **Notes / gotchas:** Raspberry Pi OS Lite Bookworm 32-bit. Install runtime dependencies with apt, not pip. systemd unit with `Restart=always`, running as a non-root user in the `video`, `render`, `audio`, and `input` groups. Set the HDMI mode to 720p and enough GPU memory. The install script must also work on Ubuntu Server (x86-64): same apt package names where they exist, no Pi boot config, and the service runs on the console's KMS/DRM display with no desktop installed. Keep Raspberry-Pi-specific steps (boot config, GPU memory) in clearly separated functions so a second board (Orange Pi Zero 2W on Armbian) can be added later without rewriting the script. Cannot be fully verified without hardware: the return handoff must say what was and wasn't tested.
 
+### T6 — Overlay integration
+
+- **Depends on:** T1, T3 and T4 (merged).
+- **Route:** implement (default).
+- **Owns:** `visualz/__main__.py`, `visualz/server/__init__.py`, `pyproject.toml`, and new task-specific tests under `tests/overlay/`.
+- **Acceptance:** Wire the stage runtime to the overlay renderer, resolve custom theme and uploaded assets in the existing HTTP preview route, and ship font, licence and template files in a built wheel. No change to the public API. Verify off-device while the show Pi is being qualified.
+- **Verify:** `.venv/bin/ruff check . && xvfb-run -a .venv/bin/pytest`; prove wheel contents and exercise the actual HTTP preview endpoint.
+
 ## Merge order
 After T1, dispatch T3–T5 in parallel. Dispatch T2 once the Pi smoke test passes. Verify the integrated build on main and run the hardware criteria before show deployment.
 
