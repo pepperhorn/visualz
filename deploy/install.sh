@@ -25,8 +25,10 @@ while (($#)); do
     esac
 done
 [[ $EUID == 0 ]] || fail 'run as root with sudo'
-source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-[[ $source_dir != /opt/visualz ]] || fail 'run from a separate source checkout'
+source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+# shellcheck source=deploy/install-paths.sh
+source "$source_dir/deploy/install-paths.sh"
+check_install_paths /opt/visualz "$source_dir"
 [[ -d $source_dir/visualz && -d $source_dir/web ]] || fail 'incomplete checkout'
 # shellcheck source=/dev/null
 source /etc/os-release
@@ -61,11 +63,11 @@ install_packages() {
 }
 
 configure_pi() {
-    install -m 0644 "$source_dir/deploy/pi-config.txt" /boot/firmware/visualz-config.txt
     python3 "$source_dir/deploy/configure-pi.py" /boot/firmware
 }
 
 install_service() {
+    check_install_paths /opt/visualz "$source_dir"
     for group in video render audio input; do
         getent group "$group" >/dev/null || groupadd --system "$group"
     done

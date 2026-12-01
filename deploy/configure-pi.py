@@ -2,18 +2,54 @@
 """Apply the Pi 2/3 display settings to a supplied boot directory."""
 
 import argparse
+import os
 import re
+import tempfile
 from pathlib import Path
+
+
+HDMI_MODE = "video=HDMI-A-1:1280x720@60D"
+
+
+def hdmi_cmdline(text):
+    """Edit only HDMI kernel tokens, preserving quoted values and init arguments."""
+    edits = []
+    boundary = None
+    for match in re.finditer(r'(?:[^\s"]+|"[^"]*")+', text):
+        token = match.group().replace('"', "")
+        if token == "--":
+            boundary = match.start()
+            break
+        if token.startswith("video=HDMI-A-1:"):
+            edits.append((match.start(), match.end(), HDMI_MODE if not edits else ""))
+    if not edits:
+        position = boundary if boundary is not None else len(text.rstrip())
+        replacement = HDMI_MODE + " " if boundary is not None else " " + HDMI_MODE
+        edits.append((position, position, replacement))
+    for start, end, replacement in reversed(edits):
+        text = text[:start] + replacement + text[end:]
+    return text
+
+
+def stage_file(path, contents):
+    """Write and flush beside the destination; leave the active file untouched."""
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    staged = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(contents)
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o644)
+            os.fsync(stream.fileno())
+    except BaseException:
+        staged.unlink()
+        raise
+    return staged
 
 
 def configure(boot):
     config, cmdline = boot / "config.txt", boot / "cmdline.txt"
     original_config, original_cmdline = config.read_text(), cmdline.read_text()
-    # Keep the original image's settings for manual rollback, including on reruns.
-    for path in (config, cmdline):
-        backup = path.with_name(path.name + ".visualz.bak")
-        if not backup.exists():
-            backup.write_bytes(path.read_bytes())
     unmanaged = re.sub(
         r"\n?# visualz:begin\n.*?# visualz:end\n?", "\n", original_config, flags=re.S
     )
@@ -27,15 +63,37 @@ def configure(boot):
         for line in lines
         if line.strip() != "include visualz-config.txt"
     ]
-    # An explicit [all] prevents an image's final board filter hiding the include.
-    config.write_text(
+    # Firmware requires gpu_mem in the main file, outside any board filter.
+    new_config = (
         "\n".join(lines).rstrip()
-        + "\n# visualz:begin\n[all]\ninclude visualz-config.txt\n# visualz:end\n"
+        + "\n# visualz:begin\n[all]\ngpu_mem=128\ninclude visualz-config.txt\n# visualz:end\n"
     )
-    tokens = original_cmdline.split()
-    tokens = [token for token in tokens if not token.startswith("video=HDMI-A-1:")]
-    tokens.append("video=HDMI-A-1:1280x720@60D")
-    cmdline.write_text(" ".join(tokens) + "\n")
+    replacements = {
+        boot / "visualz-config.txt": Path(__file__).with_name("pi-config.txt").read_bytes(),
+        cmdline: hdmi_cmdline(original_cmdline).encode(),
+        config: new_config.encode(),
+    }
+    # Keep first-install originals for rollback. Stage backups and all new files
+    # before replacing anything, so a short write or full disk cannot truncate boot.
+    backups = {
+        path.with_name(path.name + ".visualz.bak"): path.read_bytes()
+        for path in (config, cmdline)
+        if not path.with_name(path.name + ".visualz.bak").exists()
+    }
+    staged = {}
+    try:
+        for path, contents in (backups | replacements).items():
+            staged[path] = stage_file(path, contents)
+        for path, temporary in staged.items():
+            os.replace(temporary, path)
+        directory_fd = os.open(boot, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        for temporary in staged.values():
+            temporary.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

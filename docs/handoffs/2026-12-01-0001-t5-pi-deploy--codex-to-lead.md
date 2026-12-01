@@ -47,7 +47,7 @@ GBrain search for `visualz` returned zero keyword matches; no relevant pages use
 ```bash
 shellcheck deploy/*.sh
 .venv/bin/ruff check . && .venv/bin/pytest
-.venv/bin/pytest deploy/test_configure_pi.py -q
+.venv/bin/pytest deploy -q
 systemd-analyze verify deploy/visualz.service
 bash -n deploy/install.sh
 bash deploy/install.sh --help
@@ -82,3 +82,38 @@ git diff --check
 
 None for this implementation. Live deployment needs dev/prod identification and
 separate authorization under the shared-env instructions.
+
+## Review round 1 fixes
+
+Review: https://github.com/pepperhorn/visualz/pull/8#pullrequestreview-6126994375
+at `133752b5d62572f4da83d1b0527c30f61aa78e91`. All five findings addressed:
+
+1. Boot writes: backups, include and both boot replacements are staged beside
+   their destinations and flushed/fsynced before any rename. Same-filesystem
+   atomic replacement activates them, then directory metadata is fsynced.
+   Failed staging removes temporary files and leaves active boot files unchanged.
+   Regression tests inject full-disk failures at every staging flush and reproduce
+   the reviewer's 40-byte RLIMIT_FSIZE failure without modifying live boot files.
+2. Firmware memory: `gpu_mem=128` now lives directly in the main `config.txt`
+   managed `[all]` block. Only KMS directives remain in the include. The repeat-run
+   test checks placement and retained original backups.
+3. Install destinations: `install-paths.sh` refuses symlinked roots, ancestors or
+   managed directories, other file types, and aliased/nested source checkouts.
+   Preflight runs before packages/boot changes and again before stopping the
+   service or copying code. Scratch-tree regressions keep unrelated sentinel
+   content intact for symlinks, dangling links and unexpected files.
+4. Kernel arguments: only HDMI-A-1 tokens before `--` are edited. Quoted values,
+   whitespace, other connectors and init arguments retain their original text.
+   An absent mode is inserted before the kernel/init boundary.
+5. Saved resolution: the unit no longer supplies `--size`; app settings and
+   profile defaults control stage resolution. Pi physical HDMI stays at 720p.
+
+Added owned files: `deploy/install-paths.sh`, `deploy/test_install_paths.py`.
+The operator guide records destination requirements and saved-resolution behavior.
+
+Post-deslop verification: ShellCheck and ruff clean; full pytest 156 passed,
+3 display-dependent skips; deployment pytest 28 passed; systemd unit verification,
+Bash syntax/help and whitespace checks pass. The same unrelated host xfs_scrub
+warnings remain. Orch-deslop simplified the path checks and kept the failure
+cleanup in the staging helper; verification was rerun after cleanup. No target
+installation, hardware checks, videopi access, merge or PR monitoring occurred.

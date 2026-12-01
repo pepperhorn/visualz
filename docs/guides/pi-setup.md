@@ -17,6 +17,7 @@ or qualification has been performed on videopi.
   `vcgencmd get_throttled` and `journalctl -k -b` for power/USB errors.
 - Connect the projector to HDMI before boot. The installer requests
   1280×720 at 60 Hz on HDMI-A-1 with full KMS and reserves 128 MB GPU memory.
+  GPU memory is set directly in the main `config.txt`; KMS directives use an include.
   It backs up `/boot/firmware/config.txt` and `cmdline.txt` once as
   `*.visualz.bak`, then adds a managed include and kernel video argument.
   [Pi configuration reference](https://www.raspberrypi.com/documentation/computers/config_txt.html).
@@ -74,6 +75,9 @@ for the operator on the chosen target, not instructions to deploy automatically.
    It stops an existing stage during upgrades. Reboot or explicitly restart it
    when ready. Source files are copied as root-owned files into `/opt/visualz`;
    no pip install, virtualenv, browser, Node or build step is used on the target.
+   Existing install roots or managed directories that are symlinks or other file
+   types are refused before package installation or service changes. Use real
+   directories at `/opt/visualz` and its `visualz`, `web`, and `tools` children.
 
 ## Ubuntu Server
 
@@ -81,8 +85,9 @@ Use x86-64 Ubuntu Server 24.04+ with a Mesa-supported GPU. Run the same smoke te
 and installer. Pi boot files are never edited on Ubuntu. Enable the `universe`
 repository if apt cannot find the Python packages. Do not run a desktop display
 manager alongside the KMS stage. The service takes tty1; maintain it through SSH
-or tty2. It requests a 1280×720 rendering surface; check the physical connector
-mode during qualification. If EDID chooses a different physical mode, add
+or tty2. The app uses its saved stage resolution or hardware-profile default.
+Check the physical connector mode during qualification. If EDID chooses a
+different physical mode, add
 `video=HDMI-A-1:1280x720@60D` for the actual connector to `GRUB_CMDLINE_LINUX_DEFAULT`
 in `/etc/default/grub`, run `sudo update-grub` and reboot.
 
