@@ -4,9 +4,9 @@ import importlib.util
 import errno
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
-from pathlib import Path
 
 spec = importlib.util.spec_from_file_location(
     "configure_pi", Path(__file__).with_name("configure-pi.py")
@@ -134,3 +134,76 @@ def test_all_staged_files_are_flushed_before_atomic_replacement(tmp_path, monkey
 def test_cmdline_preserves_unrelated_text_and_init_boundary(text, expected):
     assert module.hdmi_cmdline(text) == expected
     assert module.hdmi_cmdline(expected) == expected
+
+
+def test_ram_specific_memory_overrides_are_retired_with_original_backup(tmp_path):
+    original = "[all]\ngpu_mem=64\ngpu_mem_1024=16\n[pi3]\ngpu_mem_1024 = 32 # old override\n"
+    (tmp_path / "config.txt").write_text(original)
+    (tmp_path / "cmdline.txt").write_text("root=x\n")
+    module.configure(tmp_path)
+    edited = (tmp_path / "config.txt").read_text()
+    active = [line.split("#", 1)[0].strip() for line in edited.splitlines()]
+    assert [line for line in active if line.startswith("gpu_mem")] == ["gpu_mem=128"]
+    assert (tmp_path / "config.txt.visualz.bak").read_text() == original
+    module.configure(tmp_path)
+    assert (tmp_path / "config.txt").read_text() == edited
+    assert (tmp_path / "config.txt.visualz.bak").read_text() == original
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "cmdline=show-cmdline.txt",
+        "[pi3]\ncmdline = show-cmdline.txt # custom",
+        "cmdline=show-cmdline.txt\n[all]\ncmdline=cmdline.txt",
+        "include custom.txt",
+        "[pi4]\ninclude custom.txt",
+        "os_prefix=show/",
+    ],
+)
+def test_ambiguous_boot_selection_fails_without_changing_any_files(tmp_path, selection):
+    originals = {
+        "config.txt": f"[all]\ngpu_mem_1024=16\n{selection}\n",
+        "cmdline.txt": "root=default video=HDMI-A-1:1920x1080@60\n",
+        "show-cmdline.txt": "root=show video=HDMI-A-1:1920x1080@60\n",
+        "custom.txt": "cmdline=show-cmdline.txt\n",
+    }
+    for name, text in originals.items():
+        (tmp_path / name).write_text(text)
+    with pytest.raises(ValueError, match="unsupported"):
+        module.configure(tmp_path)
+    assert {path.name: path.read_text() for path in tmp_path.iterdir()} == originals
+
+
+def test_explicit_default_cmdline_and_check_mode_are_supported(tmp_path):
+    original = "[all]\ncmdline = cmdline.txt # default\nos_prefix=\n"
+    (tmp_path / "config.txt").write_text(original)
+    (tmp_path / "cmdline.txt").write_text('root=x label="two  spaces" -- init\n')
+    originals = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    result = subprocess.run(
+        [os.sys.executable, str(Path(module.__file__)), "--check", str(tmp_path)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == originals
+    module.configure(tmp_path)
+    assert (tmp_path / "cmdline.txt").read_text() == (
+        'root=x label="two  spaces" video=HDMI-A-1:1280x720@60D -- init\n'
+    )
+
+
+def test_custom_cmdline_check_has_clear_error_and_no_side_effects(tmp_path):
+    (tmp_path / "config.txt").write_text("[all]\ncmdline=show-cmdline.txt\n")
+    (tmp_path / "show-cmdline.txt").write_text("root=show\n")
+    originals = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    result = subprocess.run(
+        [os.sys.executable, str(Path(module.__file__)), "--check", str(tmp_path)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "unsupported 'cmdline=show-cmdline.txt'" in result.stderr
+    assert "use the default cmdline.txt" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == originals

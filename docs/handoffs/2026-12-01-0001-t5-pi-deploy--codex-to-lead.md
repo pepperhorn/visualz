@@ -117,3 +117,33 @@ Bash syntax/help and whitespace checks pass. The same unrelated host xfs_scrub
 warnings remain. Orch-deslop simplified the path checks and kept the failure
 cleanup in the staging helper; verification was rerun after cleanup. No target
 installation, hardware checks, videopi access, merge or PR monitoring occurred.
+
+## Review round 2 fixes
+
+Review: https://github.com/pepperhorn/visualz/pull/8#pullrequestreview-6127070326
+at `9f6671063b6a21d4900039b49e406fee0481ad32`. Both findings addressed:
+
+1. The boot edit now retires RAM-specific `gpu_mem_256`, `gpu_mem_512` and
+   `gpu_mem_1024` directives along with generic `gpu_mem`. The main managed
+   `[all]` block supplies `gpu_mem=128`. The regression fixture has both generic
+   and 1024 MB keys, including a conditional override, checks the sole active
+   value, and confirms unchanged original backups across repeat runs.
+2. Boot preflight rejects non-default `cmdline=` filenames, nonempty `os_prefix`
+   and custom includes, even under conditional sections. Only explicit default
+   `cmdline.txt` and the owned include are supported. This deliberately avoids
+   guessing firmware filter/include selection. Errors identify the unsupported
+   directive and instruct the operator to review/consolidate the configuration.
+   The installer runs read-only `--check` before apt or target modifications;
+   configure rechecks before staging. CLI errors have no traceback.
+
+New regressions cover the exact custom command-line reproduction, filtered and
+multiple command-line selectors, custom includes, os_prefix, explicit defaults,
+read-only validation and rejection with all files unchanged. All round 1 staging,
+file-limit, symlink, kernel-argument and saved-resolution tests remain passing.
+
+Orch-deslop: removed repeated key normalization, grouped test imports, and reviewed
+code, guide and handoff prose. Full verification rerun: ShellCheck and ruff clean;
+pytest 156 passed with 3 display-dependent skips; deployment suite 37 passed;
+systemd unit verification, Bash syntax/help and whitespace checks pass. Systemd
+still emits the same unrelated host xfs_scrub CPUAccounting warnings. Hardware
+acceptance remains outstanding; no videopi access, deployment, merge or monitoring.

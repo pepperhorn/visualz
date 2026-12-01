@@ -17,7 +17,9 @@ or qualification has been performed on videopi.
   `vcgencmd get_throttled` and `journalctl -k -b` for power/USB errors.
 - Connect the projector to HDMI before boot. The installer requests
   1280×720 at 60 Hz on HDMI-A-1 with full KMS and reserves 128 MB GPU memory.
-  GPU memory is set directly in the main `config.txt`; KMS directives use an include.
+  GPU memory is set directly in the main `config.txt`; existing `gpu_mem_256`,
+  `gpu_mem_512` and `gpu_mem_1024` overrides are retired and kept in the backup.
+  KMS directives use an include.
   It backs up `/boot/firmware/config.txt` and `cmdline.txt` once as
   `*.visualz.bak`, then adds a managed include and kernel video argument.
   [Pi configuration reference](https://www.raspberrypi.com/documentation/computers/config_txt.html).
@@ -75,6 +77,13 @@ for the operator on the chosen target, not instructions to deploy automatically.
    It stops an existing stage during upgrades. Reboot or explicitly restart it
    when ready. Source files are copied as root-owned files into `/opt/visualz`;
    no pip install, virtualenv, browser, Node or build step is used on the target.
+   Pi boot preflight requires the default `cmdline.txt`, no `os_prefix`, and no
+   custom includes except the managed `visualz-config.txt`. Non-default `cmdline=`
+   values and custom includes are refused even under board filters; the installer
+   does not guess which firmware filters apply. Review and consolidate a custom
+   boot setup before installation. This check runs before apt or boot changes.
+   To check without installing, run `python3 deploy/configure-pi.py --check /boot/firmware`.
+
    Existing install roots or managed directories that are symlinks or other file
    types are refused before package installation or service changes. Use real
    directories at `/opt/visualz` and its `visualz`, `web`, and `tools` children.

@@ -38,7 +38,7 @@ if [[ -r /proc/device-tree/model ]] && [[ $(tr -d '\0' < /proc/device-tree/model
     [[ $model == Raspberry\ Pi\ 2* || $model == Raspberry\ Pi\ 3* ]] || fail 'only Pi 2/3 are supported'
     [[ ${VERSION_CODENAME:-} == bookworm && $(dpkg --print-architecture) == armhf ]] || fail 'use Raspberry Pi OS Lite Bookworm 32-bit'
     platform=pi
-    [[ -f /boot/firmware/config.txt && -f /boot/firmware/cmdline.txt ]] || fail 'missing Bookworm boot files'
+    [[ -f /boot/firmware/config.txt ]] || fail 'missing Bookworm boot config'
 elif [[ ${ID:-} == ubuntu && $(dpkg --print-architecture) == amd64 ]]; then
     dpkg --compare-versions "${VERSION_ID:-0}" ge 24.04 || fail 'use Ubuntu Server 24.04 or newer'
     platform=ubuntu
@@ -90,6 +90,8 @@ install_service() {
     systemctl enable --now avahi-daemon.service
 }
 
+# Reject ambiguous Pi boot configuration before apt or other target changes.
+[[ $platform != pi ]] || python3 "$source_dir/deploy/configure-pi.py" --check /boot/firmware
 install_packages
 [[ $platform != pi ]] || configure_pi
 install_service

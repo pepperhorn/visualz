@@ -47,21 +47,45 @@ def stage_file(path, contents):
     return staged
 
 
+def boot_inputs(boot):
+    """Refuse boot-file selection that requires interpreting firmware filters."""
+    original_config = (boot / "config.txt").read_text()
+    for number, line in enumerate(original_config.splitlines(), 1):
+        directive = line.split("#", 1)[0].strip()
+        key, separator, value = directive.partition("=")
+        key = key.strip()
+        if separator and key in {"cmdline", "os_prefix"}:
+            expected = "cmdline.txt" if key == "cmdline" else ""
+            if value.strip() != expected:
+                raise ValueError(
+                    f"config.txt:{number}: unsupported {directive!r}; "
+                    "use the default cmdline.txt with no os_prefix before installing"
+                )
+        include = re.fullmatch(r"include\s+(.+)", directive)
+        if include and include[1] != "visualz-config.txt":
+            raise ValueError(
+                f"config.txt:{number}: unsupported custom include {include[1]!r}; "
+                "boot-file selection cannot be verified; review and consolidate "
+                "the boot configuration before installing"
+            )
+    return original_config, (boot / "cmdline.txt").read_text()
+
+
 def configure(boot):
+    original_config, original_cmdline = boot_inputs(boot)
     config, cmdline = boot / "config.txt", boot / "cmdline.txt"
-    original_config, original_cmdline = config.read_text(), cmdline.read_text()
     unmanaged = re.sub(
         r"\n?# visualz:begin\n.*?# visualz:end\n?", "\n", original_config, flags=re.S
     )
     lines = unmanaged.splitlines()
     replaced_setting = re.compile(
         r"\s*(dtoverlay\s*=\s*vc4-(?:f)?kms-v3d(?:,.*)?(?:\s*#.*)?"
-        r"|gpu_mem\s*=.*|disable_fw_kms_setup\s*=.*)\s*$"
+        r"|gpu_mem(?:_256|_512|_1024)?\s*=.*|disable_fw_kms_setup\s*=.*)\s*$"
     )
     lines = [
         "# visualz replaced: " + line if replaced_setting.fullmatch(line) else line
         for line in lines
-        if line.strip() != "include visualz-config.txt"
+        if line.split("#", 1)[0].strip() != "include visualz-config.txt"
     ]
     # Firmware requires gpu_mem in the main file, outside any board filter.
     new_config = (
@@ -99,4 +123,12 @@ def configure(boot):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("boot", type=Path)
-    configure(parser.parse_args().boot)
+    parser.add_argument("--check", action="store_true", help="Validate boot inputs without writing")
+    args = parser.parse_args()
+    try:
+        if args.check:
+            boot_inputs(args.boot)
+        else:
+            configure(args.boot)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
