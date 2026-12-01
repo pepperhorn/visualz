@@ -426,3 +426,164 @@ def test_interrupted_slide_preserves_pose(leave, fake_gl, tmp_path):
     state["active_overlay"] = t["id"]
     overlay.draw(state, 3)
     overlay.close()
+
+
+@pytest.mark.parametrize("substitute", [False, True])
+def test_narrow_title_has_cumulative_shaping_budget(substitute, monkeypatch):
+    from PIL import ImageFont
+
+    work = []
+    for method in ("getbbox", "getmask2"):
+        original = getattr(ImageFont.FreeTypeFont, method)
+
+        def measured(self, text, *args, _original=original, **kwargs):
+            work.append(len(text))
+            return _original(self, text, *args, **kwargs)
+
+        monkeypatch.setattr(ImageFont.FreeTypeFont, method, measured)
+    outputs = []
+    for count in (256, 4096, 50000):
+        work.clear()
+        block = dict(
+            text="{{song}}" if substitute else "i" * count, font="Poppins", size=8, colour="#ffffff"
+        )
+        image = text_image(block, {"song": "i" * count}, THEME, ".")
+        assert sum(work) <= 1500
+        assert max(work) <= 256
+        outputs.append(image.tobytes())
+    assert outputs[0] == outputs[1] == outputs[2]
+
+
+@pytest.mark.parametrize("alpha", [255, 128])
+def test_stroke_fill_has_no_alpha_seam(alpha):
+    import numpy as np
+    from PIL import ImageDraw
+
+    block = dict(
+        text="MM",
+        font="Poppins",
+        size=40,
+        colour=f"#ffffff{alpha:02x}",
+        outline=f"#ffffff{alpha:02x}",
+        outline_width=5,
+    )
+    actual = text_image(block, {}, THEME, ".")
+    font = load_font(block, ".")
+    bounds = font.getbbox("MM", stroke_width=5)
+    reference = Image.new("L", actual.size)
+    ImageDraw.Draw(reference).text(
+        (-bounds[0], -bounds[1]), "MM", font=font, fill=255, stroke_width=5, stroke_fill=255
+    )
+    expected = reference.point(lambda coverage: round(coverage * alpha / 255))
+    assert np.array_equal(np.asarray(actual.getchannel("A")), np.asarray(expected))
+    opaque = np.asarray(reference) == 255
+    assert np.all(np.asarray(actual)[:, :, 3][opaque] == alpha)
+
+
+def composite_draws(draws, size):
+    result = Image.new("RGBA", size)
+    for texture, opacity, uniforms in draws:
+        w = round(uniforms["extent"][0] * size[0])
+        h = round(uniforms["extent"][1] * size[1])
+        x = round((uniforms["origin"][0] + 1) * size[0] / 2 - w / 2)
+        y = round((1 - uniforms["origin"][1]) * size[1] / 2 - h / 2)
+        image = texture.image.resize((w, h), Image.Resampling.LANCZOS)
+        image.putalpha(image.getchannel("A").point(lambda a: round(a * opacity)))
+        result.alpha_composite(image, (x, y))
+    return result
+
+
+def transition_state():
+    from copy import deepcopy
+
+    state = defaults()
+    for name, colour in [("A", "#ff0000"), ("B", "#00ff00"), ("C", "#0000ff")]:
+        t = deepcopy(state["overlays"]["title-card"])
+        t["id"] = name
+        t["texts"][0].update(text="MM", size=40, background=colour)
+        t["animation"].update(enter="fade", leave="fade", duration=2)
+        state["overlays"][name] = t
+    return state
+
+
+@pytest.mark.parametrize("enter", ["fade", "slide"])
+def test_rapid_selections_preserve_composite_and_bound_resources(enter, fake_gl, tmp_path):
+    import numpy as np
+
+    textures, draws = fake_gl
+    size = (320, 180)
+    state = transition_state()
+    state["overlays"]["B"]["animation"]["enter"] = enter
+    overlay = Overlay(SimpleNamespace(size=size), tmp_path)
+
+    def frame(now):
+        draws.clear()
+        overlay.draw(state, now)
+        return composite_draws(draws, size)
+
+    state["active_overlay"] = "A"
+    frame(0)
+    frame(3)
+    state["active_overlay"] = "B"
+    frame(3)
+    before = frame(3.25)
+    state["active_overlay"] = "C"
+    after = frame(3.25)
+    assert np.array_equal(np.asarray(before), np.asarray(after))
+    # Each further tap preserves the visible mixture, even while a frozen leave is active.
+    for index in range(20):
+        now = 3.5 + index / 4
+        before = frame(now)
+        state["active_overlay"] = "A" if index % 2 == 0 else "B"
+        after = frame(now)
+        assert np.array_equal(np.asarray(before), np.asarray(after))
+        assert sum(key[0] == "transition" for key in overlay.cache) <= 1
+        assert sum(not texture.closed for texture in textures) <= 2
+        assert len(overlay.images) == len(overlay.cache)
+    state["active_overlay"] = None
+    frame(10)
+    frame(13)
+    assert not overlay.cache and not overlay.images
+    overlay.close()
+
+
+@pytest.mark.parametrize("enter", ["fade", "slide"])
+def test_rapid_selections_gl_pixels(enter, tmp_path):
+    import os
+    import numpy as np
+    from visualz.gl import Context, api
+
+    if not os.environ.get("DISPLAY"):
+        pytest.skip("No desktop display")
+    try:
+        context = Context((320, 180), window=True)
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    overlay = None
+    try:
+        overlay = Overlay(context, tmp_path)
+        state = transition_state()
+        state["overlays"]["B"]["animation"]["enter"] = enter
+
+        def frame(now):
+            gl = api()
+            gl.glClearColor(0.1, 0.2, 0.3, 1)
+            gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+            overlay.draw(state, now)
+            pixels = np.empty((180, 320, 4), dtype=np.uint8)
+            gl.glReadPixels(0, 0, 320, 180, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, pixels)
+            return pixels[:, :, :3].astype(int)
+
+        state["active_overlay"] = "A"
+        frame(0)
+        frame(3)
+        state["active_overlay"] = "B"
+        frame(3)
+        before = frame(3.25)
+        state["active_overlay"] = "C"
+        after = frame(3.25)
+        assert np.max(np.abs(before - after)) <= 2
+    finally:
+        if overlay:
+            overlay.close()
+        context.close()

@@ -83,6 +83,10 @@ class Overlay:
         self.started = None
         self.changed = 0
         self.outgoing = None
+        self.frozen = None
+        self.capture = None
+        self.images = {}
+        self.serial = 0
         self.cache = {}
         self.used = set()
         self.loop_cache = {}
@@ -97,12 +101,22 @@ class Overlay:
         if key not in self.cache:
             image = make_image()
             self.cache[key] = Texture(image.size, image)
+            self.images[self.cache[key]] = image
         return self.cache[key]
 
     def _draw(self, texture, point, opacity, shift=0, size=None):
         width, height = self.context.size
         w, h = size or texture.size
         x, y = point
+        if self.capture is not None:
+            image = self.images[texture]
+            if image.size != (w, h):
+                image = image.resize((w, h), Image.Resampling.LANCZOS)
+            else:
+                image = image.copy()
+            image.putalpha(image.getchannel("A").point(lambda a: round(a * opacity)))
+            self.capture.alpha_composite(image, (round(x + shift * width), round(y)))
+            return
         self.program.use(
             origin=(2 * (x + w / 2) / width - 1 + 2 * shift, 1 - 2 * (y + h / 2) / height),
             extent=(w / width, h / height),
@@ -184,28 +198,17 @@ class Overlay:
                     log.warning("Cannot load logo %s: %s", logo["asset"], exc)
                     self.failed.add(logo["asset"])
 
-    def draw(self, state, now):
-        if self.started is None:
-            self.started = now
-        first_frame = self.last is None
-        dt = max(0, now - self.last) if not first_frame else 0
-        self.last = now
-        self.used = set()
+    def _layers(self, state, now, profile, factor):
         settings = state["settings"]
-        black = settings["blackout"]
-        target = 0.0 if black["enabled"] and black["overlay"] else 1.0
-        step = dt / black["fade_seconds"] if black["fade_seconds"] and not first_frame else 1
-        self.blackout += max(-step, min(step, target - self.blackout))
-        template = state["overlays"].get(state["active_overlay"])
-        identity = template["id"] if template else None
-        if identity != (self.active["id"] if self.active else None):
-            pose = animation(self.active, now - self.changed) if self.active else (0, 0)
-            self.outgoing = (self.active, self.changed, pose) if pose[0] else None
-            self.active, self.changed = template, now
-        else:
-            self.active = template
-        stage = self.runtime.status().get("stage", {}) if self.runtime else {}
-        profile = resolve_profile(settings["hardware_profile"], stage.get("hardware_profile"))
+        if self.frozen:
+            key, anim, started = self.frozen
+            elapsed = now - started
+            if elapsed < anim["duration"]:
+                opacity, shift = animation({"animation": anim}, elapsed, True)
+                self.used.add(key)
+                self._draw(self.cache[key], (0, 0), opacity * factor, shift)
+            else:
+                self.frozen = None
         if self.outgoing:
             old, start, pose = self.outgoing
             if now - self.changed < old["animation"]["duration"]:
@@ -218,24 +221,70 @@ class Overlay:
                     state["now_playing"],
                     settings["theme"],
                     now - start,
-                    opacity * pose[0] * self.blackout,
+                    opacity * pose[0] * factor,
                     shift,
                     profile,
                 )
             else:
                 self.outgoing = None
+        template = self.active
         if template:
             opacity, shift = animation(template, now - self.changed)
-            if opacity * self.blackout > 0:
+            if opacity * factor > 0:
                 self._template(
                     template,
                     state["now_playing"],
                     settings["theme"],
                     now - self.changed,
-                    opacity * self.blackout,
+                    opacity * factor,
                     shift,
                     profile,
                 )
+
+    def draw(self, state, now):
+        if self.started is None:
+            self.started = now
+        first_frame = self.last is None
+        dt = max(0, now - self.last) if not first_frame else 0
+        self.last = now
+        self.used = set()
+        settings = state["settings"]
+        black = settings["blackout"]
+        target = 0.0 if black["enabled"] and black["overlay"] else 1.0
+        step = dt / black["fade_seconds"] if black["fade_seconds"] and not first_frame else 1
+        self.blackout += max(-step, min(step, target - self.blackout))
+        stage = self.runtime.status().get("stage", {}) if self.runtime else {}
+        profile = resolve_profile(settings["hardware_profile"], stage.get("hardware_profile"))
+        template = state["overlays"].get(state["active_overlay"])
+        identity = template["id"] if template else None
+        if identity != (self.active["id"] if self.active else None):
+            pose = animation(self.active, now - self.changed) if self.active else (0, 0)
+            if self.outgoing or self.frozen:
+                # Collapse an interrupted composite rather than dropping a visible layer.
+                if self.active:
+                    anim = self.active["animation"]
+                elif self.outgoing:
+                    anim = self.outgoing[0]["animation"]
+                else:
+                    anim = self.frozen[1]
+                self.capture = Image.new("RGBA", self.context.size)
+                try:
+                    self._layers(state, now, profile, 1.0)
+                    image = self.capture
+                finally:
+                    self.capture = None
+                self.used.clear()
+                self.serial += 1
+                key = ("transition", self.serial)
+                self._texture(key, lambda: image)
+                self.frozen = (key, anim, now)
+                self.outgoing = None
+            else:
+                self.outgoing = (self.active, self.changed, pose) if pose[0] else None
+            self.active, self.changed = template, now
+        else:
+            self.active = template
+        self._layers(state, now, profile, self.blackout)
         if now - self.started < 20 and stage.get("control_urls"):
             block = dict(
                 text="\n".join(stage["control_urls"]),
@@ -249,7 +298,9 @@ class Overlay:
             texture = self._texture(key, lambda: text_image(block, {}, THEME, self.data_dir))
             self._draw(texture, (20, 20), self.blackout)
         for key in self.cache.keys() - self.used:
-            self.cache.pop(key).close()
+            texture = self.cache.pop(key)
+            self.images.pop(texture)
+            texture.close()
         live_paths = {
             str(asset_path(self.data_dir, t["logo"]["asset"]))
             for t in (template, self.outgoing[0] if self.outgoing else None)
@@ -261,5 +312,6 @@ class Overlay:
         for texture in self.cache.values():
             texture.close()
         self.cache.clear()
+        self.images.clear()
         self.quad.close()
         self.program.close()

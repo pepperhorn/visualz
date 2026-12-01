@@ -103,3 +103,33 @@ $ xvfb-run -a .venv/bin/pytest tests/overlay -q
 ```
 
 The five skips are display-dependent coverage (including two foreground variants of the stage/preview test). The Xvfb runs above cover these paths. The only warning is pygame's upstream pkg_resources deprecation.
+
+## Renderer review round 2
+
+Review: https://github.com/pepperhorn/visualz/pull/10#pullrequestreview-6127374537 against 7f23327000d0d811f00c1d495221dc5ca088dac5. All three remaining renderer findings addressed. Runtime/main, HTTP previews and wheel packaging remain separate work, as described above.
+
+- **Narrow-title work:** default tracking now has a 256-glyph budget per block, independent of glyph width. This supersedes round 1's default-tracking limit: expansion still stops at 4096 characters, but shaping/rasterisation stops at 256 glyphs (128 with explicit tracking). Pixel/height bounds still apply. Narrow literal and substituted 8 px Poppins titles of 256, 4096 and 50000 i's produce identical output. Regressions count cumulative getbbox/getmask2 input, rather than relying on host timing. Seven-sample median measurements here were 4.92 ms for 256 i's and 4.49 ms for 4096 i's. These limits omit excess text; Pi timing is unverified.
+- **Outline seam:** generate the full stroked coverage and fill coverage separately; subtract fill to obtain the outline-only coverage. Add their colour/alpha contributions in premultiplied space, then composite the combined glyph layer once over shadow and background. White fill plus white outline now matches every alpha pixel of a solid Pillow stroked reference, including the fully covered inner boundary. Tests cover both opaque and half-alpha white stroke/fill.
+- **Rapid selection:** if a selection interrupts an existing leave, evaluate the visible layers at that timestamp and flatten them into one output-size RGBA image. The flattened image becomes the outgoing layer while the newly selected template enters. Further interruptions replace that image with the current composite, preserving A/B visibility through C and subsequent taps. Boot address and blackout are excluded from the frozen image and remain live. Outgoing logo motion freezes in this flattened image. No chain of old overlays accumulates.
+
+### Transition resource budget
+
+Raster source images are retained beside their cached GL textures to assemble an interrupted composite. After a draw, at most one frozen full-output image/texture remains, alongside the selected template's element textures and loop current/next pair. During replacement, the old and new frozen images/textures may coexist briefly before cache eviction. At 1920×1080 one frozen RGBA image is 8,294,400 bytes (7.91 MiB); retaining CPU bytes plus its GPU texture costs about 15.82 MiB, excluding driver overhead. Compositing and upload happen on selection, so peak Pi selection latency still needs hardware measurement.
+
+A → B → C regressions compare complete RGBA composites at the same timestamp for fade and slide entry, then repeat twenty further taps. They assert continuity, no more than one retained frozen texture, bounded live textures, and cleanup after clear/expiry. Real ES 2 tests compare framebuffer RGB before/after the third selection under Xvfb, within two intensity levels of rounding.
+
+### Verification
+
+Before deslop: Ruff clean; 190 passed and 7 display skips headless; combined Xvfb overlay/media/GL/smoke/process run: 50 passed, one pygame pkg_resources warning. Deslop reviewed renderer code, regressions and prose; replaced a nested conditional expression in transition capture with explicit branches. Post-deslop results follow below. No Pi access, runtime/HTTP/package edits, merge or PR watching.
+
+Post-deslop verification:
+
+```text
+$ .venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+190 passed, 7 skipped in 12.32s
+$ xvfb-run -a .venv/bin/pytest tests/overlay -q
+38 passed, 1 warning in 1.56s
+```
+
+All seven headless skips require a display; corresponding coverage passed in the combined Xvfb run. The warning remains pygame's upstream pkg_resources deprecation.

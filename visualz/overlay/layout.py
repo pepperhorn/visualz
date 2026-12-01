@@ -15,6 +15,7 @@ THEME = defaults()["settings"]["theme"]
 # Bounds apply before font work as well as to the resulting texture.
 MAX_TEXT_CHARS = 4096
 MAX_TRACKED_GLYPHS = 128
+MAX_SHAPED_GLYPHS = 256
 MAX_TEXT_EDGE = 2048
 
 
@@ -114,7 +115,7 @@ def text_image(block, variables, theme, data_dir):
     ascent, descent = font.getmetrics()
     line_height = max(1, ascent + descent)
     width_limit = max(1, MAX_TEXT_EDGE - 2 * padding - abs(sx))
-    rows, tracked_left = [], MAX_TRACKED_GLYPHS
+    rows, tracked_left, shaped_left = [], MAX_TRACKED_GLYPHS, MAX_SHAPED_GLYPHS
     for index, line in enumerate(text.split("\n", MAX_TEXT_EDGE // line_height + 1)):
         y = index * line_height
         if y >= MAX_TEXT_EDGE - 2 * padding - abs(sy):
@@ -140,7 +141,10 @@ def text_image(block, variables, theme, data_dir):
                 max(b[3] for b in boxes),
             )
         else:
-            # Whole-line shaping avoids per-glyph FreeType calls for ordinary titles.
+            # Limit cumulative font work even when narrow glyphs fit the whole texture.
+            line = line[:shaped_left]
+            if not line:
+                break
             high = min(32, len(line))
             bounds = font.getbbox(line[:high], stroke_width=stroke)
             while high < len(line) and bounds[2] - bounds[0] <= width_limit:
@@ -158,6 +162,7 @@ def text_image(block, variables, theme, data_dir):
                         high = middle - 1
                 line = line[:low]
                 bounds = font.getbbox(line, stroke_width=stroke)
+            shaped_left -= len(line)
             run = [(0, line)]
         rows.append((y, run, bounds))
     if not rows:
@@ -195,20 +200,42 @@ def text_image(block, variables, theme, data_dir):
                 )
             if stroke:
                 outline_draw.text(
-                    pos, value, font=font, fill=0, stroke_width=stroke, stroke_fill=255
+                    pos, value, font=font, fill=255, stroke_width=stroke, stroke_fill=255
                 )
             fill_draw.text(pos, value, font=font, fill=255)
-    for mask, value in (
-        (shadow_mask, block.get("shadow")),
-        (outline_mask, block.get("outline")),
-        (fill_mask, block["colour"]),
-    ):
-        if value:
-            rgba = colour(value, theme)
-            layer = Image.new("RGBA", size, rgba)
-            layer.putalpha(mask.point(lambda coverage: round(coverage * rgba[3] / 255)))
-            image.alpha_composite(layer)
+    if block.get("shadow"):
+        image.alpha_composite(coloured_mask(shadow_mask, colour(block["shadow"], theme)))
+    if stroke:
+        glyph = stroked_layer(
+            fill_mask, outline_mask, colour(block["colour"], theme), colour(block["outline"], theme)
+        )
+    else:
+        glyph = coloured_mask(fill_mask, colour(block["colour"], theme))
+    image.alpha_composite(glyph)
     return image
+
+
+def coloured_mask(mask, rgba):
+    layer = Image.new("RGBA", mask.size, rgba)
+    layer.putalpha(mask.point(lambda coverage: round(coverage * rgba[3] / 255)))
+    return layer
+
+
+def stroked_layer(fill, stroke, foreground, outline):
+    """Add disjoint coverage in premultiplied space before a single source-over."""
+    import numpy as np
+
+    f = np.asarray(fill, dtype=np.uint32)
+    ring = np.maximum(np.asarray(stroke, dtype=np.int32) - f.astype(np.int32), 0).astype(np.uint32)
+    fa, oa = f * foreground[3], ring * outline[3]
+    alpha = fa + oa
+    denominator = np.maximum(alpha, 1)
+    pixels = np.empty((*alpha.shape, 4), dtype=np.uint8)
+    for channel in range(3):
+        numerator = fa * foreground[channel] + oa * outline[channel]
+        pixels[:, :, channel] = (numerator + denominator // 2) // denominator
+    pixels[:, :, 3] = (alpha + 127) // 255
+    return Image.fromarray(pixels)
 
 
 def position(anchor, image_size, size, x=0, y=0, margin=0):
