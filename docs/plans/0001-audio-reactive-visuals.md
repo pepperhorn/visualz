@@ -27,7 +27,7 @@ tests/            mirrors the package layout
 
 State model: the store is the single source of truth (settings, active scene, active overlay, now-playing, picture sets). The control UI sends patches over WebSocket; the server thread validates against the schema, applies, persists (debounced) to `data/`, and broadcasts. The render loop reads an immutable snapshot each frame, so no locks are held while drawing. The audio thread publishes levels the same way; the server relays them to control clients at about 10 Hz for the meter.
 
-T1 lands first and fixes the seams: schemas, the GL helpers, and stub modules with the function signatures T2 and T3 fill in (`render.Engine`, `overlay.Overlay`, `overlay.render_preview`, `audio.Analyser`, `camera.Worker`). After T1, the human runs the hardware smoke test on the real Pi before T2 to T5 are dispatched.
+T1 lands first and fixes the seams: schemas, the GL helpers, and stub modules with the function signatures T2 and T3 fill in (`render.Engine`, `overlay.Overlay`, `overlay.render_preview`, `audio.Analyser`, `camera.Worker`). After T1, T3–T5 can be implemented and tested off-device against the merged contracts while Pi hardware is being qualified. A passing hardware smoke test remains a dependency for T2 and for deploying to the show Pi.
 
 ## Tasks
 
@@ -72,7 +72,7 @@ T1 lands first and fixes the seams: schemas, the GL helpers, and stub modules wi
 - **Notes / gotchas:** Raspberry Pi OS Lite Bookworm 32-bit. Install runtime dependencies with apt, not pip. systemd unit with `Restart=always`, running as a non-root user in the `video`, `render`, `audio`, and `input` groups. Set the HDMI mode to 720p and enough GPU memory. The install script must also work on Ubuntu Server (x86-64): same apt package names where they exist, no Pi boot config, and the service runs on the console's KMS/DRM display with no desktop installed. Keep Raspberry-Pi-specific steps (boot config, GPU memory) in clearly separated functions so a second board (Orange Pi Zero 2W on Armbian) can be added later without rewriting the script. Cannot be fully verified without hardware: the return handoff must say what was and wasn't tested.
 
 ## Merge order
-T1 → human runs `tools/smoke.py` on the Pi → (T2, T3, T4, T5 in parallel, any order) → lead runs the whole-item verification on main → human runs the hardware criteria.
+After T1, dispatch T3–T5 in parallel. Dispatch T2 once the Pi smoke test passes. Verify the integrated build on main and run the hardware criteria before show deployment.
 
 ## Risks
 - **pygame + KMS/DRM + ES 2.0 on the Pi 2/3** is unproven here. Mitigation: the smoke test gate after T1. Fallback if it fails: create the context with raw EGL/GBM bindings, contained in `visualz/gl/`.
