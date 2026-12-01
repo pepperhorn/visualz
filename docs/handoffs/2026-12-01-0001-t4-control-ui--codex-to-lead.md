@@ -60,10 +60,10 @@ Optional browser coverage needs `.venv/bin/pip install playwright` and `.venv/bi
 ```text
 $ .venv/bin/ruff check . && .venv/bin/pytest
 All checks passed!
-167 passed, 3 skipped
+168 passed, 3 skipped
 
 $ xvfb-run -a .venv/bin/pytest -q
-170 passed, 1 warning
+171 passed, 1 warning
 ```
 
 The three headless skips are the existing GL/smoke/process tests; all pass under Xvfb. The warning is pygame's upstream pkg_resources deprecation.
@@ -74,7 +74,7 @@ Orch-deslop: removed an unused connection flag and a redundant browser test oper
 
 ## Decisions made
 
-- HTTP mutations provide validation errors and acknowledgements. Only WebSocket state messages update the live baseline. Acknowledged fields remain projected until stream confirmation; scoped reads reconcile only those fields; telemetry drives meters and camera status; worker commands use WebSocket with UUID/random IDs. Reconnect fetches fresh state, and uncertain commands are not replayed.
+- HTTP mutations provide validation errors and acknowledgements. Unrelated live controls use the WebSocket baseline. Edited resources retain an authoritative read cache; broadcasts invalidate that cache and fresh reads reconcile it. Acknowledged writes remain projected until a guarded read incorporates them; telemetry drives meters and camera status; worker commands use WebSocket with UUID/random IDs. Reconnect fetches fresh state, and uncertain commands are not replayed.
 - Settings apply on control change/blur and persist through the existing server. Fields save as leaf PATCHes. Per-client autosaves run in order against fresh state. Positional edits carry their authored array snapshot and reject changed layouts; failed array operations cancel dependent edits. Explicit dictionary-entry deletion uses a fresh document PUT because PATCH cannot remove keys. No offline replay queue is kept.
 - Keep the page self-contained to preserve current installed-package behavior. Browser/node testing adds no package or deployment dependency.
 - Existing schema names drive fields; bundled font choices follow the design mockup list. Actual font availability/rendering remains T3's responsibility.
@@ -159,3 +159,29 @@ xvfb-run -a .venv/bin/pytest -q
 ```
 
 Orch-deslop combined duplicate projection guards, removed a redundant acknowledgement check, cached a repeated parent lookup and reviewed the diff/prose before re-running verification. Only web/index.html, tests/web/test_review_regressions.py and this return handoff changed. The display skips, upstream pygame warning, T1/T3 renderer integration and server CAS limitations are unchanged. No Pi access, merge, watching or deployment.
+
+
+## Review round 4 fix: repeated values do not establish order
+
+[Review 6129612249](https://github.com/pepperhorn/visualz/pull/9#pullrequestreview-6129612249) covered head `50e817f6b70685f6953473505bbcebd37de083d7`. The prior acknowledgement retirement rule was unsound: matching values plus a client receive counter cannot distinguish an old A from a newer A in an A/B/A sequence. That retirement code and acknowledgement receive-version field are removed.
+
+Edited resources now have a cache maintained for the page session. Overlay/scene/picture-set documents, now-playing, and edited settings sections use fresh authoritative reads. Blackout settings use exact field scopes so unrelated live controls remain socket-authoritative. An unversioned broadcast invalidates affected cached state; its values never overwrite that state directly, even when they match the latest save. The cache survives acknowledgement completion and subsequent broadcasts, so a later old B cannot replace the current A after an earlier matching A packet.
+
+HTTP-acknowledged writes stay projected until a fresh read incorporates them into the cache. Read responses are accepted only if neither an invalidation nor a local mutation occurred during the request; otherwise another read is scheduled. These are request-generation guards, not inferred server revisions. They also prevent a read produced before the next row save from replacing that accepted edit. Saved previews use this confirmed view, excluding unacknowledged drafts. Fresh reads continue to expose legitimate remote edits, reorders and deletes. Earlier row-layout guards, dependent cancellation, focus handling, preview retry and media fixes remain.
+
+The deterministic Chromium regression starts at A, saves B/A/B while holding each distinct state broadcast, releases the first B and then old A, and commits a valid second-row edit before releasing the final snapshots. It also holds a produced read from before that second-row save and checks that releasing it cannot rewind the row. The original reviewed head was tested temporarily and restored: the regression failed with `assert '{{band}}' == 'Repeated value'` after the second delayed snapshot. With the fix, it and all prior regressions pass.
+
+Post-deslop verification:
+
+```text
+.venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+168 passed, 3 skipped
+
+xvfb-run -a .venv/bin/pytest -q
+171 passed, 1 warning
+```
+
+Orch-deslop removed the invalid equality-based retirement path, named local counters as request generations, and extracted the shared broadcast-holding test helper before re-running verification. Only web/index.html, tests/web/test_review_regressions.py and this return handoff changed.
+
+No API change is required for this fix. Its cost is additional coalesced GET /api/state reads after invalidations for edited resources. A future monotonic server revision could avoid those reads; that is an API change for the lead to plan separately. The existing server CAS limitation and T1/T3 renderer integration remain unchanged. No Pi access, merge or watching.

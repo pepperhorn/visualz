@@ -525,6 +525,7 @@
         };
         let state,
           serverState,
+          confirmedState,
           schemas,
           status = {},
           page = "Live",
@@ -532,7 +533,8 @@
           previewEpoch = 0,
           editing = null,
           noticeTimer,
-          socketVersion = 0;
+          invalidationGeneration = 0,
+          mutationGeneration = 0;
         function notify(message, error = false) {
           for (const n of [$("notice"), $("editor-notice")]) {
             n.textContent = message;
@@ -568,6 +570,35 @@
         });
         const pendingEdits = [];
         const drafts = new WeakMap();
+        // Broadcasts have no revisions: refresh edited resources instead of trusting their payloads.
+        const protectedScopes = [];
+        const prefixOf = (prefix, path) =>
+          prefix.length <= path.length &&
+          prefix.every((key, i) => key === path[i]);
+        function protect(path) {
+          const scope =
+            path[0] === "settings" && path[1] === "blackout"
+              ? path
+              : path.slice(0, path[0] === "now_playing" ? 1 : 2);
+          if (protectedScopes.some((entry) => prefixOf(entry.path, scope)))
+            return;
+          const value = copy(at(confirmedState, scope));
+          for (let i = protectedScopes.length - 1; i >= 0; i--)
+            if (prefixOf(scope, protectedScopes[i].path))
+              protectedScopes.splice(i, 1);
+          protectedScopes.push({ path: scope, value });
+          mutationGeneration++;
+        }
+        function confirmedView() {
+          const value = copy(serverState);
+          for (const entry of protectedScopes) {
+            const parent = at(value, entry.path.slice(0, -1)),
+              key = entry.path.at(-1);
+            if (entry.value === undefined) delete parent[key];
+            else parent[key] = copy(entry.value);
+          }
+          return value;
+        }
         const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
         function arrayContext(path) {
           for (let i = 1; i <= path.length; i++) {
@@ -597,28 +628,11 @@
               : saveFailed
                 ? "Save failed"
                 : "Changes saved";
-          state = copy(serverState);
+          confirmedState = confirmedView();
+          state = copy(confirmedState);
           for (const job of pendingEdits) {
             if (job.cancelled || !resourceExists(state, job.path)) continue;
             state = updateAt(state, job.path, () => job.preview);
-          }
-        }
-        function retireAcknowledged() {
-          // Coalesced socket updates may confirm several overlapping writes at once.
-          let expected = copy(serverState);
-          for (const job of pendingEdits)
-            if (job.acknowledged && resourceExists(expected, job.path))
-              expected = updateAt(expected, job.path, () => job.preview);
-          for (let i = pendingEdits.length - 1; i >= 0; i--) {
-            const job = pendingEdits[i];
-            if (
-              job.acknowledged &&
-              (!documentExists(serverState, job.path) ||
-                (socketVersion > job.acknowledgedVersion &&
-                  resourceExists(serverState, job.path) &&
-                  same(at(serverState, job.path), at(expected, job.path))))
-            )
-              pendingEdits.splice(i, 1);
           }
         }
         function documentExists(value, path) {
@@ -637,28 +651,32 @@
         }
         let reconciliationRunning = false,
           reconciliationAgain = false;
-        async function reconcileAcknowledged() {
+        async function refreshProtected() {
           if (reconciliationRunning) {
             reconciliationAgain = true;
             return;
           }
+          const scopes = [...protectedScopes];
+          if (!scopes.length) return;
           const jobs = pendingEdits.filter((job) => job.acknowledged);
-          if (!jobs.length) return;
           reconciliationRunning = true;
-          const version = socketVersion;
+          const invalidationAtStart = invalidationGeneration,
+            mutationAtStart = mutationGeneration;
           try {
             const latest = await client.request("/api/state");
-            if (version !== socketVersion) {
+            if (
+              invalidationAtStart !== invalidationGeneration ||
+              mutationAtStart !== mutationGeneration
+            ) {
               reconciliationAgain = true;
               return;
             }
+            for (const entry of scopes)
+              if (protectedScopes.includes(entry))
+                entry.value = copy(at(latest, entry.path));
             for (const job of jobs)
-              if (pendingEdits.includes(job)) {
-                if (!resourceExists(latest, job.path))
-                  pendingEdits.splice(pendingEdits.indexOf(job), 1);
-                else job.preview = copy(at(latest, job.path));
-              }
-            retireAcknowledged();
+              if (pendingEdits.includes(job))
+                pendingEdits.splice(pendingEdits.indexOf(job), 1);
             project();
             render();
           } catch (error) {
@@ -670,7 +688,7 @@
             reconciliationRunning = false;
             if (reconciliationAgain) {
               reconciliationAgain = false;
-              queueMicrotask(reconcileAcknowledged);
+              queueMicrotask(refreshProtected);
             }
           }
         }
@@ -703,6 +721,7 @@
             authored,
             preview: apply(copy(at(state, path))),
           };
+          protect(path);
           pendingEdits.push(job);
           project();
           queueMicrotask(render);
@@ -730,22 +749,26 @@
               const endpoint = collection
                 ? `/api/${job.path[0]}/${job.path[1]}`
                 : "/api/state";
-              if (job.replace) {
-                const document = updateAt(
-                  at(latest, job.path.slice(0, prefix)),
-                  job.path.slice(prefix),
-                  () => value,
-                );
-                await client.request(endpoint, "PUT", document);
-              } else
-                await client.request(
-                  endpoint,
-                  "PATCH",
-                  nested(job.path.slice(prefix), value),
-                );
+              mutationGeneration++;
+              try {
+                if (job.replace) {
+                  const document = updateAt(
+                    at(latest, job.path.slice(0, prefix)),
+                    job.path.slice(prefix),
+                    () => value,
+                  );
+                  await client.request(endpoint, "PUT", document);
+                } else
+                  await client.request(
+                    endpoint,
+                    "PATCH",
+                    nested(job.path.slice(prefix), value),
+                  );
+              } finally {
+                mutationGeneration++;
+              }
               job.preview = copy(value);
               job.acknowledged = true;
-              job.acknowledgedVersion = socketVersion;
               for (const older of [...pendingEdits])
                 if (
                   older !== job &&
@@ -772,10 +795,9 @@
           const settled = work.finally(() => {
             if (!job.acknowledged)
               pendingEdits.splice(pendingEdits.indexOf(job), 1);
-            retireAcknowledged();
             project();
             render();
-            queueMicrotask(reconcileAcknowledged);
+            queueMicrotask(refreshProtected);
           });
           saveTail = settled.catch(() => {});
           return settled;
@@ -784,12 +806,17 @@
         async function patch(value) {
           if (!connected)
             throw Error("Stage disconnected. Changes were not sent.");
-          await client.patch(value);
+          mutationGeneration++;
+          try {
+            await client.patch(value);
+          } finally {
+            mutationGeneration++;
+            queueMicrotask(refreshProtected);
+          }
         }
         function receive(value) {
-          socketVersion++;
+          invalidationGeneration++;
           serverState = value;
-          retireAcknowledged();
           project();
           for (const b of document.querySelectorAll("[data-blackout]")) {
             b.textContent = serverState.settings.blackout.enabled
@@ -801,7 +828,7 @@
             );
           }
           render();
-          queueMicrotask(reconcileAcknowledged);
+          queueMicrotask(refreshProtected);
         }
         // Reconcile controls in place so unrelated broadcasts preserve focus and drafts.
         function reconcile(parent, fresh) {
@@ -1298,9 +1325,9 @@
         function previewURL(overlay) {
           let hash = 2166136261;
           const content = JSON.stringify([
-            serverState.overlays[overlay.id],
-            serverState.now_playing,
-            serverState.settings.theme,
+            confirmedState.overlays[overlay.id],
+            confirmedState.now_playing,
+            confirmedState.settings.theme,
           ]);
           for (let i = 0; i < content.length; i++)
             hash = Math.imul(hash ^ content.charCodeAt(i), 16777619);
@@ -1642,9 +1669,9 @@
             state.settings.palettes,
             Object.keys(state.settings.modes),
             state.picture_sets,
-            serverState.overlays[id],
-            serverState.now_playing,
-            serverState.settings.theme,
+            confirmedState.overlays[id],
+            confirmedState.now_playing,
+            confirmedState.settings.theme,
             previewEpoch,
           ]);
           if (editing.revision === revision) return;

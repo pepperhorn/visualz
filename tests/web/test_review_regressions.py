@@ -503,15 +503,7 @@ async def test_editor_asset_choices_and_clean_focused_values_refresh(api, phone,
     ) == [a["path"] for a in store.get()["assets"].values()]
 
 
-async def test_http_success_stays_projected_until_delayed_socket_confirms(api, phone, upload):
-    _, store = api
-    page = phone
-    data = BytesIO()
-    Image.new("RGB", (20, 20), "green").save(data, "PNG")
-    await upload("ack-logo.png", data.getvalue(), "image")
-    await page.get_by_role("button", name="Overlays", exact=True).click()
-    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
-    dialog = page.get_by_role("dialog")
+async def hold_states(page):
     await page.evaluate("""() => {
         const socket=window.testSockets[0], deliver=socket.onmessage;
         window.delayedStates=[];window.holdStates=true;
@@ -522,6 +514,18 @@ async def test_http_success_stays_projected_until_delayed_socket_confirms(api, p
         window.deliverNext=()=>deliver(window.delayedStates.shift());
         window.releaseStates=()=>{window.holdStates=false;while(window.delayedStates.length)window.deliverNext();};
     }""")
+
+
+async def test_http_success_stays_projected_until_delayed_socket_confirms(api, phone, upload):
+    _, store = api
+    page = phone
+    data = BytesIO()
+    Image.new("RGB", (20, 20), "green").save(data, "PNG")
+    await upload("ack-logo.png", data.getvalue(), "image")
+    await page.get_by_role("button", name="Overlays", exact=True).click()
+    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
+    dialog = page.get_by_role("dialog")
+    await hold_states(page)
     async with page.expect_response(
         lambda r: r.url.endswith("/api/overlays/lower-third") and r.request.method == "PATCH"
     ):
@@ -595,3 +599,65 @@ async def test_http_success_stays_projected_until_delayed_socket_confirms(api, p
     assert (
         await dialog.get_by_label("Text", exact=True).nth(1).input_value() == "Second HTTP success"
     )
+
+
+async def test_repeated_values_never_confirm_older_snapshots_or_block_next_row(api, phone):
+    _, store = api
+    page = phone
+    await page.get_by_role("button", name="Overlays", exact=True).click()
+    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
+    dialog = page.get_by_role("dialog")
+    await hold_states(page)
+    initial = store.get()["overlays"]["lower-third"]["texts"][0]["text"]
+    repeated = "Repeated value"
+    # Initial A, then B/A/B: force each distinct snapshot to arrive in the held queue.
+    for count, value in enumerate((repeated, initial, repeated), 1):
+        async with page.expect_response(
+            lambda r: r.url.endswith("/api/overlays/lower-third") and r.request.method == "PATCH"
+        ):
+            await dialog.get_by_label("Text", exact=True).first.fill(value)
+            await dialog.get_by_label("Text", exact=True).first.press("Tab")
+        await saved(page)
+        await page.wait_for_function("n => window.delayedStates.length >= n", arg=count)
+        assert await dialog.get_by_label("Text", exact=True).first.input_value() == value
+
+    held_read, release_read = asyncio.Event(), asyncio.Event()
+    captured = []
+
+    async def delay_reconciliation(route):
+        if route.request.method == "GET" and not captured:
+            response = await route.fetch()
+            captured.append(await response.json())
+            held_read.set()
+            await release_read.wait()
+            await route.fulfill(response=response)
+        else:
+            await route.continue_()
+
+    await page.route("**/api/state", delay_reconciliation)
+    await page.evaluate("window.deliverNext()")  # Old B equals the latest B, but proves no order.
+    assert await dialog.get_by_label("Text", exact=True).first.input_value() == repeated
+    await page.evaluate("window.deliverNext()")  # Older A must not replace the authoritative B.
+    assert await dialog.get_by_label("Text", exact=True).first.input_value() == repeated
+    await asyncio.wait_for(held_read.wait(), 5)
+    assert store.get()["overlays"]["lower-third"]["texts"][0]["text"] == repeated
+
+    async with page.expect_response(
+        lambda r: r.url.endswith("/api/overlays/lower-third") and r.request.method == "PATCH"
+    ):
+        await dialog.get_by_label("Text", exact=True).nth(1).fill("Valid next row")
+        await dialog.get_by_label("Text", exact=True).nth(1).press("Tab")
+    await saved(page)
+    release_read.set()  # This produced read predates the second-row save and must be discarded.
+    await page.wait_for_function("window.delayedStates.length >= 2")
+    await page.evaluate("window.deliverNext()")
+    assert await dialog.get_by_label("Text", exact=True).nth(1).input_value() == "Valid next row"
+    await page.evaluate("window.releaseStates()")
+    assert [row["text"] for row in store.get()["overlays"]["lower-third"]["texts"]] == [
+        repeated,
+        "Valid next row",
+    ]
+    assert [
+        await field.input_value() for field in await dialog.get_by_label("Text", exact=True).all()
+    ] == [repeated, "Valid next row"]
+    assert not await dialog.locator("#editor-notice").is_visible()
