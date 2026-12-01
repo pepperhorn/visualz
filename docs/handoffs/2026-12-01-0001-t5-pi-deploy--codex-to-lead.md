@@ -8,7 +8,7 @@
 - **PR:** https://github.com/pepperhorn/visualz/pull/8 (draft)
 - **Base commit:** dd40807
 - **Port:** service 5211 (no server run in this worktree; reserved task port 5215)
-- **Status:** open (ready for review)
+- **Status:** closed (PR #8 merged; hardware acceptance tracked in ledger)
 
 ## Goal
 

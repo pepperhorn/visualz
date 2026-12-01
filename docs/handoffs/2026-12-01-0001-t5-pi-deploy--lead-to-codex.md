@@ -7,7 +7,7 @@
 - **PR:** pending
 - **Base commit:** 67b08f9
 - **Port:** 5215
-- **Status:** open
+- **Status:** closed (PR #8 merged; hardware acceptance tracked in ledger)
 
 ## Goal
 
