@@ -1,0 +1,23 @@
+{
+  "id": "title-card",
+  "name": "Title card",
+  "order": 2,
+  "logo": null,
+  "texts": [
+    {
+      "text": "{{band}}",
+      "position": "centre",
+      "font": "Poppins",
+      "size": 48,
+      "colour": "@text"
+    }
+  ],
+  "animation": {
+    "enter": "fade",
+    "leave": "fade",
+    "duration": 0.4,
+    "show_seconds": 10,
+    "repeat_minutes": 0
+  },
+  "variables": {}
+}

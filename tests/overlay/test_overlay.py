@@ -1,0 +1,292 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image, ImageChops
+
+from visualz.overlay import Overlay, animation, render_preview
+from visualz.overlay.layout import (
+    FONTS,
+    THEME,
+    asset_path,
+    font_file,
+    load_font,
+    position,
+    text_image,
+)
+from visualz.schema import defaults, validate
+
+
+def template(**block):
+    result = defaults()["overlays"]["title-card"]
+    result["texts"] = [
+        dict(
+            text="{{band}}", position="top-left", font="Poppins", size=24, colour="#ff0000", **block
+        )
+    ]
+    return result
+
+
+def test_preview_variables_theme_and_background():
+    t = template(background="#12345680", padding=10)
+    a = render_preview(t, {"band": "A"}, (400, 240))
+    b = render_preview(t, {"band": "LONGER"}, (400, 240))
+    assert a.mode == "RGBA" and a.size == (400, 240)
+    assert a.getpixel((0, 0)) == (18, 52, 86, 128)
+    assert b.getbbox()[2] > a.getbbox()[2]
+    t["texts"][0]["colour"] = "@primary"
+    c = render_preview(t, {"band": "A"}, (400, 240), theme={**THEME, "primary": "#00ff00"})
+    assert any(c.getpixel((x, y))[:2] == (0, 255) for x in range(c.width) for y in range(c.height))
+
+
+def test_text_features_and_alignment():
+    block = template()["texts"][0]
+    plain = text_image(block, {"band": "band"}, THEME, ".")
+    upper = text_image({**block, "uppercase": True}, {"band": "band"}, THEME, ".")
+    tracked = text_image({**block, "letter_spacing": 8}, {"band": "band"}, THEME, ".")
+    assert ImageChops.difference(plain.resize(upper.size), upper).getbbox()
+    assert tracked.width > plain.width
+    decorated = text_image(
+        {
+            **block,
+            "outline": "#00ff00",
+            "outline_width": 3,
+            "shadow": "#0000ff",
+            "shadow_x": -8,
+            "shadow_y": 8,
+        },
+        {"band": "band"},
+        THEME,
+        ".",
+    )
+    assert decorated.width > plain.width and decorated.height > plain.height
+    for align in ("left", "centre", "right"):
+        image = text_image({**block, "text": "LONG LINE\nx", "align": align}, {}, THEME, ".")
+        assert image.getbbox()
+
+
+@pytest.mark.parametrize(
+    "anchor,expected",
+    [
+        ("top-left", (10, 10)),
+        ("top-right", (170, 10)),
+        ("bottom-left", (10, 80)),
+        ("bottom-right", (170, 80)),
+        ("centre", (90, 45)),
+        ("lower-third", (10, 67)),
+    ],
+)
+def test_positions(anchor, expected):
+    assert position(anchor, (20, 10), (200, 100), margin=10) == expected
+
+
+def test_fonts_and_uploaded_font(tmp_path):
+    for directory in FONTS.iterdir():
+        if directory.is_dir() and directory.name != "__pycache__":
+            assert (directory / "OFL.txt").exists()
+    for family in (
+        "Poppins",
+        "Press Start 2P",
+        "VT323",
+        "Anton",
+        "Archivo Black",
+        "Inter",
+        "Space Grotesk",
+        "Pixelify Sans",
+    ):
+        assert load_font({"font": family, "size": 24, "weight": 700}, tmp_path)
+    assert font_file("Poppins", 400) != font_file("Poppins", 800)
+    path = tmp_path / "assets" / "custom.ttf"
+    path.parent.mkdir()
+    path.write_bytes(font_file("VT323").read_bytes())
+    assert (
+        load_font(
+            {"font": "Poppins", "size": 24, "font_asset": "assets/custom.ttf"}, tmp_path
+        ).getname()[0]
+        == "VT323"
+    )
+    with pytest.raises(ValueError):
+        asset_path(tmp_path, "../outside.ttf")
+
+
+def test_logo_preview(tmp_path):
+    (tmp_path / "assets").mkdir()
+    Image.new("RGBA", (40, 20), "#ff0000").save(tmp_path / "assets/logo.png")
+    t = template()
+    t["texts"] = []
+    t["logo"] = dict(asset="assets/logo.png", size=20, corner="bottom-right", margin=4, opacity=0.5)
+    image = render_preview(t, {}, (100, 60), data_dir=tmp_path)
+    assert image.getbbox() == (76, 46, 96, 56)
+    assert image.getpixel((80, 50)) == (255, 0, 0, 128)
+    (tmp_path / "assets/loop.json").write_text(
+        json.dumps(dict(fps=1, duration=1, frames=["logo.png"]))
+    )
+    t["logo"]["asset"] = "assets/loop.json"
+    assert render_preview(t, {}, (100, 60), data_dir=tmp_path).tobytes() == image.tobytes()
+
+
+def test_animation():
+    t = template()
+    t["animation"].update(enter="fade", leave="slide", duration=2)
+    assert animation(t, 1) == (0.5, 0)
+    assert animation(t, 1, True) == (1, -0.5)
+    assert animation(t, 3) == (1, 0)
+    t["animation"].update(enter="mtv", show_seconds=4, repeat_minutes=1)
+    assert animation(t, 3)[0] == 1
+    assert animation(t, 5)[0] == 0
+    assert animation(t, 62)[0] == 1
+    t["animation"]["repeat_minutes"] = 0
+    assert animation(t, 600)[0] == 0
+    t["animation"].update(enter="fade", duration=0)
+    assert animation(t, 0) == (1, 0)
+
+
+@pytest.fixture
+def fake_gl(monkeypatch):
+    from visualz import gl
+
+    textures, draws = [], []
+
+    class Texture:
+        def __init__(self, size, image):
+            self.size, self.image, self.closed = size, image, False
+            textures.append(self)
+
+        def close(self):
+            self.closed = True
+
+    class Program:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def use(self, **kwargs):
+            self.uniforms = kwargs
+
+        def close(self):
+            pass
+
+    class Quad:
+        def draw(self, program, texture, opacity):
+            draws.append((texture, opacity, program.uniforms))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(gl, "Texture", Texture)
+    monkeypatch.setattr(gl, "Program", Program)
+    monkeypatch.setattr(gl, "Quad", Quad)
+    return textures, draws
+
+
+def test_stage_cache_variables_clear_and_boot(fake_gl, tmp_path):
+    textures, draws = fake_gl
+    runtime = SimpleNamespace(status=lambda: {"stage": {"control_urls": ["http://pi.local:5213"]}})
+    overlay = Overlay(SimpleNamespace(size=(1280, 720)), tmp_path, runtime=runtime)
+    state = defaults()
+    state["overlays"]["title-card"]["texts"][0]["text"] = "{{band}}"
+    state["active_overlay"] = "title-card"
+    overlay.draw(state, 0)
+    overlay.draw(state, 1)
+    count = len(textures)
+    overlay.draw(state, 2)
+    assert len(textures) == count
+    assert draws[-1][0].image.getbbox()  # boot address
+    state["now_playing"]["song"] = "unreferenced"
+    overlay.draw(state, 3)
+    assert len(textures) == count
+    state["now_playing"]["band"] = "new band"
+    overlay.draw(state, 4)
+    assert len(textures) == count + 1
+    state["settings"]["theme"]["text"] = "#00ff00"
+    overlay.draw(state, 5)
+    assert len(textures) == count + 2
+    state["active_overlay"] = None
+    overlay.draw(state, 21)
+    overlay.draw(state, 22)
+    assert not overlay.cache and all(t.closed for t in textures)
+    overlay.close()
+
+
+def test_loop_is_bounded_and_uses_profile(fake_gl, tmp_path):
+    textures, _ = fake_gl
+    (tmp_path / "assets").mkdir()
+    for index in range(10):
+        Image.new("RGBA", (512, 512), (index, 0, 0)).save(tmp_path / f"assets/f{index}.png")
+    (tmp_path / "assets/loop.json").write_text(
+        json.dumps(dict(fps=10, duration=1, frames=[f"f{i}.png" for i in range(10)]))
+    )
+    state = defaults()
+    state["active_overlay"] = "logo-bug"
+    state["overlays"]["logo-bug"]["logo"] = dict(
+        asset="assets/loop.json", size=512, corner="bottom-right", margin=10, opacity=1
+    )
+    state["overlays"]["logo-bug"]["animation"]["enter"] = "cut"
+    overlay = Overlay(SimpleNamespace(size=(1280, 720)), tmp_path)
+    for index in range(30):
+        overlay.draw(state, index / 10)
+        assert len(overlay.cache) <= 2
+        assert all(t.size == (192, 192) for t in overlay.cache.values())
+    assert sum(not t.closed for t in textures) == 2
+    overlay.close()
+    assert all(t.closed for t in textures)
+
+
+def test_examples_validate():
+    paths = list((Path(__file__).parents[2] / "visualz/overlay/examples").glob("*.json"))
+    assert len(paths) == 3
+    for path in paths:
+        validate("overlay", json.loads(path.read_text()))
+
+
+def test_gl_matches_preview(tmp_path):
+    import os
+    import numpy as np
+    from visualz.gl import Context, api
+
+    if not os.environ.get("DISPLAY"):
+        pytest.skip("No desktop display")
+    try:
+        context = Context((320, 180), window=True)
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    overlay = None
+    try:
+        overlay = Overlay(context, tmp_path)
+        state = defaults()
+        t = template(background="#112233", padding=8)
+        t["animation"]["enter"] = "cut"
+        state["overlays"][t["id"]] = t
+        state["active_overlay"] = t["id"]
+        gl = api()
+        gl.glClearColor(0, 0, 0, 1)
+        gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+        overlay.draw(state, 0)
+        pixels = np.empty((180, 320, 4), dtype=np.uint8)
+        gl.glReadPixels(0, 0, 320, 180, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, pixels)
+        actual = Image.fromarray(pixels[::-1]).convert("RGB")
+        expected = Image.new("RGBA", context.size, "black")
+        expected.alpha_composite(render_preview(t, state["now_playing"], context.size))
+        delta = np.abs(
+            np.asarray(actual).astype(int) - np.asarray(expected.convert("RGB")).astype(int)
+        )
+        assert delta.max() <= 2
+    finally:
+        if overlay:
+            overlay.close()
+        context.close()
+
+
+def test_clear_hidden_mtv_does_not_flash(fake_gl, tmp_path):
+    _, draws = fake_gl
+    state = defaults()
+    state["active_overlay"] = "title-card"
+    state["overlays"]["title-card"]["animation"].update(enter="mtv", show_seconds=1)
+    overlay = Overlay(SimpleNamespace(size=(1280, 720)), tmp_path)
+    overlay.draw(state, 0)
+    overlay.draw(state, 2)
+    draws.clear()
+    state["active_overlay"] = None
+    overlay.draw(state, 3)
+    assert not draws
+    overlay.close()

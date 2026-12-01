@@ -1,0 +1,79 @@
+# Handoff: 0001-t3 — overlay (codex → lead)
+
+- **Date:** 2026-12-01
+- **Type:** return
+- **Ledger:** 0001 · **Spec:** [0001](../specs/0001-audio-reactive-visuals.md) · **Plan:** [0001 T3](../plans/0001-audio-reactive-visuals.md)
+- **Dispatch:** [lead → codex](2026-12-01-0001-t3-overlay--lead-to-codex.md)
+- **Branch:** orch/0001-t3-overlay
+- **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-ff6c1914-9b17096db83c277b
+- **Base commit:** 67b08f9 (dispatch base)
+- **PR:** pending creation
+- **Port:** 5213 (no server started)
+- **Status:** blocked on caller/package wiring outside ownership; owned renderer work complete
+
+## Goal
+
+Implement T3's shared Pillow preview/layout, cached ES 2 overlay drawing, animations, logo loops, example templates, fonts and boot control address.
+
+## Scope
+
+- **In / files owned:** `visualz/overlay/**`, `visualz/fonts/**`, `tests/overlay/**`, task acknowledgement and this return document.
+- **Out:** shared schema/server/main/package configuration, T2/T4/T5, Pi access and deployment. Ledger untouched.
+
+## Acceptance criteria and current result
+
+- AC7: image/loop logos support corner, margin, aspect-preserving size and opacity. Profile controls texture resolution, frame rate and count; requested display size is independent of texture resolution. Current/next textures only remain cached per live loop. Simulated GL checks cover bounded allocations over repeated loops.
+- AC8: fonts, weight, tracking, uppercase, RGBA colours/background, padding, outline, shadow, multiline alignment, anchors and offsets. Uploaded fonts resolve under data/assets. All mockup families bundled, including Poppins weights and four pixel families; per-family upstream OFL notices and LICENSES.md included.
+- AC10 stage: cut/fade/slide/MTV entry and leave; periodic MTV visibility; outgoing overlay fades on clear or replacement. Hidden MTV overlays do not flash when cleared. State remains the source of active selection. UI ordering/next/previous remain T4.
+- AC11/AC12 stage: referenced variables and theme changes invalidate cached text; unrelated variables preserve textures. Layout code is shared by stage and preview.
+- Three example JSON files mirror the existing first-run schema defaults. Logo bug intentionally has no asset until the user uploads/selects a logo; store seeding was already implemented by T1.
+- Boot address rendering is implemented for the first 20 seconds, with hostname/IP/IPv6 URLs taken from the runtime stage registry, but requires the caller wiring below.
+- Off-device tests pass. Physical Pi drawing, performance and projector readability remain unverified. No Pi access performed.
+
+## Required caller/package changes (outside ownership)
+
+1. `visualz/__main__.py`: instantiate `Overlay(context, args.data_dir, runtime=runtime)`. Current caller supplies no runtime. Without this change the boot URL is absent and an automatically detected high profile cannot be used by overlays (explicit high still works). The optional keyword preserves T1 callers.
+2. `visualz/server/__init__.py`, preview handler: pass `data_dir=store.data_dir` (Store stores a Path at this attribute) and `theme=store.get()['settings']['theme']` to `render_preview`. Current handler passes only template/variables/size, so it uses the default theme and a relative `data` directory. Custom-theme/uploaded-asset endpoint previews are therefore not integrated yet. Renderer tests exercise both keyword inputs directly.
+3. `pyproject.toml`: include fonts, licences and examples in package data for wheel installs, e.g. under `[tool.setuptools.package-data]`, `"visualz" = ["fonts/*/*.ttf", "fonts/*/OFL.txt", "fonts/LICENSES.md"]` and `"visualz.overlay" = ["examples/*.json"]`. Source checkout runs work; wheel asset delivery needs this explicit packaging seam.
+
+Please dispatch these shared-file changes before marking T3 integrated. No shared contracts were edited.
+
+## Verify with
+
+```bash
+.venv/bin/ruff check . && .venv/bin/pytest
+xvfb-run -a .venv/bin/pytest tests/overlay -q
+```
+
+Final post-deslop result:
+
+```text
+All checks passed!
+171 passed, 4 skipped in 11.87s
+16 passed, 1 warning in 0.86s (Xvfb overlay tests)
+```
+
+A further full verification after normalizing licence line endings is recorded in the PR. Four headless skips require a display. All display-dependent coverage also passed in a combined Xvfb run: overlay, media ingest/GL, smoke and application-process tests, 28 passed. The sole Xvfb warning is pygame's upstream pkg_resources deprecation.
+
+## Decisions made
+
+- Texture animation uses shader uniforms, with a shared quad rather than allocating geometry every frame. Cache eviction releases inactive elements and superseded loop frames. Transitioning between two templates can retain two loop pairs temporarily.
+- Loop frames are separate files, decoded/uploaded at most current/next per draw; low profile resamples high-profile manifests. This avoids eagerly allocating all frames. Decode/upload cost on the Pi remains unmeasured.
+- Text raster dimensions cap at 2048 per axis to bound allocations and fit the Pi texture limit; excessively long text clips. Sizes and offsets are output pixels, as specified by T1. Preview callers that want proportional thumbnails should render at output size and downscale the returned Pillow image.
+- Missing/deleted media skips the logo with a logged error. Missing font files fall back to bundled Poppins. Animation and blackout still advance.
+- Font notices copied from google/fonts/ofl; only line endings and trailing whitespace normalized. Fonts are never fetched at runtime.
+- No ADR proposed.
+
+## Known gotchas / GBrain
+
+GBrain search `visualz overlay` found no keyword-matching project page; unrelated semantic results were not used. No GBrain writes performed.
+
+## Open questions
+
+No product questions. Integration is blocked only on the three scoped-out caller/package changes above.
+
+## Return
+
+- **Outcome:** partial integration; owned renderer and tests complete, ready for review.
+- **Deslop:** reviewed the code diff and prose; moved repeated imports, retained only explanatory comments and media/font error handling, normalized upstream notice whitespace. Required verification passed again.
+- **Follow-ups:** wire runtime/preview/package data; review draft PR; run the human Pi smoke/performance gate before deployment.

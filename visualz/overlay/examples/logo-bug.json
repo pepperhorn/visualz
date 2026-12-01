@@ -1,0 +1,15 @@
+{
+  "id": "logo-bug",
+  "name": "Logo bug",
+  "order": 0,
+  "logo": null,
+  "texts": [],
+  "animation": {
+    "enter": "fade",
+    "leave": "fade",
+    "duration": 0.4,
+    "show_seconds": 10,
+    "repeat_minutes": 0
+  },
+  "variables": {}
+}

@@ -1,0 +1,30 @@
+{
+  "id": "lower-third",
+  "name": "Lower third",
+  "order": 1,
+  "logo": null,
+  "texts": [
+    {
+      "text": "{{band}}",
+      "position": "lower-third",
+      "font": "Poppins",
+      "size": 48,
+      "colour": "@text"
+    },
+    {
+      "text": "{{song}}",
+      "position": "bottom-left",
+      "font": "Poppins",
+      "size": 48,
+      "colour": "@text"
+    }
+  ],
+  "animation": {
+    "enter": "fade",
+    "leave": "fade",
+    "duration": 0.4,
+    "show_seconds": 10,
+    "repeat_minutes": 0
+  },
+  "variables": {}
+}
