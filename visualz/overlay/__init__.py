@@ -199,23 +199,26 @@ class Overlay:
         template = state["overlays"].get(state["active_overlay"])
         identity = template["id"] if template else None
         if identity != (self.active["id"] if self.active else None):
-            visible = animation(self.active, now - self.changed)[0] if self.active else 0
-            self.outgoing = (self.active, self.changed, visible) if visible else None
+            pose = animation(self.active, now - self.changed) if self.active else (0, 0)
+            self.outgoing = (self.active, self.changed, pose) if pose[0] else None
             self.active, self.changed = template, now
         else:
             self.active = template
         stage = self.runtime.status().get("stage", {}) if self.runtime else {}
         profile = resolve_profile(settings["hardware_profile"], stage.get("hardware_profile"))
         if self.outgoing:
-            old, start, visible = self.outgoing
+            old, start, pose = self.outgoing
             if now - self.changed < old["animation"]["duration"]:
-                opacity, shift = animation(old, now - self.changed, True)
+                elapsed = now - self.changed
+                opacity, shift = animation(old, elapsed, True)
+                remaining = 1 - elapsed / old["animation"]["duration"]
+                shift += pose[1] * (remaining if old["animation"]["leave"] == "slide" else 1)
                 self._template(
                     old,
                     state["now_playing"],
                     settings["theme"],
                     now - start,
-                    opacity * visible * self.blackout,
+                    opacity * pose[0] * self.blackout,
                     shift,
                     profile,
                 )

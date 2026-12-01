@@ -239,7 +239,8 @@ def test_examples_validate():
         validate("overlay", json.loads(path.read_text()))
 
 
-def test_gl_matches_preview(tmp_path):
+@pytest.mark.parametrize("foreground", ["#ff0000", "#ff000080"])
+def test_gl_matches_preview(tmp_path, foreground):
     import os
     import numpy as np
     from visualz.gl import Context, api
@@ -255,6 +256,7 @@ def test_gl_matches_preview(tmp_path):
         overlay = Overlay(context, tmp_path)
         state = defaults()
         t = template(background="#112233", padding=8)
+        t["texts"][0]["colour"] = foreground
         t["animation"]["enter"] = "cut"
         state["overlays"][t["id"]] = t
         state["active_overlay"] = t["id"]
@@ -289,4 +291,138 @@ def test_clear_hidden_mtv_does_not_flash(fake_gl, tmp_path):
     state["active_overlay"] = None
     overlay.draw(state, 3)
     assert not draws
+    overlay.close()
+
+
+@pytest.mark.parametrize("reference", ["@text\n", "#ff000080\n"])
+def test_store_accepted_colours_draw(reference, fake_gl, tmp_path):
+    from visualz.state import Store
+
+    with_store = Store(tmp_path)
+    overlay = Overlay(SimpleNamespace(size=(1280, 720)), tmp_path)
+    try:
+        t = template()
+        t["texts"][0].update(
+            colour=reference, background="@background\n", outline="@accent\n", shadow="@primary\n"
+        )
+        t["animation"]["enter"] = "cut"
+        with_store.patch(
+            {
+                "overlays": {t["id"]: t},
+                "active_overlay": t["id"],
+                "now_playing": {"band": "MM"},
+                "settings": {"theme": {"text": "#00ff00\n"}},
+            }
+        )
+        overlay.draw(with_store.snapshot(), 0)
+        assert overlay.cache
+    finally:
+        overlay.close()
+        with_store.close()
+
+
+@pytest.mark.parametrize("substitute", [False, True])
+@pytest.mark.parametrize("tracking", [0, -20, 8])
+def test_long_titles_bound_font_work(substitute, tracking, monkeypatch):
+    from PIL import ImageFont
+
+    calls, advances = [], []
+    bbox, length = ImageFont.FreeTypeFont.getbbox, ImageFont.FreeTypeFont.getlength
+
+    def measured_bbox(self, text, *args, **kwargs):
+        calls.append(len(text))
+        return bbox(self, text, *args, **kwargs)
+
+    def measured_length(self, text, *args, **kwargs):
+        advances.append(len(text))
+        return length(self, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageFont.FreeTypeFont, "getbbox", measured_bbox)
+    monkeypatch.setattr(ImageFont.FreeTypeFont, "getlength", measured_length)
+    outputs = []
+    for count in (1000, 5000, 50000):
+        calls.clear()
+        advances.clear()
+        block = dict(
+            font="Poppins",
+            size=40,
+            colour="#ffffff",
+            letter_spacing=tracking,
+            text="{{song}}" if substitute else "M" * count,
+        )
+        image = text_image(block, {"song": "M" * count}, THEME, ".")
+        outputs.append(image.tobytes())
+        assert image.width <= 2048 and image.height <= 2048
+        assert max(calls) <= 128
+        assert sum(calls) < 1500
+        assert len(advances) <= 128
+    assert outputs[0] == outputs[1] == outputs[2]
+
+
+def test_translucent_glyph_composites_over_box():
+    block = dict(text="MM", font="Poppins", size=40, colour="#ff000080")
+    glyph = text_image(block, {}, THEME, ".")
+    box = text_image({**block, "background": "#0000ff"}, {}, THEME, ".")
+    interiors = [
+        (x, y)
+        for y in range(glyph.height)
+        for x in range(glyph.width)
+        if glyph.getpixel((x, y)) == (255, 0, 0, 128)
+    ]
+    assert interiors
+    assert all(box.getpixel(point) == (128, 0, 127, 255) for point in interiors)
+
+
+@pytest.mark.parametrize("lines", ["MM", "MM\n\nM"])
+def test_outlined_alignment_preserves_ink(lines):
+    import numpy as np
+
+    block = dict(
+        text=lines,
+        font="Poppins",
+        size=40,
+        colour="#ffffff",
+        outline="#00ff00",
+        outline_width=20,
+        padding=3,
+    )
+    images = [
+        text_image({**block, "align": align}, {}, THEME, ".")
+        for align in ("left", "centre", "right")
+    ]
+    for image in images:
+        bounds = image.getbbox()
+        assert bounds[0] >= 3 and bounds[2] <= image.width - 3
+        assert bounds[1] >= 3 and bounds[3] <= image.height - 3
+    if lines == "MM":
+        assert images[0].tobytes() == images[1].tobytes() == images[2].tobytes()
+    else:
+        # Moving the shorter line must preserve its complete stroke coverage.
+        ink = [np.asarray(image.getchannel("A")).sum() for image in images]
+        assert max(ink) == min(ink)
+
+
+@pytest.mark.parametrize("leave", ["fade", "slide"])
+def test_interrupted_slide_preserves_pose(leave, fake_gl, tmp_path):
+    _, draws = fake_gl
+    overlay = Overlay(SimpleNamespace(size=(1280, 720)), tmp_path)
+    state = defaults()
+    t = state["overlays"]["title-card"]
+    t["animation"].update(enter="slide", leave=leave, duration=2)
+    state["active_overlay"] = t["id"]
+    overlay.draw(state, 0)
+    overlay.draw(state, 0.5)
+    pose = draws[-1][2]["origin"]
+    state["active_overlay"] = None
+    overlay.draw(state, 0.5)
+    assert draws[-1][2]["origin"] == pose
+    assert draws[-1][1] == 1
+    overlay.draw(state, 1)
+    if leave == "fade":
+        assert draws[-1][2]["origin"] == pose
+        assert draws[-1][1] == 0.75
+    else:
+        assert draws[-1][2]["origin"][0] < pose[0]
+    state["active_overlay"] = t["id"]
+    overlay.draw(state, 3)
     overlay.close()

@@ -77,3 +77,29 @@ No product questions. Integration is blocked only on the three scoped-out caller
 - **Outcome:** partial integration; owned renderer and tests complete, ready for review.
 - **Deslop:** reviewed the code diff and prose; moved repeated imports, retained only explanatory comments and media/font error handling, normalized upstream notice whitespace. Required verification passed again.
 - **Follow-ups:** wire runtime/preview/package data; review draft PR; run the human Pi smoke/performance gate before deployment.
+
+## Renderer review round 1
+
+Review: https://github.com/pepperhorn/visualz/pull/10#pullrequestreview-6127174628 against e71eda6029017e50fb73ec04f5568d7eaa16eb91. All five renderer findings addressed in this round; the runtime, HTTP and package seams above remain outside scope.
+
+1. Normalize trailing newlines on template colours and resolved theme colours. Store accepts these because the schema regex ends with `$`. Regression saves an active template and theme through Store and draws its immutable snapshot, covering direct hex and theme references on text, background, outline and shadow.
+2. Bound text expansion to 4096 characters before font work. Default tracking uses whole-line shaping, exponential prefix measurement and binary search to retain only a texture-width prefix. Explicit tracking has a 128-glyph work budget per block, including overlapping/backward glyphs; both paths bound vertical work to texture height. Excess content is omitted. Regressions measure font call sizes/counts for literal and substituted titles of 1000, 5000 and 50000 characters with default, positive and negative tracking; output and work stay bounded. Host measurements for default-tracking 40 px Poppins titles were 5.72, 4.36 and 3.95 ms respectively in one run. Pi timing remains unverified.
+3. Rasterize fill, stroke and shadow coverage to separate masks, then alpha-composite coloured layers over the background box. Regression requires a half-alpha red glyph interior over opaque blue to be `(128, 0, 127, 255)`. Xvfb tests compare stage RGB against composed previews for opaque and translucent text.
+4. Use the same stroked bounds for each line's width and position. Single-line output is identical across left/centre/right alignment; multiline tests require preserved stroke coverage and padding. Integer alignment offsets avoid subpixel shifts in mask coverage.
+5. Retain entry opacity and displacement in the outgoing pose. Fade leaves hold that position; slide leaves interpolate from that position toward off-screen. Tests interrupt slide entry with both fade and slide leave and require continuity at the switch.
+
+Verification before deslop: Ruff clean; 184 passed, 5 display skips headless; combined Xvfb overlay/media/GL/smoke/process coverage: 42 passed, one pygame pkg_resources warning. Post-deslop verification is recorded below. No Pi access, merge, runtime/HTTP/package edits or PR watching.
+
+Deslop reviewed the changed renderer, regressions and this prose; grouped the work-budget constants beside the other layout constants. No generic exception handling or unrelated refactor added.
+
+Post-deslop verification:
+
+```text
+$ .venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+184 passed, 5 skipped in 12.22s
+$ xvfb-run -a .venv/bin/pytest tests/overlay -q
+30 passed, 1 warning in 1.19s
+```
+
+The five skips are display-dependent coverage (including two foreground variants of the stage/preview test). The Xvfb runs above cover these paths. The only warning is pygame's upstream pkg_resources deprecation.
