@@ -102,6 +102,7 @@ def test_main_draws_boot_control_address_from_runtime(monkeypatch, tmp_path):
 
     frames = iter([True, False])
     monkeypatch.setattr(stage, "Overlay", ObservedOverlay)
+    monkeypatch.setattr(stage.signal, "signal", lambda *_: None)
     monkeypatch.setattr(stage.Context, "running", lambda self: next(frames))
     monkeypatch.setattr(stage.Server, "start", lambda self: None)
     monkeypatch.setattr(stage.socket, "gethostname", lambda: "stage-test")

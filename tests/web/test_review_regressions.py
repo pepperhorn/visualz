@@ -394,7 +394,7 @@ async def test_rejected_move_cancels_dependent_row_edit_and_remote_move_guards_d
 async def test_confirmed_preview_revision_and_failed_image_reconnect(api, phone, monkeypatch):
     from visualz import overlay
 
-    def preview(template, variables, size):
+    def preview(template, variables, size, *, data_dir, theme):
         colour = (
             "red"
             if template["texts"] and template["texts"][0]["text"] == "Confirmed red"
