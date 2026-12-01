@@ -1,56 +1,143 @@
-"""T2 seam: nonblocking audio worker; neutral until capture is implemented."""
+"""Nonblocking ALSA capture with runtime negotiation and immutable features."""
 
-from types import MappingProxyType
+import time
+from threading import Event, Thread
+import numpy as np
+from visualz.audio.analysis import Features, neutral
+from visualz.audio.device import constraints, candidates
+
+
+def open_capture(alsa, device, left, right):
+    """Configure native width, rate and format together; failures close in ALSA."""
+    error = None
+    for count, rate, fmt, dtype, divisor, maximum in candidates(alsa, device, left, right):
+        try:
+            pcm = alsa.PCM(
+                type=alsa.PCM_CAPTURE,
+                mode=alsa.PCM_NONBLOCK,
+                device=device,
+                channels=count,
+                rate=rate,
+                format=fmt,
+                periodsize=1024,
+            )
+            return pcm, count, rate, dtype, divisor, maximum
+        except alsa.ALSAAudioError as exc:
+            error = exc
+    raise ValueError(f"No supported capture configuration for {device}: {error}")
 
 
 class Analyser:
-    """Analyser(store): reads settings.audio; start/close own the capture thread.
-
-    snapshot() returns immutable levels, spectrum, beat and stereo waveforms in
-    0..1 (waveforms -1..1). devices() returns [{id,name,channels}]. Never blocks GL.
-    """
-
     def __init__(self, store):
-        self.store = store
-        self.runtime = store.runtime
+        self.store, self.runtime = store, store.runtime
+        self._frame = neutral()
+        self._devices = []
+        self._stop, self._refresh = Event(), Event()
+        self._thread = None
         self.runtime.register_command("audio", "refresh_devices", self.refresh_devices)
+        self._publish()
+
+    def _publish(self, **extra):
         self.runtime.publish_status(
             "audio",
-            {
-                "devices": self.devices(),
-                "levels": {
+            dict(
+                devices=self._devices,
+                levels={
                     k: v
-                    for k, v in self.snapshot().items()
+                    for k, v in self._frame.items()
                     if k not in ("spectrum", "waveform_left", "waveform_right")
                 },
-            },
+                **extra,
+            ),
         )
 
     def start(self):
-        pass
+        if self._thread is None:
+            self._thread = Thread(target=self._run, name="audio-capture", daemon=True)
+            self._thread.start()
 
     def snapshot(self):
-        return MappingProxyType(
-            dict(
-                level=0.0,
-                bass=0.0,
-                mid=0.0,
-                treble=0.0,
-                beat=False,
-                left=0.0,
-                right=0.0,
-                spectrum=(0.0,) * 64,
-                waveform_left=(0.0,) * 256,
-                waveform_right=(0.0,) * 256,
-            )
-        )
+        return self._frame
 
     def devices(self):
-        return []
-
-    def close(self):
-        pass
+        return list(self._devices)
 
     def refresh_devices(self):
-        """T2 queues re-enumeration and publishes actual channel counts to runtime."""
-        self.runtime.publish_status("audio", {"devices": self.devices()})
+        self._refresh.set()
+        return {"queued": True}
+
+    def _enumerate(self, alsa):
+        result = []
+        for name in alsa.pcms(alsa.PCM_CAPTURE):
+            try:
+                _, maximum = constraints(name)
+                result.append(dict(id=name, name=name, channels=maximum))
+            except Exception:
+                result.append(dict(id=name, name=name, channels=None))
+        self._devices = result
+
+    def _run(self):
+        try:
+            import alsaaudio as alsa
+        except ImportError as exc:
+            self._publish(error=str(exc))
+            return
+        pcm, selected = None, None
+        features = Features()
+        last_data, last_devices = time.monotonic(), -100.0
+        try:
+            while not self._stop.is_set():
+                now = time.monotonic()
+                settings = self.store.snapshot()["settings"]["audio"]
+                key = (settings["device"], settings["left_channel"], settings["right_channel"])
+                try:
+                    if now - last_devices > 10 or self._refresh.is_set():
+                        self._refresh.clear()
+                        self._enumerate(alsa)
+                        last_devices = now
+                    if key != selected:
+                        if pcm is not None:
+                            pcm.close()
+                        pcm, selected = None, None
+                        self._frame = neutral()
+                        if key[0] is not None:
+                            pcm, channels, rate, dtype, divisor, maximum = open_capture(alsa, *key)
+                            self._publish(
+                                channels=maximum,
+                                capture_channels=channels,
+                                rate=rate,
+                                format=dtype,
+                                error=None,
+                            )
+                        selected = key
+                        features = Features()
+                    if pcm is None:
+                        self._publish()
+                        self._stop.wait(0.1)
+                        continue
+                    count, data = pcm.read()
+                    if count > 0:
+                        samples = np.frombuffer(data, dtype=dtype).reshape(-1, channels)
+                        left, right = key[1], min(key[2], channels - 1)
+                        stereo = samples[:, [left, right]].astype(float) / divisor
+                        self._frame = features.analyse(stereo, rate, settings, now)
+                        last_data = now
+                    elif now - last_data > 0.25:
+                        self._frame = neutral()
+                    self._publish()
+                    self._stop.wait(0.005)
+                except Exception as exc:
+                    if pcm is not None:
+                        pcm.close()
+                    pcm, selected = None, None
+                    self._frame = neutral()
+                    self._publish(error=str(exc))
+                    self._stop.wait(1)
+        finally:
+            if pcm is not None:
+                pcm.close()
+
+    def close(self):
+        self._stop.set()
+        if self._thread:
+            self._thread.join(2)
