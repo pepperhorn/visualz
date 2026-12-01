@@ -39,3 +39,4 @@ None. Report any needed changes outside your file ownership.
 
 ## Receiver ack
 
+I will replace the placeholder with a phone-friendly, offline static control UI using the existing schemas, REST endpoints and reconnecting WebSocket. Scope is web/** and tests/web/** plus this acknowledgement and my return handoff. I will verify off-device with worker doubles, report hardware limitations, and push a draft PR to orch/0001-t4-control-ui. No open questions. GBrain search found no matching project page.
