@@ -9,7 +9,7 @@
 - **Base commit:** 67b08f9 (dispatch base)
 - **PR:** https://github.com/pepperhorn/visualz/pull/10
 - **Port:** 5213 (no server started)
-- **Status:** blocked on caller/package wiring outside ownership; owned renderer work complete
+- **Status:** closed (renderer PR #10 merged; integration tracked in ledger)
 
 ## Goal
 

@@ -7,7 +7,7 @@
 - **PR:** pending
 - **Base commit:** 67b08f9
 - **Port:** 5213
-- **Status:** open
+- **Status:** closed (renderer PR #10 merged; integration tracked in ledger)
 
 ## Goal
 
