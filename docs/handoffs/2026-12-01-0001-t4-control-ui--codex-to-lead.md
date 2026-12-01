@@ -60,10 +60,10 @@ Optional browser coverage needs `.venv/bin/pip install playwright` and `.venv/bi
 ```text
 $ .venv/bin/ruff check . && .venv/bin/pytest
 All checks passed!
-166 passed, 3 skipped
+167 passed, 3 skipped
 
 $ xvfb-run -a .venv/bin/pytest -q
-169 passed, 1 warning
+170 passed, 1 warning
 ```
 
 The three headless skips are the existing GL/smoke/process tests; all pass under Xvfb. The warning is pygame's upstream pkg_resources deprecation.
@@ -74,7 +74,7 @@ Orch-deslop: removed an unused connection flag and a redundant browser test oper
 
 ## Decisions made
 
-- HTTP mutations provide validation errors and acknowledgements. Only WebSocket state messages update confirmed UI state; telemetry drives meters and camera status; worker commands use WebSocket with UUID/random IDs. Reconnect fetches fresh state, and uncertain commands are not replayed.
+- HTTP mutations provide validation errors and acknowledgements. Only WebSocket state messages update the live baseline. Acknowledged fields remain projected until stream confirmation; scoped reads reconcile only those fields; telemetry drives meters and camera status; worker commands use WebSocket with UUID/random IDs. Reconnect fetches fresh state, and uncertain commands are not replayed.
 - Settings apply on control change/blur and persist through the existing server. Fields save as leaf PATCHes. Per-client autosaves run in order against fresh state. Positional edits carry their authored array snapshot and reject changed layouts; failed array operations cancel dependent edits. Explicit dictionary-entry deletion uses a fresh document PUT because PATCH cannot remove keys. No offline replay queue is kept.
 - Keep the page self-contained to preserve current installed-package behavior. Browser/node testing adds no package or deployment dependency.
 - Existing schema names drive fields; bundled font choices follow the design mockup list. Actual font availability/rendering remains T3's responsibility.
@@ -135,3 +135,27 @@ xvfb-run -a .venv/bin/pytest -q
 The skips and warning remain the existing display checks and upstream pygame deprecation. Orch-deslop removed the obsolete full-snapshot completion read and redundant option-list assertion, reviewed the queue/draft/preview paths and prose, and re-ran verification. Only web/index.html, tests/web/test_review_regressions.py and this return handoff changed in this round.
 
 T1/T3 renderer parity, uploaded-asset/theme context and Pi behavior remain separate integration work. The tests use a renderer double to verify revision transport and visible image refresh, not T3 layout. Client-side array guards cannot add atomic revision/CAS guarantees to the existing server; a truly simultaneous remote write between the guard read and PATCH remains a server-contract limitation. No Pi access, server/schema changes, merge or watching.
+
+
+## Review round 3 fix: acknowledgement before socket confirmation
+
+[Review 6127435367](https://github.com/pepperhorn/visualz/pull/9#pullrequestreview-6127435367) covered head `761181c161c0f8f06883bab5d988ff0384c90414`. Its remaining finding was a T4 race: HTTP success removed a projected edit before the corresponding socket snapshot arrived. That visibly restored old text and made a subsequent array draft use the wrong authored snapshot, despite the first write having succeeded.
+
+Successful writes now become acknowledged entries in the projection instead of disappearing at HTTP completion. Saving status distinguishes writes still in flight from writes already acknowledged. The next edit is authored against the accepted values even while state broadcasts are delayed. Older socket snapshots cannot rewind a newer acknowledged value on that path. Matching socket snapshots observed after HTTP acknowledgement retire entries together, accounting for coalesced writes and overlapping parent/child updates. A pre-existing baseline cannot falsely confirm an edit that later reverts to that value. A newer acknowledged value on the same path replaces the older entry.
+
+Scoped reconciliation reads only the paths owned by still-acknowledged entries from a fresh server response. It updates their projections, not the full live baseline. This lets a genuinely newer remote overwrite supersede an acknowledged local value even if its intermediate socket snapshot was coalesced. A socket-generation guard discards a reconciliation response if the stream advanced during the read. It cannot overwrite unrelated live controls such as blackout. Saved preview keys still use the socket-confirmed baseline.
+
+The new Chromium regression holds state messages while real HTTP writes and telemetry continue. It verifies first-row HTTP success stays visible; a second row saves before either broadcast arrives; releasing the older snapshot does not rewind the second row; and releasing the remaining snapshots leaves both accepted values intact. It also checks logo creation followed by a corner change while broadcasts are held, a change/revert sequence whose intermediate snapshot must not rewind the reverted value, and a later remote overwrite becoming visible instead of being masked indefinitely. All earlier race, draft, preview, media and modal-control regressions remain.
+
+Post-deslop verification:
+
+```text
+.venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+167 passed, 3 skipped
+
+xvfb-run -a .venv/bin/pytest -q
+170 passed, 1 warning
+```
+
+Orch-deslop combined duplicate projection guards, removed a redundant acknowledgement check, cached a repeated parent lookup and reviewed the diff/prose before re-running verification. Only web/index.html, tests/web/test_review_regressions.py and this return handoff changed. The display skips, upstream pygame warning, T1/T3 renderer integration and server CAS limitations are unchanged. No Pi access, merge, watching or deployment.

@@ -321,7 +321,6 @@ async def test_late_autosave_reads_cannot_rewind_blackout(api, phone):
     assert store.get()["settings"]["blackout"]["enabled"]
     release.set()
     await saved(page)
-    assert len(reads) == 1  # Autosave completion never ingests a second full HTTP snapshot.
     await page.get_by_role("button", name="Restore stage", exact=True).click()
     await page.get_by_role("button", name="Blackout", exact=True).wait_for()
     assert not store.get()["settings"]["blackout"]["enabled"]
@@ -502,3 +501,97 @@ async def test_editor_asset_choices_and_clean_focused_values_refresh(api, phone,
     assert await dialog.get_by_label("Asset", exact=True).locator("option").evaluate_all(
         "options => options.map(o => JSON.parse(o.value))"
     ) == [a["path"] for a in store.get()["assets"].values()]
+
+
+async def test_http_success_stays_projected_until_delayed_socket_confirms(api, phone, upload):
+    _, store = api
+    page = phone
+    data = BytesIO()
+    Image.new("RGB", (20, 20), "green").save(data, "PNG")
+    await upload("ack-logo.png", data.getvalue(), "image")
+    await page.get_by_role("button", name="Overlays", exact=True).click()
+    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
+    dialog = page.get_by_role("dialog")
+    await page.evaluate("""() => {
+        const socket=window.testSockets[0], deliver=socket.onmessage;
+        window.delayedStates=[];window.holdStates=true;
+        socket.onmessage=event=>{
+            if(window.holdStates&&JSON.parse(event.data).type==='state')window.delayedStates.push(event);
+            else deliver(event);
+        };
+        window.deliverNext=()=>deliver(window.delayedStates.shift());
+        window.releaseStates=()=>{window.holdStates=false;while(window.delayedStates.length)window.deliverNext();};
+    }""")
+    async with page.expect_response(
+        lambda r: r.url.endswith("/api/overlays/lower-third") and r.request.method == "PATCH"
+    ):
+        await dialog.get_by_label("Text", exact=True).first.fill("After HTTP success")
+        await dialog.get_by_label("Text", exact=True).first.press("Tab")
+    await saved(page)
+    await page.wait_for_function("window.delayedStates.length > 0")
+    assert store.get()["overlays"]["lower-third"]["texts"][0]["text"] == "After HTTP success"
+    assert await dialog.get_by_label("Text", exact=True).first.input_value() == "After HTTP success"
+
+    # The next draft is authored after HTTP success, before either state broadcast arrives.
+    async with page.expect_response(
+        lambda r: r.url.endswith("/api/overlays/lower-third") and r.request.method == "PATCH"
+    ):
+        await dialog.get_by_label("Text", exact=True).nth(1).fill("Second HTTP success")
+        await dialog.get_by_label("Text", exact=True).nth(1).press("Tab")
+    await saved(page)
+    assert [row["text"] for row in store.get()["overlays"]["lower-third"]["texts"]] == [
+        "After HTTP success",
+        "Second HTTP success",
+    ]
+    await dialog.get_by_role("button", name="Add Logo", exact=True).click()
+    await saved(page)
+    await dialog.get_by_label("Corner", exact=True).select_option('"top-left"')
+    await saved(page)
+    assert store.get()["overlays"]["lower-third"]["logo"]["corner"] == "top-left"
+    assert await dialog.get_by_label("Corner", exact=True).input_value() == '"top-left"'
+    await page.wait_for_function("window.delayedStates.length > 1")
+    await page.evaluate("window.deliverNext()")
+    assert (
+        await dialog.get_by_label("Text", exact=True).nth(1).input_value() == "Second HTTP success"
+    )
+    await page.evaluate("window.releaseStates()")
+    assert await dialog.get_by_label("Corner", exact=True).input_value() == '"top-left"'
+    assert [
+        await field.input_value() for field in await dialog.get_by_label("Text", exact=True).all()
+    ] == ["After HTTP success", "Second HTTP success"]
+    assert not await dialog.locator("#editor-notice").is_visible()
+
+    # Reverting to the old baseline is not confirmation of either delayed write.
+    await page.evaluate("window.holdStates=true")
+    await dialog.get_by_label("Text", exact=True).first.fill("Temporary accepted value")
+    await dialog.get_by_label("Text", exact=True).first.press("Tab")
+    await saved(page)
+    await dialog.get_by_label("Text", exact=True).first.fill("After HTTP success")
+    await dialog.get_by_label("Text", exact=True).first.press("Tab")
+    await saved(page)
+    await page.wait_for_function("window.delayedStates.length > 1")
+    await page.evaluate("window.deliverNext()")
+    assert await dialog.get_by_label("Text", exact=True).first.input_value() == "After HTTP success"
+    await page.evaluate("window.releaseStates()")
+
+    # A later remote overwrite must not be hidden indefinitely by acknowledged local edits.
+    await page.evaluate("window.holdStates=true")
+    await dialog.get_by_label("Text", exact=True).first.fill("Locally acknowledged")
+    await dialog.get_by_label("Text", exact=True).first.press("Tab")
+    await saved(page)
+    rows = store.get()["overlays"]["lower-third"]["texts"]
+    rows[0]["text"] = "Latest remote value"
+    store.patch({"overlays": {"lower-third": {"texts": rows}}})
+    await page.wait_for_function(
+        "window.delayedStates.some(event => JSON.parse(event.data).state.overlays['lower-third'].texts[0].text === 'Latest remote value')"
+    )
+    await page.evaluate("""() => {
+        window.delayedStates=window.delayedStates.filter(event=>JSON.parse(event.data).state.overlays['lower-third'].texts[0].text==='Latest remote value');
+        window.releaseStates();
+    }""")
+    await page.wait_for_function(
+        "document.querySelector('#editor-fields input[aria-label=Text]').value === 'Latest remote value'"
+    )
+    assert (
+        await dialog.get_by_label("Text", exact=True).nth(1).input_value() == "Second HTTP success"
+    )

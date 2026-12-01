@@ -531,7 +531,8 @@
           connected = false,
           previewEpoch = 0,
           editing = null,
-          noticeTimer;
+          noticeTimer,
+          socketVersion = 0;
         function notify(message, error = false) {
           for (const n of [$("notice"), $("editor-notice")]) {
             n.textContent = message;
@@ -591,20 +592,86 @@
           path.reduceRight((v, key) => ({ [key]: v }), value);
         function project() {
           for (const id of ["save-status", "editor-save-status"])
-            $(id).textContent = pendingEdits.length
+            $(id).textContent = pendingEdits.some((job) => !job.acknowledged)
               ? "Saving…"
               : saveFailed
                 ? "Save failed"
                 : "Changes saved";
           state = copy(serverState);
           for (const job of pendingEdits) {
-            if (job.cancelled) continue;
-            if (
-              !["settings", "now_playing"].includes(job.path[0]) &&
-              !state[job.path[0]][job.path[1]]
-            )
-              continue;
+            if (job.cancelled || !resourceExists(state, job.path)) continue;
             state = updateAt(state, job.path, () => job.preview);
+          }
+        }
+        function retireAcknowledged() {
+          // Coalesced socket updates may confirm several overlapping writes at once.
+          let expected = copy(serverState);
+          for (const job of pendingEdits)
+            if (job.acknowledged && resourceExists(expected, job.path))
+              expected = updateAt(expected, job.path, () => job.preview);
+          for (let i = pendingEdits.length - 1; i >= 0; i--) {
+            const job = pendingEdits[i];
+            if (
+              job.acknowledged &&
+              (!documentExists(serverState, job.path) ||
+                (socketVersion > job.acknowledgedVersion &&
+                  resourceExists(serverState, job.path) &&
+                  same(at(serverState, job.path), at(expected, job.path))))
+            )
+              pendingEdits.splice(i, 1);
+          }
+        }
+        function documentExists(value, path) {
+          return (
+            ["settings", "now_playing"].includes(path[0]) ||
+            Boolean(value[path[0]][path[1]])
+          );
+        }
+        function resourceExists(value, path) {
+          const parent = at(value, path.slice(0, -1));
+          return (
+            documentExists(value, path) &&
+            parent !== null &&
+            typeof parent === "object"
+          );
+        }
+        let reconciliationRunning = false,
+          reconciliationAgain = false;
+        async function reconcileAcknowledged() {
+          if (reconciliationRunning) {
+            reconciliationAgain = true;
+            return;
+          }
+          const jobs = pendingEdits.filter((job) => job.acknowledged);
+          if (!jobs.length) return;
+          reconciliationRunning = true;
+          const version = socketVersion;
+          try {
+            const latest = await client.request("/api/state");
+            if (version !== socketVersion) {
+              reconciliationAgain = true;
+              return;
+            }
+            for (const job of jobs)
+              if (pendingEdits.includes(job)) {
+                if (!resourceExists(latest, job.path))
+                  pendingEdits.splice(pendingEdits.indexOf(job), 1);
+                else job.preview = copy(at(latest, job.path));
+              }
+            retireAcknowledged();
+            project();
+            render();
+          } catch (error) {
+            notify(
+              "Saved changes await synchronization: " + error.message,
+              true,
+            );
+          } finally {
+            reconciliationRunning = false;
+            if (reconciliationAgain) {
+              reconciliationAgain = false;
+              queueMicrotask(reconcileAcknowledged);
+            }
           }
         }
         function edit(
@@ -676,6 +743,16 @@
                   "PATCH",
                   nested(job.path.slice(prefix), value),
                 );
+              job.preview = copy(value);
+              job.acknowledged = true;
+              job.acknowledgedVersion = socketVersion;
+              for (const older of [...pendingEdits])
+                if (
+                  older !== job &&
+                  older.acknowledged &&
+                  same(older.path, job.path)
+                )
+                  pendingEdits.splice(pendingEdits.indexOf(older), 1);
               saveFailed = false;
             })
             .catch((error) => {
@@ -693,9 +770,12 @@
               throw error;
             });
           const settled = work.finally(() => {
-            pendingEdits.splice(pendingEdits.indexOf(job), 1);
+            if (!job.acknowledged)
+              pendingEdits.splice(pendingEdits.indexOf(job), 1);
+            retireAcknowledged();
             project();
             render();
+            queueMicrotask(reconcileAcknowledged);
           });
           saveTail = settled.catch(() => {});
           return settled;
@@ -707,7 +787,9 @@
           await client.patch(value);
         }
         function receive(value) {
+          socketVersion++;
           serverState = value;
+          retireAcknowledged();
           project();
           for (const b of document.querySelectorAll("[data-blackout]")) {
             b.textContent = serverState.settings.blackout.enabled
@@ -719,6 +801,7 @@
             );
           }
           render();
+          queueMicrotask(reconcileAcknowledged);
         }
         // Reconcile controls in place so unrelated broadcasts preserve focus and drafts.
         function reconcile(parent, fresh) {
