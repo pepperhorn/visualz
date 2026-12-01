@@ -7,7 +7,7 @@
 - **Branch:** orch/0001-t6-overlay-integration
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-3987251f-75ea694c95bbfe12
 - **Base commit:** 5c7b6d5 (contains dispatch; follows b4d4748)
-- **PR:** draft PR for the branch above; URL reported with final head
+- **PR:** https://github.com/pepperhorn/visualz/pull/11 (draft)
 - **Port:** 5216 in stage regression; HTTP tests use ephemeral ports
 - **Status:** ready for review
 
@@ -80,7 +80,7 @@ None.
 ## Return
 
 - **Outcome:** done; ready for independent review.
-- **Commits:** acknowledgement ed21a81, followed by implementation and this handoff.
+- **Commits:** acknowledgement ed21a81; implementation and return handoff 477c101; final docs commit records the PR URL.
 - **Deslop:** reviewed branch code and prose, removed a redundant font comment, moved a local import to module scope and replaced deprecated Pillow test calls. No behavior changes during cleanup. Required checks rerun afterward.
 - **Follow-ups:** independent review, then lead handles merge policy and existing Pi qualification.
 - **For GBrain:** stage runtime, HTTP preview context and wheel assets are now integrated; hardware gates remain open.
