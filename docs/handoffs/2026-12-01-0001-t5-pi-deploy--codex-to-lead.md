@@ -5,7 +5,7 @@
 - **Ledger:** 0001 · **Spec:** [0001](../specs/0001-audio-reactive-visuals.md) · **Plan:** [T5](../plans/0001-audio-reactive-visuals.md)
 - **Branch:** orch/0001-t5-pi-deploy
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-852f64a0-31648436ddb0deec
-- **PR:** pending creation; branch is ready for a draft PR
+- **PR:** https://github.com/pepperhorn/visualz/pull/8 (draft)
 - **Base commit:** dd40807
 - **Port:** service 5211 (no server run in this worktree; reserved task port 5215)
 - **Status:** open (ready for review)
@@ -57,7 +57,7 @@ git diff --check
 ## Return
 
 - **Outcome:** off-device implementation done; hardware acceptance outstanding.
-- **Commits:** ack `5ad1af4`, implementation is the commit before this return document.
+- **Commits:** ack `5ad1af4`, implementation `e698270`; this return document follows it.
 - **What changed:** `deploy/install.sh`, `deploy/visualz.service`, `deploy/pi-config.txt`, `deploy/configure-pi.py`, `deploy/test_configure_pi.py`, and the guide above.
 - **Verification output:**
 
