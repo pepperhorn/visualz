@@ -9,7 +9,7 @@
 - **Base commit:** 5c7b6d5 (contains dispatch; follows b4d4748)
 - **PR:** https://github.com/pepperhorn/visualz/pull/11 (draft)
 - **Port:** 5216 in stage regression; HTTP tests use ephemeral ports
-- **Status:** ready for review
+- **Status:** closed (PR #11 merged)
 
 ## Goal
 

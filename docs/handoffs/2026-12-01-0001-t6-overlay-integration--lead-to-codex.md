@@ -7,7 +7,7 @@
 - **PR:** pending
 - **Base commit:** b4d4748
 - **Port:** 5216 if running a server
-- **Status:** open
+- **Status:** closed (PR #11 merged)
 
 ## Goal
 
