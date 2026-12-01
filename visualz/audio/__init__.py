@@ -10,7 +10,7 @@ from visualz.audio.device import constraints, candidates
 def open_capture(alsa, device, left, right):
     """Configure native width, rate and format together; failures close in ALSA."""
     error = None
-    for count, rate, fmt, dtype, divisor, maximum in candidates(alsa, device, left, right):
+    for count, rate, fmt, _, _, maximum in candidates(alsa, device, left, right):
         try:
             pcm = alsa.PCM(
                 type=alsa.PCM_CAPTURE,
@@ -21,16 +21,35 @@ def open_capture(alsa, device, left, right):
                 format=fmt,
                 periodsize=1024,
             )
-            return pcm, count, rate, dtype, divisor, maximum
         except alsa.ALSAAudioError as exc:
             error = exc
+            continue
+        try:
+            info = pcm.info()
+            count, rate = info["channels"], info["rate"]
+            formats = {
+                alsa.PCM_FORMAT_S32_LE: ("<i4", 2147483648.0),
+                alsa.PCM_FORMAT_S16_LE: ("<i2", 32768.0),
+                alsa.PCM_FORMAT_FLOAT_LE: ("<f4", 1.0),
+            }
+            if info["format"] not in formats:
+                raise ValueError(f"Unsupported negotiated format: {info['format']}")
+            mono = count == 1 and left == 0 and right == 1
+            if not 1 <= count <= 256 or rate <= 0 or (not mono and max(left, right) >= count):
+                raise ValueError("Negotiated PCM cannot supply the selected channels/rate")
+            dtype, divisor = formats[info["format"]]
+            return pcm, count, rate, dtype, divisor, maximum
+        except Exception:
+            pcm.close()
+            raise
     raise ValueError(f"No supported capture configuration for {device}: {error}")
 
 
 class Analyser:
     def __init__(self, store):
         self.store, self.runtime = store, store.runtime
-        self._frame = neutral()
+        self._sequence = 0
+        self._frame = neutral(self._sequence)
         self._devices = []
         self._stop, self._refresh = Event(), Event()
         self._thread = None
@@ -83,7 +102,7 @@ class Analyser:
             self._publish(error=str(exc))
             return
         pcm, selected = None, None
-        features = Features()
+        features = Features(self._sequence)
         last_data, last_devices = time.monotonic(), -100.0
         try:
             while not self._stop.is_set():
@@ -99,7 +118,7 @@ class Analyser:
                         if pcm is not None:
                             pcm.close()
                         pcm, selected = None, None
-                        self._frame = neutral()
+                        self._frame = neutral(self._sequence)
                         if key[0] is not None:
                             pcm, channels, rate, dtype, divisor, maximum = open_capture(alsa, *key)
                             self._publish(
@@ -110,27 +129,32 @@ class Analyser:
                                 error=None,
                             )
                         selected = key
-                        features = Features()
+                        features = Features(self._sequence)
                     if pcm is None:
                         self._publish()
                         self._stop.wait(0.1)
                         continue
                     count, data = pcm.read()
                     if count > 0:
-                        samples = np.frombuffer(data, dtype=dtype).reshape(-1, channels)
+                        if len(data) != count * channels * np.dtype(dtype).itemsize:
+                            raise ValueError(
+                                "PCM buffer size does not match negotiated configuration"
+                            )
+                        samples = np.frombuffer(data, dtype=dtype).reshape(count, channels)
                         left, right = key[1], min(key[2], channels - 1)
                         stereo = samples[:, [left, right]].astype(float) / divisor
                         self._frame = features.analyse(stereo, rate, settings, now)
+                        self._sequence = self._frame["beat_sequence"]
                         last_data = now
                     elif now - last_data > 0.25:
-                        self._frame = neutral()
+                        self._frame = neutral(self._sequence)
                     self._publish()
                     self._stop.wait(0.005)
                 except Exception as exc:
                     if pcm is not None:
                         pcm.close()
                     pcm, selected = None, None
-                    self._frame = neutral()
+                    self._frame = neutral(self._sequence)
                     self._publish(error=str(exc))
                     self._stop.wait(1)
         finally:

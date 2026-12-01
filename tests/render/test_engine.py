@@ -38,6 +38,7 @@ def test_modes_and_looks(tmp_path):
                 mid=0.8,
                 treble=0.8,
                 beat=True,
+                beat_sequence=index + 1,
                 waveform_left=tuple(np.sin(np.linspace(0, 6.28, 256))),
                 waveform_right=tuple(np.cos(np.linspace(0, 12.56, 256))),
             )
@@ -102,14 +103,15 @@ def test_gallery_prefetch_transitions_looks_and_blackout(tmp_path):
         deadline = time.monotonic() + 3
         while len(engine.media.ready) < 2 and time.monotonic() < deadline:
             time.sleep(0.01)
-        clean = draw(2.0)
+        draw(2.0)
+        clean = draw(3.1)
         assert clean[:, :, 0].mean() > 240
         assert clean[:, :, 1:3].mean() < 5
         assert len(engine.textures) == 2
         engine.next()
-        mixed = draw(2.1)
+        mixed = draw(3.2)
         assert engine.gallery_index == 1
-        final = draw(4.0)
+        final = draw(4.3)
         assert final[:, :, 2].mean() > 240
         assert not np.array_equal(mixed, final)
         state["settings"]["look"].update(style="halftone")

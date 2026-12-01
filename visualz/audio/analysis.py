@@ -4,7 +4,7 @@ from types import MappingProxyType
 import numpy as np
 
 
-def neutral():
+def neutral(sequence=0):
     return MappingProxyType(
         dict(
             level=0.0,
@@ -12,6 +12,7 @@ def neutral():
             mid=0.0,
             treble=0.0,
             beat=False,
+            beat_sequence=sequence,
             left=0.0,
             right=0.0,
             spectrum=(0.0,) * 64,
@@ -22,7 +23,8 @@ def neutral():
 
 
 class Features:
-    def __init__(self):
+    def __init__(self, sequence=0):
+        self.sequence = sequence
         self.envelope = 0.02
         self.previous = 0.0
         self.last_beat = -1.0
@@ -50,10 +52,12 @@ class Features:
         self.previous = 0.9 * self.previous + 0.1 * level
         if beat:
             self.last_beat = now
+            self.sequence += 1
         result = dict(
             zip(("level", "bass", "mid", "treble", "left", "right"), map(float, self.smoothed))
         )
         result["beat"] = beat
+        result["beat_sequence"] = self.sequence
         bins = np.geomspace(1, max(2, len(spectrum) - 1), 65).astype(int)
         result["spectrum"] = tuple(
             float(np.clip(np.max(spectrum[a : max(a + 1, b)]) * scale, 0, 1))

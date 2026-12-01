@@ -35,6 +35,9 @@ class Sources:
         self._condition = Condition()
         self._request = None
         self._closed = False
+        self._generation = 0
+        self._wanted = None
+        self._loading_generation = 0
         self.ready = {}
         self._cache = {}
         self.durations = {}
@@ -48,13 +51,20 @@ class Sources:
 
     def request(self, items, size, fit, positions):
         with self._condition:
-            self._request = (items, size, fit, positions)
+            wanted = (tuple((item["asset"], item["type"]) for item in items), size, fit)
+            if wanted != self._wanted:
+                self._generation += 1
+                self._wanted = wanted
+            self._request = (items, size, fit, positions, self._generation)
             self._condition.notify()
 
     def _load(self, item, size, fit, position):
         key = item["asset"]
+        cache_key = (key, size, fit)
         if item["type"] == "camera":
-            return fit_image(item["image"], size, fit)
+            if cache_key not in self._cache:
+                self._cache[cache_key] = fit_image(item["image"], size, fit)
+            return self._cache[cache_key]
         path = checked_path(self.store.data_dir, key)
         if item["type"] == "clip":
             if key not in self.durations:
@@ -120,7 +130,11 @@ class Sources:
             while self._frame is None or position - self._position >= 1 / 15:
                 content, deadline = bytearray(), time.monotonic() + 2
                 while len(content) < frame_bytes:
-                    if self._closed or time.monotonic() >= deadline:
+                    if (
+                        self._closed
+                        or self._generation != self._loading_generation
+                        or time.monotonic() >= deadline
+                    ):
                         self._close_decoder()
                         raise ValueError("Clip decoder stopped or timed out")
                     if select.select([self._decoder.stdout], [], [], 0.05)[0]:
@@ -134,7 +148,6 @@ class Sources:
                 )
                 self._position += 1 / 15
             return self._frame
-        cache_key = (key, size, fit)
         if cache_key not in self._cache:
             with Image.open(path) as image:
                 self._cache[cache_key] = fit_image(image, size, fit)
@@ -153,8 +166,12 @@ class Sources:
                 if self._closed:
                     self._close_decoder()
                     return
-                items, size, fit, positions = self._request
+                items, size, fit, positions, generation = self._request
+                self._loading_generation = generation
                 self._request = None
+            clip = next((item for item in items if item["type"] == "clip"), None)
+            if clip is None or self._decode_key != (clip["asset"], size, fit):
+                self._close_decoder()
             ready = {}
             # Decode only the incoming clip; the outgoing GL texture freezes.
             clip_seen = False
@@ -170,12 +187,17 @@ class Sources:
                     )
                 except Exception as exc:
                     self.store.runtime.publish_status("gallery", {"error": str(exc)})
+            if generation != self._generation:
+                continue
             keys = {item["asset"] for item in items}
             self._cache = {k: v for k, v in self._cache.items() if k[0] in keys}
             self.durations = {k: v for k, v in self.durations.items() if k in keys}
             self.dimensions = {k: v for k, v in self.dimensions.items() if k in keys}
             self.ready = ready
-            time.sleep(1 / 15)
+            with self._condition:
+                self._condition.wait_for(
+                    lambda: self._closed or generation != self._generation, timeout=1 / 15
+                )
 
     def close(self):
         with self._condition:

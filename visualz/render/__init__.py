@@ -66,6 +66,8 @@ class Engine:
         self.changed = self.last = None
         self.clock = 0.0
         self.gallery_key = None
+        self.gallery_waiting = False
+        self.gallery_has_frame = False
         self.gallery_index, self.gallery_old = 0, None
         self.gallery_changed = 0.0
         self.transition = 0
@@ -74,7 +76,7 @@ class Engine:
         self.clip_start = 0.0
         self.source_time = None
         self.clip_positions = {}
-        self.previous_beat = False
+        self.beat_sequence = 0
         self.rng = random.Random()
         store.runtime.register_command("gallery", "next", self.next)
         store.runtime.register_command("gallery", "prev", self.prev)
@@ -113,7 +115,10 @@ class Engine:
             ),
         )
 
-    def _gallery(self, state, audio, now):
+    def _gallery(self, state, audio, now, media_mode="gallery"):
+        if media_mode is None:
+            self._release_sources()
+            return self.blank, self.blank, 1.0, 0.0, False
         settings = state["settings"]
         ps = state["picture_sets"].get(settings["picture_set"])
         items = list(ps["items"]) if ps else []
@@ -122,27 +127,36 @@ class Engine:
                 dict(asset=key, type="camera", image=image)
                 for key, image in self.camera.photos(ps["id"])
             ]
-        if settings["mode"] == "kaleido" and settings["source_asset"]:
+        if media_mode == "kaleido" and settings["source_asset"]:
             path = settings["source_asset"]
             items = [dict(asset=path, type="clip" if path.endswith(".mp4") else "picture")]
         keys = tuple(i["asset"] for i in items)
         if not items:
-            self.manual = 0
+            self._release_sources()
             return self.blank, self.blank, 1.0, 0.0, False
-        if settings["picture_set"] != self.gallery_key:
-            self.gallery_key = settings["picture_set"]
+        gallery_key = (
+            settings["picture_set"],
+            settings["source_asset"] if media_mode == "kaleido" else None,
+        )
+        if gallery_key != self.gallery_key:
+            self.gallery_key = gallery_key
+            self.gallery_waiting = True
             self.gallery_index, self.gallery_old = 0, None
             self.gallery_changed = self.clip_start = now
         self.gallery_index %= len(items)
         trigger = (
-            ps and ps["trigger"] != "manual" and self.gallery_cycle.tick(ps, now, audio["beat"])
+            ps
+            and not self.gallery_waiting
+            and ps["trigger"] != "manual"
+            and self.gallery_cycle.tick(ps, now, audio["beat"], audio.get("beat_sequence"))
         )
         if self.manual or trigger:
             self.gallery_old = keys[self.gallery_index]
             if ps and ps["order"] == "shuffle" and trigger:
-                self.gallery_index = keys.index(successor(list(keys), self.gallery_old, True))
+                self.gallery_index = successor(list(range(len(items))), self.gallery_index, True)
             else:
                 self.gallery_index = (self.gallery_index + (self.manual or 1)) % len(items)
+            self.gallery_waiting = True
             self.gallery_changed = self.clip_start = now
             name = ps["transition"] if ps else "random"
             names = [
@@ -156,10 +170,10 @@ class Engine:
             self.manual = 0
         current = items[self.gallery_index]
         upcoming = items[(self.gallery_index + 1) % len(items)]
-        elapsed = now - self.clip_start
+        elapsed = 0.0 if self.gallery_waiting else now - self.clip_start
         source_dt = 0 if self.source_time is None else max(0, now - self.source_time)
         self.source_time = now
-        for item in (current, upcoming):
+        for item in {item["asset"]: item for item in (current, upcoming)}.values():
             if item["type"] == "clip":
                 # Converted clips are bounded to sixty seconds; duration probing is worker-owned.
                 duration = self.media.durations.get(item["asset"], 60.0)
@@ -169,7 +183,7 @@ class Engine:
                     elapsed * speed,
                     duration,
                     item.get("playback", "loop"),
-                    audio["beat"] and not self.previous_beat,
+                    audio["beat"],
                     previous + source_dt * speed,
                     self.rng,
                 )
@@ -196,13 +210,41 @@ class Engine:
                 self.textures[key] = (stamp, texture)
         texture = self.textures.get(current["asset"], (0, self.blank))[1]
         old = self.textures.get(self.gallery_old, (0, texture))[1]
-        progress = min(1.0, (now - self.gallery_changed) / max(0.001, settings["fade_seconds"]))
+        if self.gallery_waiting and texture is not self.blank:
+            self.gallery_waiting = False
+            self.gallery_changed = self.clip_start = now
+            self.gallery_cycle = Cycle()
+            if ps:
+                self.gallery_cycle.tick(ps, now, audio["beat"], audio.get("beat_sequence"))
+        progress = (
+            0.0
+            if self.gallery_waiting
+            else min(1.0, (now - self.gallery_changed) / max(0.001, settings["fade_seconds"]))
+        )
+        if not self.gallery_waiting and settings["fade_seconds"] == 0:
+            progress = 1.0
         return texture, old, progress, ps["amount"] if ps else 0.5, texture is not self.blank
+
+    def _release_sources(self):
+        self.media.request([], self.size, "fill", {})
+        for _, texture in self.textures.values():
+            texture.close()
+        self.textures.clear()
+        self.clip_positions.clear()
+        self.gallery_key = None
+        self.gallery_waiting = self.gallery_has_frame = False
+        self.manual = 0
 
     def _draw_mode(self, name, target, state, audio, source, old, progress, amount, present):
         gl = api()
         target.bind()
         gl.glDisable(gl.GL_BLEND)
+        if name == "gallery" and self.gallery_waiting and self.gallery_has_frame:
+            self.copy.use()
+            self.gallery_history[0].texture.bind()
+            gl.glUniform1i(gl.glGetUniformLocation(self.copy.id, "image"), 0)
+            self.flipped.draw(self.copy)
+            return
         program = self.programs.get(name, self.programs["plasma"])
         look = state["settings"]["look"]
         values = {
@@ -279,14 +321,20 @@ class Engine:
             gl.glUniform1i(gl.glGetUniformLocation(self.copy.id, "image"), 0)
             self.flipped.draw(self.copy)
             history.reverse()
+            if name == "gallery" and present:
+                self.gallery_has_frame = True
 
     def draw(self, state, audio_frame, now):
-        settings, audio = state["settings"], audio_frame
+        settings, audio = state["settings"], dict(audio_frame)
+        sequence = audio.get("beat_sequence")
+        if sequence is not None:
+            audio["beat"] = sequence > self.beat_sequence
+            self.beat_sequence = sequence
         self._resize(settings)
         dt = 0 if self.last is None else min(1.0, max(0.0, now - self.last))
         self.last = now
         self.clock += dt * settings["look"]["speed"]
-        if self.cycle.tick(settings["auto_cycle"], now, audio["beat"]):
+        if self.cycle.tick(settings["auto_cycle"], now, audio["beat"], sequence):
             mode = successor(
                 list(settings["auto_cycle"]["modes"]),
                 settings["mode"],
@@ -297,15 +345,20 @@ class Engine:
         if mode != self.mode:
             self.old_mode, self.mode = self.mode, mode
             self.changed = now
-        source, old, progress, amount, present = self._gallery(state, audio, now)
+        fade = min(1.0, (now - self.changed) / max(0.001, settings["fade_seconds"]))
+        if settings["fade_seconds"] == 0:
+            fade = 1.0
+        media_mode = None
+        if mode in ("gallery", "kaleido"):
+            media_mode = mode
+        elif fade < 1 and self.old_mode in ("gallery", "kaleido"):
+            media_mode = self.old_mode
+        source, old, progress, amount, present = self._gallery(state, audio, now, media_mode)
         wave = np.zeros((2, 256, 4), dtype=np.uint8)
         for index, key in enumerate(("waveform_left", "waveform_right")):
             wave[index, :, :3] = ((np.asarray(audio[key]) + 1) * 127.5).astype("uint8")[:, None]
         wave[:, :, 3] = 255
         self.waveform.update(wave.tobytes())
-        fade = min(1.0, (now - self.changed) / max(0.001, settings["fade_seconds"]))
-        if settings["fade_seconds"] == 0:
-            fade = 1.0
         self._draw_mode(mode, self.targets[0], state, audio, source, old, progress, amount, present)
         if self.old_mode and fade < 1:
             self._draw_mode(
@@ -367,7 +420,6 @@ class Engine:
                 gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST)
                 gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_NEAREST)
         self.flipped.draw(self.post)
-        self.previous_beat = audio["beat"]
 
     def close(self):
         self.media.close()

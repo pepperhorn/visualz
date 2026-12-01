@@ -10,6 +10,7 @@ import os
 import fcntl
 import struct
 import time
+from hashlib import sha256
 from uuid import uuid4
 from PIL import Image, ImageEnhance, ImageOps
 
@@ -33,6 +34,10 @@ def discover_devices():
         except OSError:
             continue
     return result
+
+
+def image_key(set_id):
+    return "camera-" + sha256(set_id.encode()).hexdigest()[:32]
 
 
 class Worker:
@@ -81,35 +86,32 @@ class Worker:
         device = config["device"] or (self._devices[0]["id"] if self._devices else None)
         if device is None:
             raise ValueError("No UVC camera available")
-        result = subprocess.run(
-            [
-                "ffmpeg",
-                "-nostdin",
-                "-v",
-                "error",
-                "-threads",
-                "1",
-                "-f",
-                "v4l2",
-                "-input_format",
-                "mjpeg",
-                "-video_size",
-                "640x360",
-                "-i",
-                device,
-                "-frames:v",
-                "1",
-                "-threads",
-                "1",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "mjpeg",
-                "pipe:1",
-            ],
-            capture_output=True,
-            timeout=5,
-        )
+        command = [
+            "ffmpeg",
+            "-nostdin",
+            "-v",
+            "error",
+            "-threads",
+            "1",
+            "-f",
+            "v4l2",
+            "-input_format",
+            "mjpeg",
+            "-video_size",
+            "640x360",
+            "-i",
+            device,
+            "-frames:v",
+            "1",
+            "-threads",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "pipe:1",
+        ]
+        result = self._grab(command)
         if result.returncode:
             raise ValueError(result.stderr.decode(errors="replace")[-300:])
         with Image.open(BytesIO(result.stdout)) as source:
@@ -119,17 +121,46 @@ class Worker:
         image = image.rotate(-config["rotation"], expand=True)
         return ImageEnhance.Brightness(image).enhance(1 + config["brightness"])
 
+    def _grab(self, command):
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            deadline = time.monotonic() + 5
+            try:
+                while not self._stop.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise ValueError("Camera capture timed out")
+                    try:
+                        stdout, stderr = process.communicate(timeout=min(0.1, remaining))
+                        return subprocess.CompletedProcess(
+                            command, process.returncode, stdout, stderr
+                        )
+                    except subprocess.TimeoutExpired:
+                        continue
+                raise ValueError("Camera capture cancelled")
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.communicate()
+
+    def _job(self, function, *args):
+        try:
+            function(*args)
+        except Exception as exc:
+            self.runtime.publish_status("camera", {"error": str(exc)})
+
     def _delete(self, set_id):
         self._photos.pop(set_id, None)
         directory = self.store.data_dir / "camera" / set_id
         if directory.exists():
             for file in directory.glob("*.jpg"):
                 file.unlink()
-        self.runtime.publish_image("camera-" + set_id, None)
+        self.runtime.publish_image(image_key(set_id), None)
         self.runtime.publish_status("camera", {"latest": None})
 
     def _take(self, set_id, config):
         image = self._capture(config)
+        if self._stop.is_set():
+            return
         key = uuid4().hex
         photos = deque(self._photos.get(set_id, ()))
         photos.append((key, image))
@@ -138,7 +169,7 @@ class Worker:
         self._photos[set_id] = tuple(photos)
         content = BytesIO()
         image.save(content, "JPEG", quality=85)
-        name = "camera-" + set_id
+        name = image_key(set_id)
         self.runtime.publish_image(name, content.getvalue(), "image/jpeg")
         self.runtime.publish_status("camera", {"latest": name, "error": None})
         directory = self.store.data_dir / "camera" / set_id
@@ -166,7 +197,7 @@ class Worker:
         if photos:
             content = BytesIO()
             photos[-1][1].save(content, "JPEG")
-            name = "camera-" + set_id
+            name = image_key(set_id)
             self.runtime.publish_image(name, content.getvalue(), "image/jpeg")
             self.runtime.publish_status("camera", {"latest": name})
 
@@ -186,25 +217,28 @@ class Worker:
                 action, set_id = None, None
             sets = self.store.snapshot()["picture_sets"]
             for removed in set(self._photos) - set(sets):
-                self._delete(removed)
+                if self._stop.is_set():
+                    return
+                self._job(self._delete, removed)
             for key, picture_set in sets.items():
+                if self._stop.is_set():
+                    return
                 if key not in self._photos:
-                    self._restore(key, picture_set["camera"])
+                    self._job(self._restore, key, picture_set["camera"])
             if action == "clear":
-                self._delete(set_id)
+                self._job(self._delete, set_id)
                 due[set_id] = now + sets.get(set_id, {}).get("camera", {}).get("interval", 30)
             for key, picture_set in sets.items():
+                if self._stop.is_set():
+                    return
                 config = picture_set["camera"]
                 if (action == "snap" and key == set_id) or (
                     config["enabled"] and now >= due.get(key, 0)
                 ):
                     due[key] = now + config["interval"]
-                    try:
-                        self._take(key, config)
-                    except Exception as exc:
-                        self.runtime.publish_status("camera", {"error": str(exc)})
+                    self._job(self._take, key, config)
 
     def close(self):
         self._stop.set()
         if self._thread:
-            self._thread.join(6)
+            self._thread.join()

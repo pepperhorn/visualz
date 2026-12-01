@@ -92,7 +92,7 @@ def test_capture_controls_and_saved_photo_restore(tmp_path, monkeypatch):
     content = BytesIO()
     Image.new("RGB", (40, 20), "white").save(content, "JPEG")
     monkeypatch.setattr(
-        "visualz.camera.subprocess.run",
+        "visualz.camera.Worker._grab",
         lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=content.getvalue()),
     )
     store = Store(tmp_path)

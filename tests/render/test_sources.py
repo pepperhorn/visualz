@@ -34,7 +34,7 @@ def test_clip_positions_and_image_fit():
     assert fit_image(image, (50, 50), "blurred-fill").size == (50, 50)
 
 
-def test_source_worker_prepares_images_and_real_clip(tmp_path):
+def test_source_worker_prepares_images_and_real_clip(tmp_path, monkeypatch):
     store = Store(tmp_path)
     directory = tmp_path / "assets" / "test"
     directory.mkdir(parents=True)
@@ -80,6 +80,21 @@ def test_source_worker_prepares_images_and_real_clip(tmp_path):
         ):
             time.sleep(0.01)
         assert sources.ready[items[1]["asset"]][1].tobytes() != first
+        from threading import Event
+
+        decoder = sources._decoder
+        released = Event()
+        close_decoder = sources._close_decoder
+
+        def close_and_signal():
+            close_decoder()
+            released.set()
+
+        monkeypatch.setattr(sources, "_close_decoder", close_and_signal)
+        sources.request([items[0]], (32, 24), "fill", {})
+        assert released.wait(2)
+        assert decoder.poll() is not None
+        assert sources._decoder is None
         assert sources._thread.is_alive()
     finally:
         sources.close()

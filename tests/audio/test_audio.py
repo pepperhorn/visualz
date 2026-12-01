@@ -60,7 +60,12 @@ def test_x32_negotiation_configures_32_channels_before_open(monkeypatch):
         calls.append(kwargs)
         if (kwargs["channels"], kwargs["rate"], kwargs["format"]) != (32, 44100, 10):
             raise Error("Unsupported hardware parameters")
-        return object()
+        return SimpleNamespace(
+            info=lambda: dict(
+                channels=kwargs["channels"], rate=kwargs["rate"], format=kwargs["format"]
+            ),
+            close=lambda: None,
+        )
 
     alsa = SimpleNamespace(
         PCM=pcm,
@@ -80,7 +85,12 @@ def test_x32_negotiation_configures_32_channels_before_open(monkeypatch):
 
     def mono(**kwargs):
         assert kwargs["channels"] == 1
-        return object()
+        return SimpleNamespace(
+            info=lambda: dict(
+                channels=kwargs["channels"], rate=kwargs["rate"], format=kwargs["format"]
+            ),
+            close=lambda: None,
+        )
 
     alsa.PCM = mono
     assert open_capture(alsa, "mono", 0, 1)[1] == 1
@@ -160,7 +170,8 @@ def test_32_channel_worker_selects_stereo_and_recovers_after_unplug(tmp_path, mo
         deadline = time.monotonic() + 2
         while not store.runtime.status()["audio"].get("error") and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert worker.snapshot() == neutral()
+        assert worker.snapshot()["level"] == 0
+        assert not worker.snapshot()["beat"]
         unplug.clear()
         deadline = time.monotonic() + 3
         while worker.snapshot()["level"] == 0 and time.monotonic() < deadline:

@@ -46,7 +46,7 @@ Read the [dispatch and acknowledgement](2026-12-02-0001-t2-audio-render-camera--
 xvfb-run -a .venv/bin/pytest
 ```
 
-Final output after cleanup:
+Initial implementation output after cleanup (superseded by review round 1 below):
 
 ```text
 All checks passed!
@@ -54,7 +54,7 @@ collected 242 items
 229 passed, 13 skipped, 1 warning in 23.62s
 ```
 
-The 13 skips are optional Playwright browser tests; the warning is pygame's upstream pkg_resources deprecation. GL lifecycle, stage process/restart, software GLES modes/looks/gallery and real ffmpeg decoding passed. No physical camera, mixer or Pi was accessed.
+The initial 13 skips were optional Playwright browser tests; the warning is pygame's upstream pkg_resources deprecation. GL lifecycle, stage process/restart, software GLES modes/looks/gallery and real ffmpeg decoding passed. No physical camera, mixer or Pi was accessed.
 
 ## Known gotchas / decisions already made
 
@@ -87,3 +87,29 @@ The lead acknowledges this return through the ledger. No implementer ledger edit
 - **Out-of-scope issues found:** high-profile auto output initialization in the shared main loop.
 - **Follow-ups:** review this branch, address the shared-main initialization separately, then physical acceptance without implying deployment approval.
 - **For GBrain (lead to promote):** fixed-width ALSA mixers require negotiating all PCM parameters before constructor setup; bounded native probing avoids both default-stereo failure and unbounded plugin scans. Software GLES proves shader compilation and lifecycle, not VideoCore fps.
+
+
+## Review round 1 — all six findings addressed
+
+Review: https://github.com/pepperhorn/visualz/pull/12#pullrequestreview-6141716683 at `9b0a61f20a5f1ae5d7c0423eee72a5eed06d29fd`. Same branch and ownership; no shared-main changes. This section supersedes the initial behavior and verification above.
+
+1. **Repeated shuffled assets:** gallery shuffle chooses another item index, even when both slots refer to the same asset. The generic successor helper also chooses by index. A Store-validated two-slot repeated-asset regression advances in both directions without an empty random-choice population.
+2. **Negotiated PCM:** after opening with a candidate, `pcm.info()` supplies the applied width, rate and numeric format. Those values drive decoding and status. Unsupported formats, impossible channel selections and invalid rates close/reject the PCM; period byte lengths are checked against the applied configuration. A worker regression requests 32-channel S32 / 44.1 kHz, receives 32-channel S16 / 48 kHz, and checks 1024 correctly decoded frames, selected stereo samples and telemetry. Separate cases cover a supported changed width and rejection/close of unsupported results. The original matching-X32 and unplug/recovery tests remain.
+3. **Durable beat delivery:** audio snapshots carry cumulative `beat_sequence`, retained across silence, errors and reopen. Render-side cycles consume sequence differences rather than a capture-period boolean. The engine exposes each newly seen sequence to visuals and clip jumps. Tests put an onset entirely between 24/30 fps render ticks, then verify mode cycling, gallery cycling and beat-jump at a false-boolean snapshot without double-counting on the next draw. Repeated references to one clip update its playback position once per frame.
+4. **Source lifetime and camera caching:** source work runs only for active/fading gallery or kaleido. Inactive or removed sets submit an empty request and release GL textures. Worker request generations cancel obsolete reads and prevent stale publication; the worker closes its decoder when the current clip is no longer requested. Fitted camera images are cached by photo ID, dimensions and fit, preserving publication stamps and avoiding repeated GL uploads. Regressions cover active/fading/inactive/removal, cancellation barriers, empty/still-only requests and unchanged camera photos. The real ffmpeg regression also verifies the old decoder process is reaped on a clip-to-still request.
+5. **Delayed clip transitions:** while an incoming clip has no ready texture, gallery copies its last rendered frame unchanged. The fade and incoming playback clocks start when that texture arrives. A deterministic two-clip GL regression delays the incoming frame by several fade lengths, requires identical outgoing pixels throughout the wait, then checks the full fade from red through mixed pixels to blue. No idle flash or consumed fade remains.
+6. **Camera jobs and shutdown:** image registry keys use a stable bounded digest of the set ID. Restore/delete/capture failures are contained per job and reported through status. Stop checks prevent subsequent due captures; active ffmpeg communication polls cancellation, kills/reaps the process in `finally`, and close joins the worker. Tests use a valid 100-character set ID for snap/clear, inject restore/delete errors and confirm subsequent work, and stop a real sleeping child during the first of three due sets. Exactly one subprocess starts, is reaped, and the worker exits before close returns.
+
+### Verification and cleanup
+
+```text
+$ .venv/bin/ruff check .
+All checks passed!
+$ xvfb-run -a .venv/bin/pytest
+collected 256 items
+256 passed, 1 warning
+```
+
+Chromium 159.0.8154.6 and Playwright were available locally; all 13 browser tests ran, with zero skips. Playwright was installed only in this worktree's dev venv; dependency manifests were not changed. The warning remains pygame's pkg_resources deprecation. The suite passed before and after orch-deslop. Cleanup flattened PCM setup, removed a duplicate cache-key assignment and an unused test-helper option, and made media consumer selection explicit. There are 14 new review regression cases (30 T2 tests total).
+
+The original physical Pi/mixer/camera checks and shared-main auto output sizing remain separate. No Pi access, deployment, merge or watch. Ready for a fresh review at the pushed head reported by the implementer.
