@@ -1,11 +1,11 @@
-# Handoff: 0001-t4 — control-ui (lead → claude)
+# Handoff: 0001-t4 — control-ui (lead → codex)
 
 - **Date:** 2026-12-01
 - **Type:** dispatch
 - **Ledger:** 0001 · **Spec:** [0001](../specs/0001-audio-reactive-visuals.md) · **Plan:** [0001](../plans/0001-audio-reactive-visuals.md) (T4)
 - **Branch:** orch/0001-t4-control-ui · **Worktree:** created by T3
 - **PR:** pending
-- **Base commit:** 009f2a650849d3679040e448675cc489211dd714
+- **Base commit:** 67b08f9
 - **Port:** 5214
 - **Status:** open
 
