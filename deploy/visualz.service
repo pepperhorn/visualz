@@ -1,0 +1,32 @@
+[Unit]
+Description=Visualz HDMI stage and control server
+After=systemd-user-sessions.service sound.target getty@tty1.service
+Conflicts=getty@tty1.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=visualz
+Group=visualz
+SupplementaryGroups=video render audio input
+WorkingDirectory=/opt/visualz
+StateDirectory=visualz
+Environment=SDL_VIDEODRIVER=kmsdrm
+Environment=PYOPENGL_PLATFORM=egl
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m visualz --data-dir /var/lib/visualz/data --size 1280x720 --port 5211
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+StandardInput=tty-force
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardOutput=journal
+StandardError=journal
+UMask=0027
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

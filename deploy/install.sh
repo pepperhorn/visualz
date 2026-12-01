@@ -1,0 +1,98 @@
+#!/bin/bash
+set -euo pipefail
+
+usage() {
+    cat <<'HELP'
+Usage: sudo bash deploy/install.sh [--wifi-ssid NAME]
+Install this checkout on Raspberry Pi OS Lite Bookworm (32-bit, Pi 2/3)
+or Ubuntu Server 24.04+ (x86-64). Enables visualz for the next boot.
+Optional Wi-Fi uses NetworkManager's interactive password prompt.
+Run on the target only after its hardware smoke test passes. Does not reboot.
+HELP
+}
+
+fail() { echo "visualz install: $*" >&2; exit 1; }
+
+wifi_ssid=''
+while (($#)); do
+    case "$1" in
+        --wifi-ssid)
+            (($# >= 2)) && [[ -n $2 ]] || fail '--wifi-ssid needs a name'
+            wifi_ssid=$2
+            shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+[[ $EUID == 0 ]] || fail 'run as root with sudo'
+source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+[[ $source_dir != /opt/visualz ]] || fail 'run from a separate source checkout'
+[[ -d $source_dir/visualz && -d $source_dir/web ]] || fail 'incomplete checkout'
+# shellcheck source=/dev/null
+source /etc/os-release
+platform=''
+if [[ -r /proc/device-tree/model ]] && [[ $(tr -d '\0' < /proc/device-tree/model) == Raspberry\ Pi* ]]; then
+    model=$(tr -d '\0' < /proc/device-tree/model)
+    [[ $model == Raspberry\ Pi\ 2* || $model == Raspberry\ Pi\ 3* ]] || fail 'only Pi 2/3 are supported'
+    [[ ${VERSION_CODENAME:-} == bookworm && $(dpkg --print-architecture) == armhf ]] || fail 'use Raspberry Pi OS Lite Bookworm 32-bit'
+    platform=pi
+    [[ -f /boot/firmware/config.txt && -f /boot/firmware/cmdline.txt ]] || fail 'missing Bookworm boot files'
+elif [[ ${ID:-} == ubuntu && $(dpkg --print-architecture) == amd64 ]]; then
+    dpkg --compare-versions "${VERSION_ID:-0}" ge 24.04 || fail 'use Ubuntu Server 24.04 or newer'
+    platform=ubuntu
+else
+    fail 'unsupported OS or board; see docs/guides/pi-setup.md'
+fi
+[[ -d /run/systemd/system ]] || fail 'systemd must be running'
+if [[ -n $wifi_ssid ]]; then
+    [[ -t 0 ]] || fail 'Wi-Fi setup needs an interactive terminal'
+    # Do not take over Ubuntu netplan/networkd-managed networking.
+    if ! command -v nmcli >/dev/null || ! systemctl is-active --quiet NetworkManager; then
+        fail 'configure NetworkManager first, or omit --wifi-ssid and keep existing networking'
+    fi
+fi
+
+install_packages() {
+    apt-get update
+    apt-get install -y python3 python3-aiohttp python3-jsonschema python3-pil \
+        python3-numpy python3-pygame python3-opengl python3-alsaaudio \
+        libsdl2-2.0-0 libgles2 libegl1 libgl1-mesa-dri libgbm1 \
+        ffmpeg v4l-utils alsa-utils avahi-daemon rsync
+}
+
+configure_pi() {
+    install -m 0644 "$source_dir/deploy/pi-config.txt" /boot/firmware/visualz-config.txt
+    python3 "$source_dir/deploy/configure-pi.py" /boot/firmware
+}
+
+install_service() {
+    for group in video render audio input; do
+        getent group "$group" >/dev/null || groupadd --system "$group"
+    done
+    if ! id visualz >/dev/null 2>&1; then
+        useradd --system --user-group --home-dir /var/lib/visualz --shell /usr/sbin/nologin visualz
+    fi
+    usermod -a -G video,render,audio,input visualz
+    # Stop before replacing code; leave persistent state untouched.
+    systemctl stop visualz.service 2>/dev/null || true
+    install -d -m 0755 /opt/visualz
+    for directory in visualz web tools; do
+        install -d -m 0755 "/opt/visualz/$directory"
+        rsync -a --delete --exclude='__pycache__' --chown=root:root \
+            --chmod=D755,F644 "$source_dir/$directory/" "/opt/visualz/$directory/"
+    done
+    install -d -o visualz -g visualz -m 0750 /var/lib/visualz
+    install -m 0644 "$source_dir/deploy/visualz.service" /etc/systemd/system/visualz.service
+    systemctl daemon-reload
+    systemctl enable visualz.service
+    systemctl enable --now avahi-daemon.service
+}
+
+install_packages
+[[ $platform != pi ]] || configure_pi
+install_service
+if [[ -n $wifi_ssid ]]; then
+    nmcli --ask device wifi connect "$wifi_ssid"
+fi
+printf 'Installed. Reboot when ready. Control: http://%s.local:5211/control\n' "$(hostname)"
+echo 'The stage owns tty1 after reboot. Keep SSH or tty2 available for maintenance.'
