@@ -39,3 +39,4 @@ None. Report any needed changes outside your file ownership.
 
 ## Receiver ack
 
+I will implement T5 in `deploy/**` and `docs/guides/pi-setup.md`: apt-only runtime installation, a non-root KMS/DRM boot service, separated Pi boot configuration, optional named Wi-Fi client setup, and hardware/setup troubleshooting. I will verify off-device, run orch-deslop, and open a draft PR with a committed return document. No access to videopi or live installation is in scope. AC17 and real audio/display/reboot checks remain hardware gates. GBrain search for visualz found no keyword matches; no relevant pages used. No open questions.
