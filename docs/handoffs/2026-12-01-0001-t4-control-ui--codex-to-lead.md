@@ -60,10 +60,10 @@ Optional browser coverage needs `.venv/bin/pip install playwright` and `.venv/bi
 ```text
 $ .venv/bin/ruff check . && .venv/bin/pytest
 All checks passed!
-162 passed, 3 skipped
+166 passed, 3 skipped
 
 $ xvfb-run -a .venv/bin/pytest -q
-165 passed, 1 warning
+169 passed, 1 warning
 ```
 
 The three headless skips are the existing GL/smoke/process tests; all pass under Xvfb. The warning is pygame's upstream pkg_resources deprecation.
@@ -74,8 +74,8 @@ Orch-deslop: removed an unused connection flag and a redundant browser test oper
 
 ## Decisions made
 
-- HTTP mutations provide validation errors and authoritative responses. WebSocket state broadcasts synchronize clients; telemetry drives meters and camera status; worker commands use WebSocket with UUID/random IDs. Reconnect fetches fresh state, and uncertain commands are not replayed.
-- Settings apply on control change/blur and persist through the existing server. Fields save as leaf PATCHes. Per-client autosaves run in order against fresh state; array edits update the current array rather than a captured document. Explicit dictionary-entry deletion uses a fresh document PUT because PATCH cannot remove keys. No offline replay queue is kept.
+- HTTP mutations provide validation errors and acknowledgements. Only WebSocket state messages update confirmed UI state; telemetry drives meters and camera status; worker commands use WebSocket with UUID/random IDs. Reconnect fetches fresh state, and uncertain commands are not replayed.
+- Settings apply on control change/blur and persist through the existing server. Fields save as leaf PATCHes. Per-client autosaves run in order against fresh state. Positional edits carry their authored array snapshot and reject changed layouts; failed array operations cancel dependent edits. Explicit dictionary-entry deletion uses a fresh document PUT because PATCH cannot remove keys. No offline replay queue is kept.
 - Keep the page self-contained to preserve current installed-package behavior. Browser/node testing adds no package or deployment dependency.
 - Existing schema names drive fields; bundled font choices follow the design mockup list. Actual font availability/rendering remains T3's responsibility.
 
@@ -108,3 +108,30 @@ New Chromium regressions hold the first HTTP write while making another edit in 
 Post-cleanup verification: Ruff clean; **162 passed, 3 existing display skips** headless; **165 passed, 1 upstream pygame warning** under Xvfb. Orch-deslop removed the stale full-object autosave callbacks and redundant class assignment/mutable binding, then the full verification was re-run. No server/schema files, Pi access, merge or PR watching.
 
 T1/T3 preview context remains separate: the existing renderer call supplies no theme/data-directory argument, and T1 previews are transparent stubs. Fixing the T4 URL transport does not establish renderer parity. The server also has no revision/CAS contract: truly simultaneous writes by different clients to the same leaf or same array remain last-writer-wins; the queue addresses this client's overlapping operations and preserves unrelated fields.
+
+
+## Review round 2 fixes
+
+[Review 6127269104](https://github.com/pepperhorn/visualz/pull/9#pullrequestreview-6127269104) covered head `9f52969b35dc3234baad040c58ac0e498f64de9b`. All four findings are addressed in the T4-owned UI and tests, preserving the original regression coverage:
+
+1. Autosave completion no longer fetches/applies a full HTTP snapshot. HTTP reads are used only to prepare writes; confirmed UI state comes only from the WebSocket. Blackout labels and toggle intent use confirmed state, so a late autosave read cannot rewind a newer blackout update or turn Restore into another enable request.
+2. Array operations carry the full array snapshot they were authored against. The UI checks that layout when queueing and again against the server read before writing. Dirty controls retain their authored path/snapshot across broadcasts. A failed array operation cancels dependent queued operations on that array, restores confirmed rows and reports failure. A remote reorder during a dirty draft rejects the positional edit instead of writing to a different row; a fresh edit can then succeed.
+3. Saved preview keys hash confirmed template/now-playing/theme state rather than optimistic edits. A held write therefore keeps the old valid preview URL; the confirmed socket update changes it after acceptance. A connection retry adds a bounded retry counter to the URL so an image that failed with unchanged content is fetched again.
+4. Editor refresh dependencies now include assets, palette names, mode names and picture sets; device changes also invalidate the editor. Reconciliation preserves controls with actual input drafts, rather than every focused control. A clean focused field accepts remote updates immediately; blur clears draft context and reconciles the current state.
+
+Four new Chromium tests cover a produced-but-held stale HTTP read with a newer blackout/Restore cycle; a rejected move followed by a queued edit and successful retry; a remote move while a row has a dirty draft; a renderer double showing blue before a held write and red after confirmation through the real preview endpoint; an aborted image request recovered after reconnect with identical content; a second client's upload appearing in an already-open logo selector; and clean focused Song updates. Existing tests still cover overlapping leaf saves, focus retention for dirty drafts, modal live controls, logo-only real ingest, null colours, media type selection and bounded Unicode URLs.
+
+Post-cleanup verification:
+
+```text
+.venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+166 passed, 3 skipped
+
+xvfb-run -a .venv/bin/pytest -q
+169 passed, 1 warning
+```
+
+The skips and warning remain the existing display checks and upstream pygame deprecation. Orch-deslop removed the obsolete full-snapshot completion read and redundant option-list assertion, reviewed the queue/draft/preview paths and prose, and re-ran verification. Only web/index.html, tests/web/test_review_regressions.py and this return handoff changed in this round.
+
+T1/T3 renderer parity, uploaded-asset/theme context and Pi behavior remain separate integration work. The tests use a renderer double to verify revision transport and visible image refresh, not T3 layout. Client-side array guards cannot add atomic revision/CAS guarantees to the existing server; a truly simultaneous remote write between the guard read and PATCH remains a server-contract limitation. No Pi access, server/schema changes, merge or watching.

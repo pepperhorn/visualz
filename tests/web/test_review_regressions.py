@@ -21,6 +21,13 @@ async def phone(api):
         except playwright.Error:
             pytest.skip("Optional Playwright Chromium is not installed")
         page = await browser.new_page(viewport={"width": 390, "height": 844})
+        await page.add_init_script("""
+            window.testSockets=[];
+            const Original=WebSocket;
+            window.WebSocket=class extends Original {
+                constructor(...args){super(...args);window.testSockets.push(this);}
+            };
+        """)
         page.set_default_timeout(5000)
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -286,3 +293,212 @@ async def test_gallery_asset_type_and_font_source_actions(api, phone, upload, vi
         item = next(iter(store.get()["picture_sets"].values()))["items"][0]
         assert item["asset"] == asset["path"]
         assert item["type"] == expected
+
+
+async def test_late_autosave_reads_cannot_rewind_blackout(api, phone):
+    _, store = api
+    page = phone
+    held, release = asyncio.Event(), asyncio.Event()
+    reads = []
+
+    async def stale_read(route):
+        if route.request.method == "GET":
+            response = await route.fetch()
+            reads.append(await response.json())
+            held.set()
+            await release.wait()
+            await route.fulfill(response=response)
+        else:
+            await route.continue_()
+
+    await page.route("**/api/state", stale_read)
+    await page.get_by_label("Band", exact=True).fill("Late-read band")
+    await page.get_by_label("Band", exact=True).press("Tab")
+    await asyncio.wait_for(held.wait(), 5)
+    assert not reads[0]["settings"]["blackout"]["enabled"]
+    await page.get_by_role("button", name="Blackout", exact=True).click()
+    await page.get_by_role("button", name="Restore stage", exact=True).wait_for()
+    assert store.get()["settings"]["blackout"]["enabled"]
+    release.set()
+    await saved(page)
+    assert len(reads) == 1  # Autosave completion never ingests a second full HTTP snapshot.
+    await page.get_by_role("button", name="Restore stage", exact=True).click()
+    await page.get_by_role("button", name="Blackout", exact=True).wait_for()
+    assert not store.get()["settings"]["blackout"]["enabled"]
+    assert store.get()["now_playing"]["band"] == "Late-read band"
+
+
+async def test_rejected_move_cancels_dependent_row_edit_and_remote_move_guards_draft(api, phone):
+    _, store = api
+    page = phone
+    original = store.get()["overlays"]["lower-third"]["texts"]
+    await page.get_by_role("button", name="Overlays", exact=True).click()
+    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
+    dialog = page.get_by_role("dialog")
+    held, release = asyncio.Event(), asyncio.Event()
+    writes = []
+
+    async def reject_move(route):
+        if route.request.method == "PATCH":
+            writes.append(route.request.post_data_json)
+            held.set()
+            await release.wait()
+            await route.fulfill(status=400, json={"error": "Move rejected"})
+        else:
+            await route.continue_()
+
+    await page.route("**/api/overlays/lower-third", reject_move)
+    await dialog.get_by_role("button", name="↑", exact=True).nth(1).click()
+    await asyncio.wait_for(held.wait(), 5)
+    assert await dialog.get_by_label("Text", exact=True).first.input_value() == "{{song}}"
+    await dialog.get_by_label("Text", exact=True).first.fill("Song in optimistic first row")
+    await dialog.get_by_label("Text", exact=True).first.press("Tab")
+    release.set()
+    await dialog.locator("#editor-save-status").get_by_text("Save failed", exact=True).wait_for()
+    assert len(writes) == 1
+    assert store.get()["overlays"]["lower-third"]["texts"] == original
+    await page.unroute("**/api/overlays/lower-third", reject_move)
+    await dialog.get_by_label("Text", exact=True).nth(1).fill("Song after retry")
+    await dialog.get_by_label("Text", exact=True).nth(1).press("Tab")
+    await saved(page)
+    rows = store.get()["overlays"]["lower-third"]["texts"]
+    assert [row["text"] for row in rows] == ["{{band}}", "Song after retry"]
+
+    writes.clear()
+
+    async def record(route):
+        if route.request.method == "PATCH":
+            writes.append(route.request.post_data_json)
+        await route.continue_()
+
+    await page.route("**/api/overlays/lower-third", record)
+    await dialog.get_by_label("Text", exact=True).nth(1).fill("Unsubmitted song draft")
+    store.patch({"overlays": {"lower-third": {"texts": list(reversed(rows))}}})
+    await page.wait_for_function(
+        "document.querySelector('#editor-fields input[aria-label=Text]').value === 'Song after retry'"
+    )
+    await dialog.get_by_label("Text", exact=True).nth(1).press("Tab")
+    await (
+        dialog.locator("#editor-notice")
+        .get_by_text(
+            "The array changed while you were editing. Review the rows and try again.", exact=True
+        )
+        .wait_for()
+    )
+    assert not writes
+    assert [row["text"] for row in store.get()["overlays"]["lower-third"]["texts"]] == [
+        "Song after retry",
+        "{{band}}",
+    ]
+
+
+async def test_confirmed_preview_revision_and_failed_image_reconnect(api, phone, monkeypatch):
+    from visualz import overlay
+
+    def preview(template, variables, size):
+        colour = (
+            "red"
+            if template["texts"] and template["texts"][0]["text"] == "Confirmed red"
+            else "blue"
+        )
+        return Image.new("RGB", size, colour)
+
+    monkeypatch.setattr(overlay, "render_preview", preview)
+    page = phone
+    await page.reload()
+    await page.get_by_text("● Connected", exact=True).wait_for()
+    await page.get_by_role("button", name="Overlays", exact=True).click()
+    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
+    dialog = page.get_by_role("dialog")
+    image = dialog.get_by_alt_text("Saved overlay preview", exact=True)
+
+    async def pixel():
+        await page.wait_for_function(
+            "document.querySelector('#editor-tools img').complete && document.querySelector('#editor-tools img').naturalWidth > 0"
+        )
+        return await image.evaluate(
+            "img => {const c=document.createElement('canvas');c.width=c.height=1;const ctx=c.getContext('2d');ctx.drawImage(img,0,0,1,1);return [...ctx.getImageData(0,0,1,1).data].slice(0,3);}"
+        )
+
+    assert await pixel() == [0, 0, 255]
+    old = await image.get_attribute("src")
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def hold(route):
+        if route.request.method == "PATCH":
+            held.set()
+            await release.wait()
+        await route.continue_()
+
+    await page.route("**/api/overlays/lower-third", hold)
+    await dialog.get_by_label("Text", exact=True).first.fill("Confirmed red")
+    await dialog.get_by_label("Text", exact=True).first.press("Tab")
+    await asyncio.wait_for(held.wait(), 5)
+    assert await image.get_attribute("src") == old
+    assert await pixel() == [0, 0, 255]
+    release.set()
+    await saved(page)
+    await page.wait_for_function(
+        "old => document.querySelector('#editor-tools img').getAttribute('src') !== old", arg=old
+    )
+    assert await pixel() == [255, 0, 0]
+
+    await dialog.get_by_role("button", name="Close", exact=True).click()
+    failed = asyncio.Event()
+    attempts = []
+
+    async def abort_once(route):
+        attempts.append(route.request.url)
+        if len(attempts) == 1:
+            failed.set()
+            await route.abort()
+        else:
+            await route.continue_()
+
+    await page.route("**/api/overlays/lower-third/preview?*", abort_once)
+    await page.reload()
+    await asyncio.wait_for(failed.wait(), 5)
+    await page.wait_for_function(
+        "document.querySelector('img[alt=\"Lower third preview\"]').complete && document.querySelector('img[alt=\"Lower third preview\"]').naturalWidth === 0"
+    )
+    await page.evaluate("window.testSockets[0].close()")
+    await page.wait_for_function(
+        "window.testSockets.length > 1 && document.querySelector('img[alt=\"Lower third preview\"]').naturalWidth > 0"
+    )
+    assert len(attempts) >= 2
+    assert attempts[0] != attempts[-1]
+
+
+async def test_editor_asset_choices_and_clean_focused_values_refresh(api, phone, upload):
+    _, store = api
+    page = phone
+    song = page.get_by_label("Song", exact=True)
+    await song.focus()
+    await song.evaluate("node => window.cleanSong=node")
+    store.patch({"now_playing": {"song": "Other phone song"}})
+    await page.wait_for_function(
+        "document.querySelector('input[aria-label=Song]').value === 'Other phone song'"
+    )
+    assert await song.evaluate(
+        "node => node === window.cleanSong && node === document.activeElement"
+    )
+    await song.press("Tab")
+    assert await song.input_value() == "Other phone song"
+
+    data = BytesIO()
+    Image.new("RGB", (20, 20), "yellow").save(data, "PNG")
+    await upload("first.png", data.getvalue(), "image")
+    await page.get_by_role("button", name="Overlays", exact=True).click()
+    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
+    dialog = page.get_by_role("dialog")
+    await dialog.get_by_role("button", name="Add Logo", exact=True).click()
+    await saved(page)
+    await upload("second.png", data.getvalue(), "image")
+    await (
+        dialog.get_by_label("Asset", exact=True)
+        .locator("option", has_text="second.png")
+        .wait_for(state="attached")
+    )
+    assert await dialog.get_by_label("Asset", exact=True).locator("option").evaluate_all(
+        "options => options.map(o => JSON.parse(o.value))"
+    ) == [a["path"] for a in store.get()["assets"].values()]

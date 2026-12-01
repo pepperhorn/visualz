@@ -529,6 +529,7 @@
           status = {},
           page = "Live",
           connected = false,
+          previewEpoch = 0,
           editing = null,
           noticeTimer;
         function notify(message, error = false) {
@@ -551,6 +552,7 @@
           onState: receive,
           onTelemetry: telemetry,
           onConnection: (online) => {
+            if (!online && connected) previewEpoch++;
             connected = online;
             $("connection").textContent = online
               ? "● Connected"
@@ -564,6 +566,17 @@
           onResult: () => notify("Stage accepted the request"),
         });
         const pendingEdits = [];
+        const drafts = new WeakMap();
+        const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+        function arrayContext(path) {
+          for (let i = 1; i <= path.length; i++) {
+            const prefix = path.slice(0, i),
+              value = at(state, prefix);
+            if (Array.isArray(value))
+              return { path: prefix, value: copy(value) };
+          }
+          return null;
+        }
         let saveTail = Promise.resolve(),
           saveFailed = false;
         const at = (value, path) => path.reduce((v, key) => v?.[key], value);
@@ -585,6 +598,7 @@
                 : "Changes saved";
           state = copy(serverState);
           for (const job of pendingEdits) {
+            if (job.cancelled) continue;
             if (
               !["settings", "now_playing"].includes(job.path[0]) &&
               !state[job.path[0]][job.path[1]]
@@ -593,23 +607,33 @@
             state = updateAt(state, job.path, () => job.preview);
           }
         }
-        function edit(path, apply, replace = false) {
+        function edit(
+          path,
+          apply,
+          replace = false,
+          authored = arrayContext(path),
+        ) {
           if (!connected)
             throw Error("Stage disconnected. Changes were not sent.");
-          // An array is one server field; rebase each queued operation on its latest value.
-          const arrayIndex = path.findIndex((_, i) =>
-            Array.isArray(at(state, path.slice(0, i))),
-          );
-          if (arrayIndex >= 0) {
-            const suffix = path.slice(arrayIndex),
+          if (authored && !same(at(state, authored.path), authored.value)) {
+            saveFailed = true;
+            project();
+            queueMicrotask(render);
+            throw Error(
+              "The array changed while you were editing. Review the rows and try again.",
+            );
+          }
+          if (authored && path.length > authored.path.length) {
+            const suffix = path.slice(authored.path.length),
               original = apply;
-            path = path.slice(0, arrayIndex);
+            path = authored.path;
             apply = (value) => updateAt(value, suffix, original);
           }
           const job = {
             path,
             apply,
             replace,
+            authored,
             preview: apply(copy(at(state, path))),
           };
           pendingEdits.push(job);
@@ -619,7 +643,18 @@
             .then(async () => {
               if (!connected)
                 throw Error("Stage disconnected. Changes were not sent.");
+              if (job.cancelled)
+                throw Error(
+                  "An earlier array edit failed. Review the rows and try again.",
+                );
               const latest = await client.request("/api/state");
+              if (
+                job.authored &&
+                !same(at(latest, job.authored.path), job.authored.value)
+              )
+                throw Error(
+                  "The array changed before this edit could save. Review the rows and try again.",
+                );
               const value = job.apply(copy(at(latest, job.path)));
               const collection = !["settings", "now_playing"].includes(
                 job.path[0],
@@ -645,11 +680,22 @@
             })
             .catch((error) => {
               saveFailed = true;
+              if (job.authored)
+                for (const later of pendingEdits.slice(
+                  pendingEdits.indexOf(job) + 1,
+                )) {
+                  if (
+                    later.authored &&
+                    same(later.authored.path, job.authored.path)
+                  )
+                    later.cancelled = true;
+                }
               throw error;
             });
-          const settled = work.finally(async () => {
+          const settled = work.finally(() => {
             pendingEdits.splice(pendingEdits.indexOf(job), 1);
-            receive(await client.request("/api/state"));
+            project();
+            render();
           });
           saveTail = settled.catch(() => {});
           return settled;
@@ -664,12 +710,12 @@
           serverState = value;
           project();
           for (const b of document.querySelectorAll("[data-blackout]")) {
-            b.textContent = state.settings.blackout.enabled
+            b.textContent = serverState.settings.blackout.enabled
               ? "Restore stage"
               : "Blackout";
             b.setAttribute(
               "aria-pressed",
-              String(state.settings.blackout.enabled),
+              String(serverState.settings.blackout.enabled),
             );
           }
           render();
@@ -707,16 +753,15 @@
                 current.setAttribute(attr.name, attr.value);
             current.onclick = node.onclick;
             current.onchange = node.onchange;
-            if (current !== document.activeElement) {
+            current.oninput = node.oninput;
+            current.onblur = node.onblur;
+            if (!drafts.has(current)) {
               if ("value" in node && current.value !== node.value)
                 current.value = node.value;
               if ("checked" in node) current.checked = node.checked;
             }
             reconcile(current, node);
-            if (
-              current.tagName === "SELECT" &&
-              current !== document.activeElement
-            )
+            if (current.tagName === "SELECT" && !drafts.has(current))
               current.value = node.value;
           });
           while (parent.childNodes.length > wanted.length)
@@ -1019,19 +1064,31 @@
           field.append(el("span", label(path.at(-1))));
           const opts = actual.enum || choices(path, value);
           let input;
-          const save = (value) => {
-            if (path.includes("items") && path.at(-1) === "asset")
-              return edit(path.slice(0, -1), (item) => ({
-                ...item,
-                asset: value,
-                type:
-                  Object.values(state.assets).find(
-                    (asset) => asset.path === value,
-                  )?.kind === "clip"
-                    ? "clip"
-                    : "picture",
-              }));
-            return set(value);
+          const save = (value, node) => {
+            const draft = drafts.get(node),
+              authoredPath = draft?.path || path,
+              authored = draft?.array || arrayContext(authoredPath);
+            drafts.delete(node);
+            if (
+              authoredPath.includes("items") &&
+              authoredPath.at(-1) === "asset"
+            )
+              return edit(
+                authoredPath.slice(0, -1),
+                (item) => ({
+                  ...item,
+                  asset: value,
+                  type:
+                    Object.values(state.assets).find(
+                      (asset) => asset.path === value,
+                    )?.kind === "clip"
+                      ? "clip"
+                      : "picture",
+                }),
+                false,
+                authored,
+              );
+            return edit(authoredPath, () => value, false, authored);
           };
           if (opts?.length) {
             input = el("select");
@@ -1047,13 +1104,13 @@
             });
             input.value = JSON.stringify(value);
             input.onchange = run((event) =>
-              save(JSON.parse(event.currentTarget.value)),
+              save(JSON.parse(event.currentTarget.value), event.currentTarget),
             );
           } else if (type === "object") {
             input = el("textarea");
             input.value = JSON.stringify(value, null, 2);
             input.onchange = run((event) =>
-              save(JSON.parse(event.currentTarget.value)),
+              save(JSON.parse(event.currentTarget.value), event.currentTarget),
             );
           } else {
             input = el("input");
@@ -1087,9 +1144,18 @@
                 schema.anyOf.some((s) => s.type === "integer")
               )
                 v = Number(v);
-              return save(v);
+              return save(v, input);
             });
           }
+          input.oninput = (event) => {
+            const node = event.currentTarget;
+            if (!drafts.has(node))
+              drafts.set(node, { path: [...path], array: arrayContext(path) });
+          };
+          input.onblur = (event) => {
+            drafts.delete(event.currentTarget);
+            queueMicrotask(render);
+          };
           input.setAttribute("aria-label", label(path.at(-1)));
           field.append(input);
           wrap.append(field);
@@ -1107,11 +1173,14 @@
               label(path.at(-1)) + " colour picker",
             );
             picker.onchange = run((event) =>
-              set(
+              save(
                 event.currentTarget.value +
                   (value.length === 9 ? value.slice(7) : ""),
+                event.currentTarget,
               ),
             );
+            picker.oninput = input.oninput;
+            picker.onblur = input.onblur;
             wrap.append(picker);
           }
           if (schema.anyOf?.some((s) => s.const !== undefined))
@@ -1146,13 +1215,13 @@
         function previewURL(overlay) {
           let hash = 2166136261;
           const content = JSON.stringify([
-            overlay,
-            state.now_playing,
-            state.settings.theme,
+            serverState.overlays[overlay.id],
+            serverState.now_playing,
+            serverState.settings.theme,
           ]);
           for (let i = 0; i < content.length; i++)
             hash = Math.imul(hash ^ content.charCodeAt(i), 16777619);
-          return `/api/overlays/${overlay.id}/preview?t=${(hash >>> 0).toString(16)}`;
+          return `/api/overlays/${overlay.id}/preview?t=${(hash >>> 0).toString(16)}-${previewEpoch}`;
         }
         function slides(parent) {
           const list = el("div", undefined, "grid");
@@ -1486,6 +1555,14 @@
             value,
             state.now_playing,
             state.settings.theme,
+            state.assets,
+            state.settings.palettes,
+            Object.keys(state.settings.modes),
+            state.picture_sets,
+            serverState.overlays[id],
+            serverState.now_playing,
+            serverState.settings.theme,
+            previewEpoch,
           ]);
           if (editing.revision === revision) return;
           editing.revision = revision;
@@ -1608,7 +1685,7 @@
           blackout.onclick = run(() =>
             patch({
               settings: {
-                blackout: { enabled: !state?.settings.blackout.enabled },
+                blackout: { enabled: !serverState?.settings.blackout.enabled },
               },
             }),
           );
