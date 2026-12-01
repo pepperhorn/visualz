@@ -1,4 +1,4 @@
-<!-- ph-orch:begin v3 — managed by orch-init; customise via .ph-orch.json, edit outside these markers, or re-run orch-init to upgrade -->
+<!-- ph-orch:begin v6 — managed by orch-init; customise via .ph-orch.json, edit outside these markers, or re-run orch-init to upgrade -->
 # Agent Operating Manual
 
 Every agent working in this repo (Claude, Codex, or anything else) reads this first.
@@ -27,7 +27,7 @@ Any capable model can hold any role. Which one you are depends on where you're r
 
 - **Lead** (Claude Opus or Codex, in the **main checkout**): talks with the human, writes specs and plans, records decisions, dispatches work, runs reviews, merges PRs, and owns the ledger and the GBrain write-back. It never writes code on the main checkout. Its playbooks are the `orch-dispatch` and `orch-sweep` skills.
 - **Implementer** (in its **own worktree**): carries out one plan task within its declared scope, opens a PR, and hands back.
-- **Reviewer** (the **other model family** from the implementer): reviews the PR against the spec, the plan, and the acceptance criteria. It never edits code.
+- **Reviewer** (a **separate Codex agent** that did not implement the change): reviews the PR against the spec, the plan, and the acceptance criteria. It never edits code. It follows the `orch-review` skill.
 
 ### What the lead does inline, and what it dispatches
 
@@ -43,11 +43,13 @@ Everything else is a task, however small: a one-line fix, a refactor, a dependen
 | Role | providerInstanceId | model | options |
 |---|---|---|---|
 | implement (default) | codex | gpt-6.1-sol | {"reasoningEffort": "high"} |
-| implement (alt) | claudeAgent | claude-sonnet-5-5 | {"effort": "high"} |
-| review Codex-family work | claudeAgent | claude-opus-5-5 | {"effort": "high"} |
-| review Claude-family work | codex | gpt-6.1-sol | {"reasoningEffort": "high"} |
+| implement (alt) | codex | gpt-6.1-sol | {"reasoningEffort": "high"} |
+| review (default) | codex | gpt-6.2-sol | {"reasoningEffort": "high"} |
+| review (alternate) | codex | gpt-6.2-sol | {"reasoningEffort": "high"} |
 
-If an instance isn't available, check `orchestrator_capabilities` and use the nearest equivalent. Never review work with the same model family that implemented it.
+**`latest:<family>`** (e.g. `latest:sol`, `latest:sonnet`, `latest:opus`) tracks the newest model in that family; any other value is a pinned id, used as is. Whoever starts a `delegate_task` from this table resolves it once per dispatch round: call `orchestrator_capabilities` with `search: "<family>"` and take the first model listed for that row's providerInstanceId (the catalog lists newest first). Pass the resolved id as `model` and record it wherever the model is already recorded (ledger log line, PR, handoff). If nothing matches, or the resolved model doesn't list an option value from the row's options, stop and tell the human. Don't fall back or guess.
+
+This repository uses Codex for orchestration, implementation and review. The designated lead is the existing T3 thread recorded as `LEAD_THREAD_ID` in `.ph-orch.json`. Launch reviews as fresh, read-only agents in separate T3 worktrees against the exact PR head. Use a different Codex model for review than implementation when available. This routing supersedes the stock orch skills' cross-family rule. Do not switch providers without the user's direction.
 
 **T3 tools** come from the `t3-code` MCP server. They may be named `delegate_task`, `mcp__t3_code__delegate_task`, or (in Codex code mode) `tools.mcp__t3_code__delegate_task(...)`. They're the same tools.
 
@@ -104,6 +106,7 @@ Related words: **"park"** means write a handoff addressed to `future` and set th
 - [ ] Acceptance criteria in the handoff are met
 - [ ] Verification commands pass: `.venv/bin/ruff check . && .venv/bin/pytest`
 - [ ] Only the files you own were changed (`git diff --stat main...HEAD`)
+- [ ] `orch-deslop` run on the diff and your prose, and verify re-run after it
 - [ ] Return handoff written and committed on your branch
 - [ ] Branch pushed and draft PR opened; its body links the handoffs and pastes the verification output
 - [ ] No unrecorded decisions: anything non-obvious goes in the return handoff's "Decisions made" section
