@@ -5,7 +5,7 @@
 - **Ledger:** 0001 · **Spec:** [0001](../specs/0001-audio-reactive-visuals.md) · **Plan:** [T2](../plans/0001-audio-reactive-visuals.md#t2--audio-render-engine-eight-modes-camera-worker)
 - **Branch:** orch/0001-t2-audio-render-camera
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-03b66aab-a30d50002b37c8d0
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/12 (draft)
 - **Base commit:** 5f82dd900ce4b8e344da4c1948dbbc6c7c62f59b
 - **Implementation commit:** 0d2380f
 - **Port:** 5212 (no dev server started)
@@ -36,7 +36,7 @@ Read the [dispatch and acknowledgement](2026-12-02-0001-t2-audio-render-camera--
 - [x] Gallery prepares current/next sources off the GL thread, limits source textures to two, supports five transition treatments, continuous amount-driven distortion, sequential/shuffled selection, manual/time/beat triggers, picture/camera mixtures, fill/blurred-fill and a kaleido source.
 - [x] One serial ffmpeg decoder worker supplies bounded raw frames. Loop/ping-pong/beat-jump positions and audio speed are supported. Real converted MP4 decoding is tested; existing ingest tests cover source WebM/MP4/GIF conversion.
 - [x] Optional UVC worker discovers usable capture nodes, queues snaps and interval captures, retains M photos, publishes latest JPEG, applies mirror/rotation/brightness, defaults to memory, optionally saves/restores JPEGs and deletes photos. Tests cover missing devices, retention, save/restore/delete and capture transforms.
-- [x] Required verification and orch-deslop complete; draft PR follows this commit.
+- [x] Required verification and orch-deslop complete; draft PR opened.
 - [ ] Physical AC16 fps targets and full camera/mixer acceptance: do not infer these from Xvfb tests.
 
 ## Verify with
