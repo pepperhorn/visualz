@@ -12,7 +12,7 @@
 - **Base commit:** dd408077f32a910a9935c6ff7cd2c61138c79b23
 - **PR:** https://github.com/pepperhorn/visualz/pull/9 (draft)
 - **Port:** 5214 (no persistent server left running)
-- **Status:** closed
+- **Status:** closed (PR #9 merged; integration tracked in ledger)
 
 ## Goal
 
