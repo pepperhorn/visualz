@@ -39,3 +39,4 @@ None. Report any needed changes outside your file ownership.
 
 ## Receiver ack
 
+Implement T3 within overlay, fonts and overlay tests: shared Pillow layout, cached GL elements, animations, loop logos, examples and licensed fonts. Keep shared contracts unchanged; report wiring gaps and hardware-only checks. No Pi access. GBrain search found no matching project pages.
