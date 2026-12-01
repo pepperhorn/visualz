@@ -57,9 +57,9 @@ A further full verification after normalizing licence line endings passed: 171 p
 
 ## Decisions made
 
-- Texture animation uses shader uniforms, with a shared quad rather than allocating geometry every frame. Cache eviction releases inactive elements and superseded loop frames. Transitioning between two templates can retain two loop pairs temporarily.
+- Texture animation uses shader uniforms and shared normal/FBO quads. Cache eviction releases inactive elements and superseded loop frames. Current live and interrupted composites use the GL compositor described in round 3; the CPU snapshot implementation from round 2 is superseded.
 - Loop frames are separate files, decoded/uploaded at most current/next per draw; low profile resamples high-profile manifests. This avoids eagerly allocating all frames. Decode/upload cost on the Pi remains unmeasured.
-- Text raster dimensions cap at 2048 per axis to bound allocations and fit the Pi texture limit; excessively long text clips. Sizes and offsets are output pixels, as specified by T1. Preview callers that want proportional thumbnails should render at output size and downscale the returned Pillow image.
+- Text raster dimensions cap at 2048 per axis, with 256 default-tracking or 128 explicitly tracked glyphs per block; excess text is omitted. Sizes and offsets are output pixels, as specified by T1. Preview callers that want proportional thumbnails should render at output size and downscale the returned Pillow image.
 - Missing/deleted media skips the logo with a logged error. Missing font files fall back to bundled Poppins. Animation and blackout still advance.
 - Font notices copied from google/fonts/ofl; only line endings and trailing whitespace normalized. Fonts are never fetched at runtime.
 - No ADR proposed.
@@ -104,7 +104,7 @@ $ xvfb-run -a .venv/bin/pytest tests/overlay -q
 
 The five skips are display-dependent coverage (including two foreground variants of the stage/preview test). The Xvfb runs above cover these paths. The only warning is pygame's upstream pkg_resources deprecation.
 
-## Renderer review round 2
+## Renderer review round 2 (historical snapshot implementation)
 
 Review: https://github.com/pepperhorn/visualz/pull/10#pullrequestreview-6127374537 against 7f23327000d0d811f00c1d495221dc5ca088dac5. All three remaining renderer findings addressed. Runtime/main, HTTP previews and wheel packaging remain separate work, as described above.
 
@@ -112,7 +112,7 @@ Review: https://github.com/pepperhorn/visualz/pull/10#pullrequestreview-61273745
 - **Outline seam:** generate the full stroked coverage and fill coverage separately; subtract fill to obtain the outline-only coverage. Add their colour/alpha contributions in premultiplied space, then composite the combined glyph layer once over shadow and background. White fill plus white outline now matches every alpha pixel of a solid Pillow stroked reference, including the fully covered inner boundary. Tests cover both opaque and half-alpha white stroke/fill.
 - **Rapid selection:** if a selection interrupts an existing leave, evaluate the visible layers at that timestamp and flatten them into one output-size RGBA image. The flattened image becomes the outgoing layer while the newly selected template enters. Further interruptions replace that image with the current composite, preserving A/B visibility through C and subsequent taps. Boot address and blackout are excluded from the frozen image and remain live. Outgoing logo motion freezes in this flattened image. No chain of old overlays accumulates.
 
-### Transition resource budget
+### Historical CPU transition resource budget (superseded by round 3)
 
 Raster source images are retained beside their cached GL textures to assemble an interrupted composite. After a draw, at most one frozen full-output image/texture remains, alongside the selected template's element textures and loop current/next pair. During replacement, the old and new frozen images/textures may coexist briefly before cache eviction. At 1920×1080 one frozen RGBA image is 8,294,400 bytes (7.91 MiB); retaining CPU bytes plus its GPU texture costs about 15.82 MiB, excluding driver overhead. Compositing and upload happen on selection, so peak Pi selection latency still needs hardware measurement.
 
@@ -133,3 +133,36 @@ $ xvfb-run -a .venv/bin/pytest tests/overlay -q
 ```
 
 All seven headless skips require a display; corresponding coverage passed in the combined Xvfb run. The warning remains pygame's upstream pkg_resources deprecation.
+
+## Renderer review round 3 — current implementation
+
+Review: https://github.com/pepperhorn/visualz/pull/10#pullrequestreview-6127500287 against 6005de4d6fb94c681a259982ff1eef7e2abfe49d. Both remaining findings addressed within overlay and overlay tests; no runtime/main, HTTP, package, GL-helper or other task files changed.
+
+- **Independent cut/leave clocks:** each outgoing template records its own leave start. Cutting B only removes B; A's earlier fade continues at its existing opacity and clock, even after selecting C. A frozen prior leave follows the same rule. Headless regression requires A at 87.5% on selection and 62.5% later. GL comparisons match a reference path without B, both before and after a prior composite has already been frozen.
+- **GL capture parity:** `visualz/overlay/composite.py` owns a premultiplied ES 2 compositor. Both live and frozen layers use identical quads, fractional coordinates, GL linear sampling and blend semantics. Capture renders to an output-size GL framebuffer, not a rounded/resized Pillow snapshot. FBO textures use flipped UVs. Straight-alpha element textures are premultiplied in the shader; FBO textures retain their premultiplied channels. No CPU pixel readback or retained Pillow source-image cache is used.
+- **Blackout:** compose the whole overlay at its animation opacities, then apply overlay blackout once on presentation. This replaces the former per-element blackout application and removes grouping changes at a freeze. Boot URLs remain outside transition captures but participate in the final overlay blackout.
+- **Caller state:** framebuffer binding and viewport are restored after surface creation, capture and live rendering. Shared `visualz/gl/**` helpers are unchanged; the overlay compositor sets its own premultiplied blend mode.
+
+### Current GL resource and performance budget
+
+One reusable output-size live FBO is always retained; at most one output-size frozen FBO is retained across frames. While replacing a snapshot, old and new frozen FBOs can coexist temporarily, giving a maximum of three overlay FBOs. At 1920×1080 each RGBA colour texture is 7.91 MiB: 15.82 MiB retained with a frozen transition and 23.73 MiB at replacement peak, plus element/logo textures and driver overhead. At 1280×720 these totals are 7.03 MiB and 10.55 MiB. CPU snapshot/source-image copies from round 2 have been removed.
+
+There is one extra full-output compositing pass per overlay frame. Frozen capture adds GPU drawing on selection; it avoids CPU resampling/readback and preserves live sampling. Pi fill rate, frame timing and selection latency remain unverified and require the hardware gate. No Pi access or deployment performed.
+
+### Regression evidence
+
+Framebuffer tests cover all combinations of fade/slide entry, a low-profile checkerboard texture displayed at 310 px, and partial blackout (50% at fractional time 4.007 s). RGB before and after selection differs by at most two levels, including a second capture of an existing frozen surface. Mixed cut/fade tests cover both a template leave and a pre-existing frozen leave. A twenty-selection real-GL lifecycle test checks at most two retained FBOs, a three-FBO replacement peak, cleanup after clear/expiry/close, and restoration of a non-default framebuffer and viewport.
+
+Deslop reviewed the renderer, tests and prose. Removed the CPU capture branch/source-image retention, redundant per-layer blackout factor, and superseded snapshot assumptions in tests. Resource-cleanup exception handling remains in the GL surface owner. Whole verification results follow below.
+
+Final verification after deslop:
+
+```text
+$ .venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+191 passed, 18 skipped in 12.30s
+$ xvfb-run -a .venv/bin/pytest -q
+209 passed, 1 warning in 16.05s
+```
+
+All 50 overlay tests are included in the full Xvfb pass. The 18 headless skips require a display. The sole warning is pygame's upstream pkg_resources deprecation. Fractional frozen slide sampling is also checked on the second interruption. No checks were watched and no merge or deployment performed.

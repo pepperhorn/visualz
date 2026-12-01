@@ -156,26 +156,47 @@ def fake_gl(monkeypatch):
         def close(self):
             self.closed = True
 
-    class Program:
-        def __init__(self, *args, **kwargs):
-            pass
+    class Surface:
+        def __init__(self, image):
+            self.texture = Texture(image.size, image)
 
-        def use(self, **kwargs):
-            self.uniforms = kwargs
+        def close(self):
+            self.texture.close()
+
+    class Compositor:
+        def __init__(self, size):
+            self.size = size
+
+        def draw(self, texture, point, opacity, shift=0, size=None, **kwargs):
+            width, height = self.size
+            w, h = size or texture.size
+            x, y = point
+            uniforms = dict(
+                origin=(2 * (x + w / 2) / width - 1 + 2 * shift, 1 - 2 * (y + h / 2) / height),
+                extent=(w / width, h / height),
+            )
+            draws.append((texture, opacity, uniforms))
+
+        def freeze(self, draw):
+            previous = draws[:]
+            draws.clear()
+            draw()
+            surface = Surface(composite_draws(draws, self.size))
+            draws[:] = previous
+            return surface
+
+        def render(self, draw, opacity):
+            start = len(draws)
+            draw()
+            draws[start:] = [(t, a * opacity, u) for t, a, u in draws[start:]]
 
         def close(self):
             pass
 
-    class Quad:
-        def draw(self, program, texture, opacity):
-            draws.append((texture, opacity, program.uniforms))
-
-        def close(self):
-            pass
+    from visualz import overlay
 
     monkeypatch.setattr(gl, "Texture", Texture)
-    monkeypatch.setattr(gl, "Program", Program)
-    monkeypatch.setattr(gl, "Quad", Quad)
+    monkeypatch.setattr(overlay, "Compositor", Compositor)
     return textures, draws
 
 
@@ -539,11 +560,11 @@ def test_rapid_selections_preserve_composite_and_bound_resources(enter, fake_gl,
         assert np.array_equal(np.asarray(before), np.asarray(after))
         assert sum(key[0] == "transition" for key in overlay.cache) <= 1
         assert sum(not texture.closed for texture in textures) <= 2
-        assert len(overlay.images) == len(overlay.cache)
+        assert overlay.frozen is not None
     state["active_overlay"] = None
     frame(10)
     frame(13)
-    assert not overlay.cache and not overlay.images
+    assert not overlay.cache and overlay.frozen is None
     overlay.close()
 
 
@@ -586,4 +607,204 @@ def test_rapid_selections_gl_pixels(enter, tmp_path):
     finally:
         if overlay:
             overlay.close()
+        context.close()
+
+
+def test_cut_preserves_earlier_leave_clock(fake_gl, tmp_path):
+    _, draws = fake_gl
+    state = transition_state()
+    state["overlays"]["B"]["animation"]["leave"] = "cut"
+    overlay = Overlay(SimpleNamespace(size=(320, 180)), tmp_path)
+    state["active_overlay"] = "A"
+    overlay.draw(state, 0)
+    overlay.draw(state, 3)
+    state["active_overlay"] = "B"
+    overlay.draw(state, 3)
+    overlay.draw(state, 3.25)
+    state["active_overlay"] = "C"
+    draws.clear()
+    overlay.draw(state, 3.25)
+    assert len(draws) == 1 and draws[0][1] == 0.875
+    assert overlay.frozen is None
+    draws.clear()
+    overlay.draw(state, 3.75)
+    assert [opacity for _, opacity, _ in draws] == [0.625, 0.25]
+    overlay.close()
+
+
+@pytest.mark.parametrize("enter", ["fade", "slide"])
+@pytest.mark.parametrize("logo", [False, True])
+@pytest.mark.parametrize("blackout", [False, True])
+def test_frozen_gl_sampling_and_blackout_parity(enter, logo, blackout, tmp_path):
+    import os
+    import numpy as np
+    from visualz.gl import Context, api
+
+    if not os.environ.get("DISPLAY"):
+        pytest.skip("No desktop display")
+    try:
+        context = Context((320, 180), window=True)
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    overlay = None
+    try:
+        overlay = Overlay(context, tmp_path)
+        state = transition_state()
+        state["overlays"]["B"]["animation"].update(enter=enter, leave=enter)
+        if logo:
+            (tmp_path / "assets").mkdir()
+            yy, xx = np.indices((512, 512))
+            checker = np.where(
+                ((xx // 5 + yy // 5) % 2)[:, :, None], [255, 0, 0, 255], [0, 255, 255, 255]
+            ).astype("uint8")
+            Image.fromarray(checker).save(tmp_path / "assets/checker.png")
+            state["overlays"]["A"]["texts"] = []
+            state["overlays"]["A"]["logo"] = dict(
+                asset="assets/checker.png", size=310, corner="top-left", margin=3, opacity=0.9
+            )
+
+        def frame(now):
+            gl = api()
+            gl.glClearColor(0.1, 0.2, 0.3, 1)
+            gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+            overlay.draw(state, now)
+            pixels = np.empty((180, 320, 4), dtype=np.uint8)
+            gl.glReadPixels(0, 0, 320, 180, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, pixels)
+            assert int(gl.glGetIntegerv(gl.GL_FRAMEBUFFER_BINDING)) == 0
+            return pixels[:, :, :3].astype(int)
+
+        state["active_overlay"] = "A"
+        frame(0)
+        frame(3)
+        state["active_overlay"] = "B"
+        frame(3)
+        if blackout:
+            state["settings"]["blackout"].update(enabled=True, overlay=True, fade_seconds=2.014)
+            frame(3)
+        before = frame(4.007)
+        if blackout:
+            assert overlay.blackout == pytest.approx(0.5)
+        state["active_overlay"] = "C"
+        after = frame(4.007)
+        assert np.max(np.abs(before - after)) <= 2
+        # A further interruption samples an existing GL snapshot, with the same placement.
+        before = frame(4.117)
+        state["active_overlay"] = "B"
+        after = frame(4.117)
+        assert np.max(np.abs(before - after)) <= 2
+    finally:
+        if overlay:
+            overlay.close()
+        context.close()
+
+
+@pytest.mark.parametrize("already_frozen", [False, True])
+def test_mixed_cut_gl_preserves_prior_fade(tmp_path, already_frozen):
+    import os
+    import numpy as np
+    from visualz.gl import Context, api
+
+    if not os.environ.get("DISPLAY"):
+        pytest.skip("No desktop display")
+    try:
+        context = Context((320, 180), window=True)
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    actual = reference = None
+    try:
+        actual, reference = Overlay(context, tmp_path), Overlay(context, tmp_path)
+        states = [transition_state(), transition_state()]
+        cut_id = "C" if already_frozen else "B"
+        states[0]["overlays"][cut_id]["animation"]["leave"] = "cut"
+
+        def frame(overlay, state, now):
+            gl = api()
+            gl.glClearColor(0.1, 0.2, 0.3, 1)
+            gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+            overlay.draw(state, now)
+            pixels = np.empty((180, 320, 4), dtype=np.uint8)
+            gl.glReadPixels(0, 0, 320, 180, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, pixels)
+            return pixels[:, :, :3]
+
+        for overlay, state in zip((actual, reference), states):
+            state["active_overlay"] = "A"
+            frame(overlay, state, 0)
+            frame(overlay, state, 3)
+            state["active_overlay"] = "B" if already_frozen or overlay is actual else None
+            frame(overlay, state, 3)
+            frame(overlay, state, 3.25)
+            if already_frozen:
+                state["active_overlay"] = "C" if overlay is actual else None
+                frame(overlay, state, 3.25)
+                frame(overlay, state, 3.5)
+            state["active_overlay"] = "A" if already_frozen else "C"
+        for now in (3.5, 3.75) if already_frozen else (3.25, 3.75):
+            observed = frame(actual, states[0], now)
+            expected = frame(reference, states[1], now)
+            assert np.array_equal(observed, expected)
+    finally:
+        for overlay in (actual, reference):
+            if overlay:
+                overlay.close()
+        context.close()
+
+
+def test_gpu_transition_surface_budget_and_target_restore(tmp_path, monkeypatch):
+    import os
+    from visualz.gl import Context, Framebuffer, api
+    from visualz.overlay import composite
+
+    if not os.environ.get("DISPLAY"):
+        pytest.skip("No desktop display")
+    try:
+        context = Context((128, 128), window=True)
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    surfaces, peak = set(), [0]
+
+    class TrackedFramebuffer(Framebuffer):
+        def __init__(self, size):
+            super().__init__(size)
+            surfaces.add(self.id)
+            peak[0] = max(peak[0], len(surfaces))
+
+        def close(self):
+            surfaces.remove(self.id)
+            super().close()
+
+    monkeypatch.setattr(composite, "Framebuffer", TrackedFramebuffer)
+    output = overlay = None
+    try:
+        output = Framebuffer(context.size)
+        output.bind()
+        api().glViewport(1, 2, 120, 119)
+        overlay = Overlay(context, tmp_path)
+        state = transition_state()
+
+        def frame(now):
+            overlay.draw(state, now)
+            assert int(api().glGetIntegerv(api().GL_FRAMEBUFFER_BINDING)) == output.id
+            assert tuple(api().glGetIntegerv(api().GL_VIEWPORT)) == (1, 2, 120, 119)
+            assert len(surfaces) <= 2
+
+        assert len(surfaces) == 1
+        state["active_overlay"] = "A"
+        frame(0)
+        frame(3)
+        for index in range(20):
+            state["active_overlay"] = ("B", "C", "A")[index % 3]
+            frame(3 + index / 4)
+        assert peak[0] <= 3
+        state["active_overlay"] = None
+        frame(8)
+        frame(11)
+        assert len(surfaces) == 1  # reusable live surface only
+        overlay.close()
+        overlay = None
+        assert not surfaces
+    finally:
+        if overlay:
+            overlay.close()
+        if output:
+            output.close()
         context.close()

@@ -14,6 +14,7 @@ from visualz.overlay.layout import (
     position,
     text_image,
 )
+from visualz.overlay.composite import Compositor
 from visualz.schema import validate
 from visualz.schema.profiles import profile_defaults, resolve_profile
 
@@ -66,27 +67,17 @@ def animation(template, elapsed, leaving=False):
     return visibility, 0.0
 
 
-VERTEX = """attribute vec2 position; attribute vec2 texcoord;
-varying vec2 uv; uniform vec2 origin; uniform vec2 extent;
-void main(){uv=texcoord; gl_Position=vec4(origin+position*extent,0.,1.);}"""
-
-
 class Overlay:
     """GL methods run on the context thread. runtime enables boot URL and detection."""
 
     def __init__(self, context, data_dir, *, runtime=None):
-        from visualz.gl import Program, Quad, TEXTURED
-
         self.context, self.data_dir, self.runtime = context, Path(data_dir), runtime
-        self.program, self.quad = Program(TEXTURED, vertex=VERTEX), Quad()
+        self.compositor = Compositor(context.size)
         self.active = None
         self.started = None
         self.changed = 0
         self.outgoing = None
         self.frozen = None
-        self.capture = None
-        self.images = {}
-        self.serial = 0
         self.cache = {}
         self.used = set()
         self.loop_cache = {}
@@ -101,27 +92,10 @@ class Overlay:
         if key not in self.cache:
             image = make_image()
             self.cache[key] = Texture(image.size, image)
-            self.images[self.cache[key]] = image
         return self.cache[key]
 
     def _draw(self, texture, point, opacity, shift=0, size=None):
-        width, height = self.context.size
-        w, h = size or texture.size
-        x, y = point
-        if self.capture is not None:
-            image = self.images[texture]
-            if image.size != (w, h):
-                image = image.resize((w, h), Image.Resampling.LANCZOS)
-            else:
-                image = image.copy()
-            image.putalpha(image.getchannel("A").point(lambda a: round(a * opacity)))
-            self.capture.alpha_composite(image, (round(x + shift * width), round(y)))
-            return
-        self.program.use(
-            origin=(2 * (x + w / 2) / width - 1 + 2 * shift, 1 - 2 * (y + h / 2) / height),
-            extent=(w / width, h / height),
-        )
-        self.quad.draw(self.program, texture, opacity)
+        self.compositor.draw(texture, point, opacity, shift, size)
 
     def _logo(self, logo, elapsed, profile):
         path = asset_path(self.data_dir, logo["asset"])
@@ -198,21 +172,21 @@ class Overlay:
                     log.warning("Cannot load logo %s: %s", logo["asset"], exc)
                     self.failed.add(logo["asset"])
 
-    def _layers(self, state, now, profile, factor):
+    def _layers(self, state, now, profile):
         settings = state["settings"]
         if self.frozen:
-            key, anim, started = self.frozen
+            surface, anim, started = self.frozen
             elapsed = now - started
             if elapsed < anim["duration"]:
                 opacity, shift = animation({"animation": anim}, elapsed, True)
-                self.used.add(key)
-                self._draw(self.cache[key], (0, 0), opacity * factor, shift)
+                self.compositor.draw(surface.texture, (0, 0), opacity, shift, premultiplied=True)
             else:
+                surface.close()
                 self.frozen = None
         if self.outgoing:
-            old, start, pose = self.outgoing
-            if now - self.changed < old["animation"]["duration"]:
-                elapsed = now - self.changed
+            old, start, pose, leave_started = self.outgoing
+            if now - leave_started < old["animation"]["duration"]:
+                elapsed = now - leave_started
                 opacity, shift = animation(old, elapsed, True)
                 remaining = 1 - elapsed / old["animation"]["duration"]
                 shift += pose[1] * (remaining if old["animation"]["leave"] == "slide" else 1)
@@ -221,7 +195,7 @@ class Overlay:
                     state["now_playing"],
                     settings["theme"],
                     now - start,
-                    opacity * pose[0] * factor,
+                    opacity * pose[0],
                     shift,
                     profile,
                 )
@@ -230,16 +204,31 @@ class Overlay:
         template = self.active
         if template:
             opacity, shift = animation(template, now - self.changed)
-            if opacity * factor > 0:
+            if opacity > 0:
                 self._template(
                     template,
                     state["now_playing"],
                     settings["theme"],
                     now - self.changed,
-                    opacity * factor,
+                    opacity,
                     shift,
                     profile,
                 )
+
+    def _frame(self, state, now, profile, stage):
+        self._layers(state, now, profile)
+        if now - self.started < 20 and stage.get("control_urls"):
+            block = dict(
+                text="\n".join(stage["control_urls"]),
+                font="Poppins",
+                size=20,
+                colour="#ffffff",
+                background="#000000cc",
+                padding=12,
+            )
+            key = ("boot", block["text"])
+            texture = self._texture(key, lambda: text_image(block, {}, THEME, self.data_dir))
+            self._draw(texture, (20, 20), 1.0)
 
     def draw(self, state, now):
         if self.started is None:
@@ -259,47 +248,24 @@ class Overlay:
         identity = template["id"] if template else None
         if identity != (self.active["id"] if self.active else None):
             pose = animation(self.active, now - self.changed) if self.active else (0, 0)
-            if self.outgoing or self.frozen:
-                # Collapse an interrupted composite rather than dropping a visible layer.
-                if self.active:
-                    anim = self.active["animation"]
-                elif self.outgoing:
-                    anim = self.outgoing[0]["animation"]
+            anim = self.active["animation"] if self.active else None
+            if pose[0] and anim["leave"] not in ("cut", "mtv") and anim["duration"]:
+                if self.outgoing or self.frozen:
+                    surface = self.compositor.freeze(lambda: self._layers(state, now, profile))
+                    if self.frozen:
+                        self.frozen[0].close()
+                    self.frozen = (surface, anim, now)
+                    self.outgoing = None
+                    self.used.clear()
                 else:
-                    anim = self.frozen[1]
-                self.capture = Image.new("RGBA", self.context.size)
-                try:
-                    self._layers(state, now, profile, 1.0)
-                    image = self.capture
-                finally:
-                    self.capture = None
-                self.used.clear()
-                self.serial += 1
-                key = ("transition", self.serial)
-                self._texture(key, lambda: image)
-                self.frozen = (key, anim, now)
-                self.outgoing = None
-            else:
-                self.outgoing = (self.active, self.changed, pose) if pose[0] else None
+                    self.outgoing = (self.active, self.changed, pose, now)
+            # A cut affects the departing active template, not earlier leaves.
             self.active, self.changed = template, now
         else:
             self.active = template
-        self._layers(state, now, profile, self.blackout)
-        if now - self.started < 20 and stage.get("control_urls"):
-            block = dict(
-                text="\n".join(stage["control_urls"]),
-                font="Poppins",
-                size=20,
-                colour="#ffffff",
-                background="#000000cc",
-                padding=12,
-            )
-            key = ("boot", block["text"])
-            texture = self._texture(key, lambda: text_image(block, {}, THEME, self.data_dir))
-            self._draw(texture, (20, 20), self.blackout)
+        self.compositor.render(lambda: self._frame(state, now, profile, stage), self.blackout)
         for key in self.cache.keys() - self.used:
             texture = self.cache.pop(key)
-            self.images.pop(texture)
             texture.close()
         live_paths = {
             str(asset_path(self.data_dir, t["logo"]["asset"]))
@@ -312,6 +278,7 @@ class Overlay:
         for texture in self.cache.values():
             texture.close()
         self.cache.clear()
-        self.images.clear()
-        self.quad.close()
-        self.program.close()
+        if self.frozen:
+            self.frozen[0].close()
+            self.frozen = None
+        self.compositor.close()
