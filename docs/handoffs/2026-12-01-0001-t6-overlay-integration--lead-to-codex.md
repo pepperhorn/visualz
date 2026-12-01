@@ -44,3 +44,5 @@ Verify the built wheel archive and report the command and outcome.
 None. Escalate any required shared-contract change rather than expanding scope.
 
 ## Receiver ack
+
+Acknowledged by Codex, 2026-12-01. I will wire runtime into the stage overlay, pass a current state snapshot and Store data directory into HTTP previews, package bundled fonts/notices/examples, and add integration regressions only in owned files. I will verify under Xvfb and inspect a built wheel, then commit a return handoff and open a draft PR. No public-contract changes, T2 edits, Pi access, merge or watching. No open questions. GBrain pages read: projects/visualz-overlays-pr-10 and projects/visualz-web-controls-pr-9.

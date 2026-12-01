@@ -63,7 +63,7 @@ def main():
             cleanup.callback(context.close)
             engine = Engine(context, store, audio, camera)
             cleanup.callback(engine.close)
-            overlay = Overlay(context, args.data_dir)
+            overlay = Overlay(context, args.data_dir, runtime=runtime)
             cleanup.callback(overlay.close)
             restart_requested = False
 

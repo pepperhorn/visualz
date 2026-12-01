@@ -382,11 +382,17 @@ def create_app(store, telemetry=None, web_dir=None):
         )
 
     async def preview(request):
-        template = store.get()["overlays"].get(request.match_info["id"])
+        state = store.get()
+        template = state["overlays"].get(request.match_info["id"])
         if template is None:
             raise web.HTTPNotFound(text="Unknown overlay")
         image = await asyncio.to_thread(
-            overlay.render_preview, template, store.get()["now_playing"], (640, 360)
+            overlay.render_preview,
+            template,
+            state["now_playing"],
+            (640, 360),
+            data_dir=store.data_dir,
+            theme=state["settings"]["theme"],
         )
         output = BytesIO()
         image.save(output, "PNG")

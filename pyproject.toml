@@ -25,6 +25,8 @@ visualz = "visualz.__main__:main"
 include = ["visualz*"]
 [tool.setuptools.package-data]
 "visualz.schema" = ["*.json"]
+"visualz" = ["fonts/*/*.ttf", "fonts/*/OFL.txt", "fonts/LICENSES.md"]
+"visualz.overlay" = ["examples/*.json"]
 [tool.setuptools.data-files]
 "share/visualz/web" = ["web/index.html"]
 [tool.pytest.ini_options]
