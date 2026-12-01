@@ -41,3 +41,7 @@ xvfb-run -a .venv/bin/pytest
 None. Flag shared-contract gaps before expanding scope.
 
 ## Receiver ack
+
+I will implement T2 within audio/render/camera and their tests, preserving the T1 runtime and state contracts. Capture and decoding will run off the render thread; absent devices produce neutral audio and idle visuals. Representative multichannel tests will cover the X32 32-channel, 44.1 kHz, S32_LE case. I will verify under Xvfb, run orch-deslop, and return a draft PR with remaining physical acceptance recorded. No Pi access, deployment, merge or watch.
+
+Read GBrain projects/visualz-overlay-integration-pr-11 and the spec, plan, native renderer ADR and T1 contract. No open questions at acknowledgement.
