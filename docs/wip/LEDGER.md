@@ -32,7 +32,7 @@ Next ID: 0018
 
 | 0022 | [quick] Flatten Look for phones | proposed | dependency 0021: shared web UI file | codex/gpt-6.1-sol | orch/0022-compact-look | — | — | — | — | — | [brief](../handoffs/2026-12-02-0022-compact-look--lead-to-codex.md) | 2026-12-02 |
 
-| 0023 | Five audio-reactive visual modes | in-review | review 0023-t1-review-r2 | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0023-t1-five-visual-renderers | https://github.com/pepperhorn/visualz/pull/24 | /home/t3box/.t3/worktrees/visualz/t3-b133eefe-e3716e80fe581a44 | 0023-t1-impl-r1 · 0023-t1-review-r1 · 0023-t1-fix-review-1 · 0023-t1-review-r2 | [spec](../specs/0023-five-visual-modes.md) | [plan](../plans/0023-five-visual-modes.md) | [T1](../handoffs/2026-12-02-0023-t1-five-visual-renderers--lead-to-codex.md) · [return](https://github.com/pepperhorn/visualz/blob/b0bdf49c19358f7ab0c26e570aa9501e7dd5e63c/docs/handoffs/2026-12-02-0023-t1-five-visual-renderers--codex-to-lead.md) | 2026-12-02 |
+| 0023 | Five audio-reactive visual modes | merged | dependency: shared web template; T2 catalog then Pi qualification | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0023-t1-five-visual-renderers | https://github.com/pepperhorn/visualz/pull/24 (T1 merged 359abe7) | /home/t3box/.t3/worktrees/visualz/t3-b133eefe-e3716e80fe581a44 | 0023-t1-impl-r1 · 0023-t1-review-r1 · 0023-t1-fix-review-1 · 0023-t1-review-r2 | [spec](../specs/0023-five-visual-modes.md) | [plan](../plans/0023-five-visual-modes.md) | [T1](../handoffs/2026-12-02-0023-t1-five-visual-renderers--lead-to-codex.md) · [T2 staged brief](../handoffs/2026-12-02-0023-t2-visual-mode-catalog--lead-to-codex.md) · [return](https://github.com/pepperhorn/visualz/blob/b0bdf49c19358f7ab0c26e570aa9501e7dd5e63c/docs/handoffs/2026-12-02-0023-t1-five-visual-renderers--codex-to-lead.md) | 2026-12-02 |
 
 ## Done / closed
 
@@ -74,6 +74,7 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+2026-12-02 0023-t1 merged — #24 approved at b0bdf49 and squashed as 359abe7. Reviewer passed 492 full and 67 forced GLES 2.0 tests; eight old modes byte-identical in sampled output. T2 staged pending shared UI availability; no Pi deployment.
 2026-12-02 0020 dispatched — Audio USB slot dropdowns. Codex/gpt-6.1-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0020-impl-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0020-impl-r1.
 2026-12-02 0019 merged — exact-head approval at a064656, squash 5721263. 459 tests at the reviewed head, identical merged code and Ruff clean. Palette rollout needs full pre-upgrade data backup and a Visualz restart; no Pi change. 0020 unblocked on main.
 2026-12-02 0023-t1 in-review — #24 b0bdf49 fixes R1 findings and reduces idle GPU work. 492 browser/Xvfb and 67 forced GLES 2.0 tests passed. Reviewer codex/gpt-6.2-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0023-t1-review-r2; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0023-t1-review-r2.
