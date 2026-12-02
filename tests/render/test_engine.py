@@ -46,7 +46,20 @@ def test_modes_and_looks(tmp_path):
             engine.draw(state, reactive, index * 2.0 + 0.5)
             gl.glReadPixels(0, 0, 160, 96, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, pixels)
             assert np.any(pixels != before), name
-        assert len({image.tobytes() for image in images}) == 8
+        original_modes = {
+            "plasma",
+            "pixel-eye",
+            "kaleido",
+            "prism",
+            "liquid",
+            "opart",
+            "chromascope",
+            "gallery",
+        }
+        added_modes = {"spectrum-grid", "oscilloscope", "star-tunnel", "ribbons", "beat-mosaic"}
+        assert set(engine.programs) == original_modes | added_modes
+        assert len({image.tobytes() for image in images[:8]}) == 8
+        assert len({image.tobytes() for image in images}) == 13
         for style in ("pixel", "none", "halftone"):
             for ink in ("mono", "duotone", "cmyk"):
                 for shape in ("dot", "line", "diamond"):
