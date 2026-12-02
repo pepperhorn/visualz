@@ -46,3 +46,5 @@ None.
 
 ---
 ## Receiver ack
+
+Codex: implement AC1–AC4 from local main bdacbeb in the assigned branch/worktree. Own only backup.py, server/__init__.py, test_backup.py and task handoffs. Capture one Store.get snapshot, archive registered media and current camera photos safely, serve a bounded internal download, and record the T2 contract. No UI, Pi, restore, or dependency changes. No open questions. GBrain read: Visualz web controls merged; Visualz stage engine merged; Visualz overlay integration merged.
