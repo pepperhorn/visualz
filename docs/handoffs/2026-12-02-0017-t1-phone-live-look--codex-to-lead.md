@@ -73,7 +73,19 @@ PLAYWRIGHT_BROWSERS_PATH=<new empty directory> .venv/bin/python -m pytest tests/
 22 skipped in 11.05s; no errors
 ```
 
-Log: `/tmp/visualz-0017-r4-no-browser.log`. Browser-enabled full verification, shallow clone verification and refreshed artifacts: pending final pass.
+Post-deslop verification on code commit `1934a84782d771067ae948ec5e8e0f42be0b6a1e`:
+
+```text
+Worktree Ruff: All checks passed!
+Worktree Xvfb/Chromium full suite: 448 passed, 1 warning in 134.48s
+Depth-one clone Ruff: All checks passed!
+Depth-one clone Xvfb/Chromium full suite: 448 passed, 1 warning in 134.98s
+Both git diff --check runs: clean
+```
+
+The warning is the existing pygame/pkg_resources deprecation. The depth-one clone is `/tmp/visualz-0017-shallow.wUY7p5`; `git rev-parse --is-shallow-repository` returned `true`, `671b64b` could not be resolved, and Python imported `visualz` from that clone. The clone reused the worktree's dependency environment with `PYTHONPATH` pointing at its own checkout. The final follow-up commit only records this evidence in this handoff.
+
+Logs: `/tmp/visualz-0017-r4-verified.log`, `/tmp/visualz-0017-r4-shallow.log`, `/tmp/visualz-0017-r4-shallow-evidence.log`, `/tmp/visualz-0017-r4-no-browser.log`. Pre-fix touch failure: `/tmp/visualz-0017-r4-reproduce.log`. Refreshed Live/Look artifacts: `/tmp/visualz-0017-r4-layout/live-{360,412,1280}.png` and `look-{360,412,1280}.png`.
 
 ## Decisions and limitations
 
@@ -81,7 +93,7 @@ Log: `/tmp/visualz-0017-r4-no-browser.log`. Browser-enabled full verification, s
 - Static artwork illustrates modes; overlay thumbnails retain the real preview endpoint. No external resources.
 - Chromium only. No Safari, physical handset, stage rendering performance, hardware or Pi testing.
 - GBrain context read earlier in this task: `projects/visualz-fractional-sliders-pr-14`, `projects/visualz-overlay-tile-release-pr-19`, `projects/visualz-backup-backend-pr-15`, `projects/visualz-system-backup-pr-21`. Repo docs and the approved addendum govern this result.
-- Orch-deslop reviewed the code and prose, aligned the notice formatting and renamed the leftover parity asset label to match the current-UI contract tests. Pre-cleanup full run: 448 passed, one existing pygame warning, in 142.99 s. Final worktree and shallow-checkout verification are recorded above when complete.
+- Orch-deslop reviewed the code and prose, aligned the notice formatting and renamed the leftover parity asset label to match the current-UI contract tests. Pre-cleanup full run: 448 passed, one existing pygame warning, in 142.99 s. Final worktree and shallow-checkout verification passed as recorded above.
 
 ## Next step
 
