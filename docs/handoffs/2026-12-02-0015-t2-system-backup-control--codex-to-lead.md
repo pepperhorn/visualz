@@ -6,7 +6,7 @@
 - **Branch:** `orch/0015-t2-system-backup-control`
 - **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-74bf341d-93fd6ad6647f6bea`
 - **Base:** main including `14a46f0`
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/21 (draft)
 - **Port:** 5352 reserved; no server left running
 - **Status:** open
 
