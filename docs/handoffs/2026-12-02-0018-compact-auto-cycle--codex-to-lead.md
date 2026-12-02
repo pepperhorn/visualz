@@ -57,3 +57,6 @@ All checks passed!
 ```
 
 The warning is pygame's `pkg_resources` deprecation. Initial full verification also passed all 453 tests. Diff checks passed; only the owned HTML, regression test and 0018 handoffs changed. The PR URL is recorded below after creation.
+
+- **PR:** https://github.com/pepperhorn/visualz/pull/23 (draft)
+- **Implementation commit:** `99ad801`; the subsequent handoff-only commit records this PR. Use the exact final head reported to the lead for review.
