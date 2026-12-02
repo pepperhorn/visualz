@@ -47,3 +47,5 @@ None. Report any API ambiguity before improvising.
 
 ---
 ## Receiver ack
+
+I will build a separate static recorder page against the pinned T1 HTTP/WS contract, with shared-state transport/time, sparse USB selection, meters, depth/name setup and visible failures. I own only web/recorder, tests/web/recorder and my task handoffs. I will test phone Chromium and two-client transitions against a same-origin fake, run full verification and orch-deslop, then open a draft PR. Packaging and physical integration remain with the lead. No open API questions. GBrain read: “Visualz web controls merged”, “Visualz stage engine merged”, “Visualz Pi installer merged”.
