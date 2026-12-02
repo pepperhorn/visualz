@@ -20,3 +20,11 @@ GBrain context: `projects/visualz-fractional-sliders-pr-14`, `projects/visualz-o
 ## Verify
 
 Ruff, full Xvfb/Chromium suite, diff check and orch-deslop. Draft PR and return exact head, layout evidence and limitations. No Pi access, merge, watch or child work. No open scope questions.
+
+## Receiver ack
+
+I will implement A1–A3 and A5 for phone navigation, Live and Look in the owned HTML and new phone-layout tests, preserving exact entry, autosave, overlay toggles and backup download. I read the spec/audit, plan, original mockups and GBrain slider/overlay release context. No scope questions. Base is 2094a1c; no editor overhaul, backend, Pi access or child work.
+
+### Layout-only split acknowledgement
+
+I read the approved addendum at `cff4fba` and R3 review 6147406888. I will preserve phone layout, real telemetry and keyboard visibility/focus, restore action and capture paths from deployed `671b64b`, remove Look scene shortcuts in favor of Scenes navigation, and replace broader-ordering tests with deployed-flow parity tests. Scene ordering is deferred. No scope questions.

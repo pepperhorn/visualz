@@ -17,6 +17,9 @@
       * {
         box-sizing: border-box;
       }
+      html {
+        scroll-padding-block: var(--control-top, 150px) var(--control-bottom, 100px);
+      }
       body {
         margin: 0;
       }
@@ -165,14 +168,216 @@
       .muted {
         color: #aab4c7;
       }
+      .more-pages {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      #more {
+        margin: 0;
+      }
+      #more summary {
+        min-height: 44px;
+        padding: 12px;
+      }
+      .palette-preview {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        margin: 8px 0 16px;
+      }
+      .palette-preview span {
+        width: 28px;
+        height: 28px;
+        border: 1px solid #aab4c7;
+        border-radius: 6px;
+      }
+      .quick-look {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+        gap: 12px;
+      }
+      .style-buttons {
+        display: flex;
+        gap: 8px;
+        margin-bottom: 16px;
+      }
+      .style-buttons button {
+        flex: 1;
+      }
       .mode-grid {
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: repeat(4, minmax(0, 1fr));
         gap: 8px;
       }
       .mode-grid button {
-        padding: 18px 8px;
-        text-transform: capitalize;
+        padding: 48px 2px 6px;
+        font-size: clamp(10px, 2.7vw, 12px);
+        text-shadow:
+          0 1px 3px #000,
+          0 0 5px #000;
+        background-color: #182436;
+        box-shadow: inset 0 -28px 16px -10px #000c;
+      }
+      .mode-grid button[aria-pressed="true"] {
+        outline: 2px solid var(--accent);
+        outline-offset: 1px;
+      }
+      .mode-grid button:focus-visible {
+        outline: 3px solid #ffffff;
+        outline-offset: 4px;
+      }
+      .mode-grid [data-mode="pixel-eye"] {
+        background-image: radial-gradient(
+          ellipse,
+          #090a18 12%,
+          #ffe14a 13% 20%,
+          #35d6c5 21% 33%,
+          #3b0f6b 34% 48%,
+          #e0245e 49%
+        );
+      }
+      .mode-grid [data-mode="kaleido"] {
+        background-image: conic-gradient(
+          #e0245e,
+          #ffb020,
+          #35d6c5,
+          #3b0f6b,
+          #e0245e
+        );
+      }
+      .mode-grid [data-mode="prism"] {
+        background-image: repeating-conic-gradient(
+          #15233d 0 30deg,
+          #35d6c5 30deg 60deg,
+          #8a1c7c 60deg 90deg
+        );
+      }
+      .mode-grid [data-mode="liquid"] {
+        background-image: radial-gradient(
+          ellipse at 25% 20%,
+          #35d6c5,
+          #123 45%,
+          #ff6a3d
+        );
+      }
+      .mode-grid [data-mode="opart"] {
+        background-image: repeating-radial-gradient(
+          #ffe14a 0 4px,
+          #1e6fd9 4px 8px,
+          #e0245e 8px 12px
+        );
+      }
+      .mode-grid [data-mode="plasma"] {
+        background-image: linear-gradient(
+          135deg,
+          #8a1c7c,
+          #e0245e,
+          #35d6c5,
+          #ffe14a
+        );
+      }
+      .mode-grid [data-mode="chromascope"] {
+        background-image: repeating-radial-gradient(
+          ellipse at 50% 70%,
+          #012 0 8px,
+          #35d6c5 9px 11px,
+          #012 12px 20px
+        );
+      }
+      .mode-grid [data-mode="gallery"] {
+        background-image:
+          linear-gradient(
+            145deg,
+            transparent 45%,
+            #35d6c5 46% 65%,
+            #182436 66%
+          ),
+          radial-gradient(circle at 70% 25%, #ffe14a 10%, #283448 11%);
+      }
+      #live-slides .grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }
+      #live-slides .slide button {
+        padding: 5px;
+        font-size: 12px;
+      }
+      #live-slides .slide {
+        min-width: 0;
+        padding: 4px;
+      }
+      #live-slides .slide span {
+        overflow-wrap: anywhere;
+      }
+      .toolbar .row {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        max-width: 680px;
+        margin: auto;
+        gap: 6px;
+      }
+      .toolbar button {
+        min-width: 0;
+        padding: 10px 3px;
+        font-size: 12px;
+      }
+      @media (max-width: 600px) {
+        header {
+          padding: 12px;
+        }
+        nav {
+          flex-wrap: wrap;
+          overflow: visible;
+          gap: 4px;
+          padding: 8px;
+        }
+        nav > button,
+        #more {
+          flex: 1;
+        }
+        nav > button {
+          padding: 10px 4px;
+        }
+        #more summary {
+          padding: 12px 4px;
+          font-size: 14px;
+          white-space: nowrap;
+        }
+        #more .more-pages {
+          position: absolute;
+          top: 100%;
+          left: 8px;
+          right: 8px;
+          padding: 8px;
+          background: #101218;
+          border: 1px solid var(--line);
+          border-radius: 8px;
+        }
+        #more .more-pages button {
+          flex: 1;
+          padding: 10px 6px;
+        }
+        nav:has(#more[open]) {
+          margin-bottom: 68px;
+        }
+        main {
+          padding: 12px 12px 100px;
+        }
+        .card {
+          padding: 12px;
+        }
+      }
+      @media (min-width: 601px) {
+        #more {
+          display: contents;
+        }
+        #more summary {
+          display: none;
+        }
+        #more .more-pages {
+          display: flex;
+        }
       }
       .slide {
         display: grid;
@@ -216,12 +421,16 @@
         min-width: 135px;
       }
       .notice {
-        position: fixed;
-        top: 82px;
-        right: 12px;
-        left: 12px;
+        position: sticky;
+        top: var(--nav-clearance, 150px);
+        width: calc(100% - 24px);
         max-width: 700px;
-        margin: auto;
+        max-height: min(
+          30dvh,
+          calc(100dvh - var(--nav-clearance, 150px) - var(--control-bottom, 100px) - 24px)
+        );
+        overflow-y: auto;
+        margin: 12px auto;
         z-index: 5;
         padding: 14px;
         background: #243b25;
@@ -326,7 +535,7 @@
       <div class="row">
         <button data-slide="prev" aria-label="Previous overlay">← Prev</button
         ><button data-slide="next" aria-label="Next overlay">Next →</button
-        ><button data-slide="clear">Clear overlay</button
+        ><button data-slide="clear" aria-label="Clear overlay">Clear</button
         ><button
           id="blackout"
           data-blackout
@@ -1644,10 +1853,45 @@
           }
           parent.append(list);
         }
+        const disclosures = new Map();
+        function disclosure(parent, key, title) {
+          const details = el("details", undefined, "card");
+          details.dataset.key = key;
+          details.open = disclosures.get(key) ?? true;
+          details.append(el("summary", title));
+          parent.append(details);
+          return details;
+        }
+        $("main").addEventListener(
+          "toggle",
+          (event) => {
+            if (event.target.matches("details[data-key]"))
+              disclosures.set(event.target.dataset.key, event.target.open);
+          },
+          true,
+        );
+        function audioMeter(parent) {
+          const meter = el("meter");
+          meter.id = "level";
+          meter.min = 0;
+          meter.max = 1;
+          meter.value = connected
+            ? Math.max(0, Math.min(1, status.audio?.levels?.level || 0))
+            : 0;
+          meter.setAttribute("aria-label", "Audio input level");
+          const message = el(
+            "small",
+            status.audio?.devices?.length
+              ? "Signal level"
+              : "No capture device reported",
+          );
+          message.id = "audio-status";
+          parent.append(meter, message);
+        }
         function render() {
           if (!state || !schemas) return;
           const root = el("div");
-          for (const b of $("nav").children)
+          for (const b of $("nav").querySelectorAll("button"))
             b.setAttribute("aria-pressed", String(b.textContent === page));
           root.append(el("h2", page));
           if (page === "Live") {
@@ -1657,6 +1901,7 @@
             const buttons = el("div", undefined, "mode-grid");
             for (const mode of Object.keys(state.settings.modes)) {
               const b = button(mode, () => patch({ settings: { mode } }));
+              b.dataset.mode = mode;
               b.setAttribute(
                 "aria-pressed",
                 String(state.settings.mode === mode),
@@ -1664,16 +1909,34 @@
               buttons.append(b);
             }
             modes.append(buttons);
-            const now = card("Now playing", grid);
+            const overlaySlides = el("section");
+            overlaySlides.id = "live-slides";
+            overlaySlides.append(el("h2", "Overlay slides"));
+            slides(overlaySlides);
+            root.append(overlaySlides);
+            const signal = card("Input signal", root);
+            const audio = state.settings.audio;
+            signal.append(
+              el(
+                "p",
+                `USB inputs ${audio.left_channel + 1} / ${audio.right_channel + 1}`,
+                "hint",
+              ),
+            );
+            audioMeter(signal);
+            const now = card("Now playing", root);
             now.append(
               inputField(schemas.now_playing, state.now_playing, [
                 "now_playing",
               ]),
             );
-            const auto = card("Auto-cycle", root);
+            const cycle = state.settings.auto_cycle;
+            const auto = disclosure(
+              root,
+              "auto-cycle",
+              `Auto-cycle · ${cycle.enabled ? `${cycle.interval} ${cycle.trigger}` : "Off"}`,
+            );
             settingsForm(auto, ["fade_seconds", "auto_cycle"]);
-            root.append(el("h2", "Overlay slides"));
-            slides(root);
             const gallery = card("Gallery cue", root);
             gallery.append(
               button("Previous picture", () =>
@@ -1683,8 +1946,89 @@
             );
           }
           if (page === "Look") {
-            settingsForm(root, [
-              "look",
+            const styles = el("div", undefined, "style-buttons");
+            for (const [value, name] of [
+              ["pixel", "Pixel"],
+              ["halftone", "Halftone"],
+              ["none", "Off"],
+            ]) {
+              const choice = button(name, () =>
+                setField(["settings", "look", "style"], value),
+              );
+              choice.setAttribute(
+                "aria-pressed",
+                String(state.settings.look.style === value),
+              );
+              styles.append(choice);
+            }
+            root.append(styles);
+            const palette = card("Palette", root);
+            palette.append(
+              inputField(
+                schemas.settings.properties.look.properties.palette,
+                state.settings.look.palette,
+                ["settings", "look", "palette"],
+              ),
+            );
+            const swatches = el("div", undefined, "palette-preview");
+            swatches.setAttribute("aria-label", "Palette colours");
+            for (const colour of state.settings.palettes[
+              state.settings.look.palette
+            ] || []) {
+              const swatch = el("span");
+              swatch.style.backgroundColor = colour;
+              swatch.title = colour;
+              swatch.setAttribute("role", "img");
+              swatch.setAttribute("aria-label", colour);
+              swatches.append(swatch);
+            }
+            palette.append(swatches);
+            const scenes = card("Scenes", root);
+            scenes.append(
+              el(
+                "p",
+                "Recall and save scenes on the Scenes page. On phones, open More → Scenes.",
+                "hint",
+              ),
+              button("Open Scenes", () => {
+                page = "Scenes";
+                render();
+              }),
+            );
+            const quick = card("Quick look", root);
+            const controls = el("div", undefined, "quick-look");
+            const common = [
+              "pixel_size",
+              "colour_depth",
+              "dither",
+              "reactivity",
+              "speed",
+              "brightness",
+              "saturation",
+            ];
+            for (const key of common)
+              controls.append(
+                inputField(
+                  schemas.settings.properties.look.properties[key],
+                  state.settings.look[key],
+                  ["settings", "look", key],
+                ),
+              );
+            quick.append(controls);
+            const advanced = disclosure(
+              root,
+              "advanced-look",
+              "Advanced look and palette editing",
+            );
+            for (const key of ["contrast", "halftone"])
+              advanced.append(
+                inputField(
+                  schemas.settings.properties.look.properties[key],
+                  state.settings.look[key],
+                  ["settings", "look", key],
+                ),
+              );
+            settingsForm(advanced, [
               "theme",
               "palettes",
               "modes",
@@ -1701,17 +2045,8 @@
           }
           if (page === "Audio") {
             const c = card("Input signal", root);
-            const m = el("meter");
-            m.id = "level";
-            m.min = 0;
-            m.max = 1;
-            m.value = status.audio?.levels?.level || 0;
-            m.setAttribute("aria-label", "Audio input level");
-            const s = el("small", "Waiting for signal");
-            s.id = "audio-status";
+            audioMeter(c);
             c.append(
-              m,
-              s,
               button("Refresh devices", () =>
                 client.command("audio", "refresh_devices"),
               ),
@@ -2081,21 +2416,55 @@
           }
           if (!count) parent.append(el("p", "No rejected files reported."));
         }
+        const more = el("details");
+        more.id = "more";
+        more.open = true;
+        more.append(el("summary", "More"));
+        const secondary = el("div", undefined, "more-pages");
+        more.append(secondary);
         for (const name of [
           "Live",
           "Look",
-          "Audio",
           "Overlays",
+          "Audio",
           "Scenes",
           "Assets",
           "System",
-        ])
-          $("nav").append(
+        ]) {
+          const target = ["Live", "Look", "Overlays"].includes(name)
+            ? $("nav")
+            : secondary;
+          target.append(
             button(name, () => {
               page = name;
               render();
             }),
           );
+        }
+        $("nav").append(more);
+        const scrollInsets = new ResizeObserver(() => {
+          const navigation = $("nav").scrollHeight + 12,
+            noticeHeight = $("notice").offsetHeight;
+          document.documentElement.style.setProperty(
+            "--nav-clearance",
+            `${navigation}px`,
+          );
+          document.documentElement.style.setProperty(
+            "--control-top",
+            `${navigation + (noticeHeight ? noticeHeight + 12 : 0)}px`,
+          );
+          document.documentElement.style.setProperty(
+            "--control-bottom",
+            `${document.querySelector("footer").offsetHeight + 12}px`,
+          );
+        });
+        for (const node of [
+          $("nav"), secondary, $("notice"), document.querySelector("footer"),
+        ])
+          scrollInsets.observe(node);
+        matchMedia("(min-width: 601px)").addEventListener("change", (event) => {
+          if (event.matches) more.open = true;
+        });
         for (const b of document.querySelectorAll("[data-slide]"))
           b.onclick = run(() =>
             client.request("/api/overlays/" + b.dataset.slide, "POST"),
