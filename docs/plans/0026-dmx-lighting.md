@@ -59,6 +59,7 @@ Layers 4 and 5 touch `visualz/schema/**` and `web/index.html`, which 0024 (scene
 - **Depends on:** T1, T2
 - **Owns:** `visualz/dmx/engine.py`, `visualz/dmx/safety.py`, `tests/dmx/test_engine.py`, `tests/dmx/test_safety.py`, `pyproject.toml` (add `pyserial` with its `# apt: python3-serial` comment only; T1 follow-up)
 - **Acceptance:** spec AC4–AC8 at the engine level. It takes the audio features dict produced by `visualz/audio/analysis.py`, and the live palette.
+- **Strobe cap with uncalibrated fixtures (from T2):** none of the six manuals gives a DMX-value-to-Hz curve, so a fixture's built-in strobe channel can't be capped by number. Default: built-in strobe channels are held at their "no strobe" value. They're unlocked per fixture in Settings with a maximum DMX value the operator measures during T6. Visualz-generated flashes (beat flash, chases) are capped at 3 Hz by timing. *Lead default, 2026-12-02; the human can change it.*
 
 ### T4 — Persistence and backup
 - **Depends on:** T3, and 0024 merged (schema v4)
