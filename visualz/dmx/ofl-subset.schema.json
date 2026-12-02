@@ -79,10 +79,6 @@
           },
           "minItems": 2,
           "maxItems": 2
-        },
-        "color": {
-          "type": "string",
-          "minLength": 1
         }
       },
       "if": {
@@ -95,7 +91,13 @@
       "then": {
         "required": [
           "color"
-        ]
+        ],
+        "properties": {
+          "color": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
       }
     },
     "channel": {

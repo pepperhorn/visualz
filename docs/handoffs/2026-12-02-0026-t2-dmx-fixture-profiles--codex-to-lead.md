@@ -52,10 +52,10 @@ Lead to record receipt in the ledger.
 - Verification output:
   ```text
   All checks passed!
-  474 passed, 177 skipped
+  478 passed, 177 skipped
   Installed wheel: all 6 profiles load successfully
   ```
-  53 profile tests pass. Existing optional graphics/browser/process tests skip on this host. No DMX hardware was used.
+  57 profile tests pass. Existing optional graphics/browser/process tests skip on this host. No DMX hardware was used.
 - Deslop: reviewed code, fixtures, tests and prose. In the fix round, moved repeated test-local JSON imports to the module imports. Re-ran the exact verification command after cleanup.
 
 ### Interface for T3
@@ -102,3 +102,8 @@ Fixture identity can differ despite similar budget moving-head names: the OFL Uâ
 - Updated both F5 manual URLs to the working [MaxiAxi mirror](https://www.maxiaxi.com/amfile/file/download/file/3892/product/14948/) and corrected its revision to V1.4. Reviewer checked both shipped modes against p27; the replacement cover was checked in this fix round.
 - Applied the non-blocking metadata suggestions: all bundled profiles point to the shipped subset schema, and F6's program-speed capability records the channel-9 precondition.
 - Added 28 regression cases, for 53 profile tests. Ruff and the complete suite pass: 474 passed, 177 skipped. No hardware used. Changes remain within T2 ownership.
+
+## Review fix round 2 â€” review 6161155175 at fe66994
+- Moved the colour string constraint into the `ColorIntensity` conditional. Unknown capability metadata stays opaque and imports as raw; mapped colour controls still reject malformed or missing colours.
+- Added four regression cases covering list/object colour metadata in file and mapping imports. Each checks raw fallback and metadata preservation. The existing malformed-`ColorIntensity` tests remain in place.
+- Verification: Ruff passed; pytest reported 478 passed, 177 skipped, including 57 profile tests. Re-ran the full verification after orch-deslop review; no cleanup edits were needed.

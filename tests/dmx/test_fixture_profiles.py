@@ -249,3 +249,19 @@ def test_non_json_mapping_content_raises_profile_error():
     data['name'] = object()
     with pytest.raises(ProfileError):
         load_profile(data)
+
+
+@pytest.mark.parametrize('color', [['Red', 'Blue'], {'components': ['Red', 'Blue']}])
+@pytest.mark.parametrize('from_file', [False, True])
+def test_unknown_capability_preserves_structured_colour_as_raw(color, from_file, tmp_path):
+    data = example()
+    data['availableChannels']['Unknown']['capability'] = {
+        'type': 'FutureColorEffect', 'color': color,
+    }
+    source = data
+    if from_file:
+        source = tmp_path / 'future-colour.json'
+        source.write_text(json.dumps(data))
+    capability = load_profile(source).modes[0].channels[-1].capabilities[0]
+    assert capability.kind == 'raw'
+    assert capability.parameters['color'] == color
