@@ -627,6 +627,15 @@ async def test_compact_look_rows_disclosures_and_keyboard(api, screen):
     assert api[1].get()["settings"]["look"]["brightness"] == 1.23456789
     slider = flow.get_by_label("Brightness slider", exact=True)
     await expect(slider).to_be_focused()
+    await expect(exact).to_have_value("1.23456789")
+    assert await exact.evaluate("""input => {
+        const style = getComputedStyle(input);
+        const ctx = document.createElement("canvas").getContext("2d");
+        ctx.font = style.font;
+        const available = input.clientWidth
+          - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        return ctx.measureText(input.value).width <= available;
+    }""")
     await saved(lambda: slider.press("ArrowRight"))
     assert api[1].get()["settings"]["look"]["brightness"] == float(await exact.input_value())
     await expect(slider).to_be_focused()

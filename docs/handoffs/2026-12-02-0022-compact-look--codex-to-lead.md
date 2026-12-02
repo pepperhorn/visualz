@@ -68,3 +68,9 @@ None blocking. Lead should arrange independent exact-head review before merging.
   xvfb-run -a .venv/bin/pytest: 532 passed, 1 warning in 261.66s (0:04:21)
   ```
   No skips. Warning is the existing pygame/pkg_resources deprecation.
+
+## Lead follow-up · exact value width
+
+Addresses review 6151007423. The common fractional rows reserve more space for exact values and remove unused native spinner chrome from these inputs. The controls remain numeric and keep their save handlers and keyboard ordering. The layout regression measures the saved, unfocused `1.23456789` against the rendered field width at all five viewports and still checks the slider hit area.
+
+Orch-deslop pass found no redundant code or prose. Ruff and diff checks were clean. Five focused Chromium cases and all 532 Chromium/Xvfb tests passed with one existing pygame warning. No Pi changes.

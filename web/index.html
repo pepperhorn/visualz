@@ -236,7 +236,7 @@
       }
       .quick-look .fractional-control {
         display: grid;
-        grid-template-columns: 90px minmax(44px, 1fr) 90px;
+        grid-template-columns: 90px minmax(44px, 1fr) minmax(120px, 160px);
         align-items: center;
         gap: 6px;
       }
@@ -246,6 +246,13 @@
       .quick-look .fractional-control input[type="number"] {
         grid-column: 3;
         grid-row: 1;
+        padding-inline: 6px;
+        appearance: textfield;
+      }
+      .quick-look .fractional-control input[type="number"]::-webkit-inner-spin-button,
+      .quick-look .fractional-control input[type="number"]::-webkit-outer-spin-button {
+        appearance: none;
+        margin: 0;
       }
       .quick-look .fractional-control input[type="range"] {
         grid-column: 2;
