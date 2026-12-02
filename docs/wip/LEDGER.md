@@ -34,6 +34,8 @@ Next ID: 0018
 
 | 0022 | [quick] Flatten Look for phones | proposed | dependency 0021: shared web UI file | codex/gpt-6.1-sol | orch/0022-compact-look | — | — | — | — | — | [brief](../handoffs/2026-12-02-0022-compact-look--lead-to-codex.md) | 2026-12-02 |
 
+| 0023 | Five audio-reactive visual modes | dispatched | lead: dispatch 0023-t1 | codex/gpt-6.1-sol | orch/0023-t1-five-visual-renderers | — | — | — | [spec](../specs/0023-five-visual-modes.md) | [plan](../plans/0023-five-visual-modes.md) | [T1](../handoffs/2026-12-02-0023-t1-five-visual-renderers--lead-to-codex.md) | 2026-12-02 |
+
 ## Done / closed
 
 | K | Title | PR | Merged | Notes |
