@@ -19,7 +19,10 @@ SCHEMAS = {
 }
 
 VALIDATORS = {name: Draft202012Validator(schema) for name, schema in SCHEMAS.items()}
+PALETTE_PRESETS = json.loads(files(__package__).joinpath("palettes.json").read_text())
 _DEFAULTS = json.loads(files(__package__).joinpath("defaults.json").read_text())
+
+_DEFAULTS["settings"]["palettes"].update(PALETTE_PRESETS)
 
 
 def defaults():

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from visualz.state import Store
+from visualz.schema.migrations import SCHEMA_VERSION
 
 
 def test_atomic_immutable_restart(tmp_path):
@@ -226,7 +227,7 @@ def test_r2_6_ordered_migration_and_future_version_recovery(tmp_path):
     old["now_playing"]["song"] = "keep this"
     (tmp_path / "state.json").write_text(json.dumps(old))
     store = Store(tmp_path)
-    assert store.get()["schema_version"] == 1
+    assert store.get()["schema_version"] == SCHEMA_VERSION
     assert store.get()["now_playing"]["song"] == "keep this"
     assert store.runtime.status()["stage"]["state_recovered"] is False
     store.close()
@@ -234,7 +235,7 @@ def test_r2_6_ordered_migration_and_future_version_recovery(tmp_path):
     newer["schema_version"] = 999
     (tmp_path / "state.json").write_text(json.dumps(newer))
     recovered = Store(tmp_path)
-    assert recovered.get()["schema_version"] == 1
+    assert recovered.get()["schema_version"] == SCHEMA_VERSION
     assert recovered.runtime.status()["stage"]["state_recovered"] is True
     quarantined = list(tmp_path.glob("state.json.corrupt-*"))
     assert json.loads(quarantined[0].read_text())["schema_version"] == 999

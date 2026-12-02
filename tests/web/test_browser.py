@@ -56,6 +56,7 @@ async def test_phone_editors_sync_camera_and_reconnect(api):
             .click()
         )
         await page.get_by_role("group", name="Custom", exact=True).wait_for()
+        await page.get_by_role("button", name="Live", exact=True).click()
         async with page.expect_response(
             lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH"
         ):
