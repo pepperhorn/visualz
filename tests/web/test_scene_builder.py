@@ -398,12 +398,18 @@ async def test_stale_draft_conflict_keeps_edits_and_reload_is_explicit(api, scen
     await expect(b.get_by_label("Name", exact=True)).to_have_value("My retained draft")
     assert api[1].get()["scenes"]["current"] == saved
     await second.locator("footer").get_by_role("button", name="Blackout", exact=True).click()
+    await expect(second.locator("footer").get_by_role("button", name="Restore stage", exact=True)).to_be_visible()
     assert api[1].get()["settings"]["blackout"]["enabled"]
-    second.once("dialog", lambda d: d.dismiss())
-    await b.get_by_role("button", name="Reload saved scene", exact=True).click()
+    async with second.expect_event("dialog") as confirmation:
+        clicking = asyncio.create_task(b.get_by_role("button", name="Reload saved scene", exact=True).click())
+    await (await confirmation.value).dismiss()
+    await clicking
+    await browser_turn(second)
     await expect(b.get_by_label("Name", exact=True)).to_have_value("My retained draft")
-    second.once("dialog", lambda d: d.accept())
-    await b.get_by_role("button", name="Reload saved scene", exact=True).click()
+    async with second.expect_event("dialog") as confirmation:
+        clicking = asyncio.create_task(b.get_by_role("button", name="Reload saved scene", exact=True).click())
+    await (await confirmation.value).accept()
+    await clicking
     await expect(b.get_by_label("Name", exact=True)).to_have_value("Current")
     await expect(b.locator(".scene-layer")).to_have_count(1)
     await b.get_by_label("Name", exact=True).fill("Reloaded then edited")
