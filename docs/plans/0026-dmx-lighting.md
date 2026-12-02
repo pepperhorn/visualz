@@ -37,7 +37,7 @@ Layers 4 and 5 touch `visualz/schema/**` and `web/index.html`, which 0024 (scene
 ### T2 — Fixture profiles F1–F6 and the profile loader
 - **Depends on:** — (parallel with T1)
 - **Route:** implement (default)
-- **Owns:** `visualz/dmx/profiles.py`, `visualz/dmx/fixtures/**`, `visualz/dmx/ofl-subset.schema.json`, `tests/dmx/test_profiles.py`
+- **Owns:** `visualz/dmx/profiles.py`, `visualz/dmx/fixtures/**`, `visualz/dmx/ofl-subset.schema.json`, `tests/dmx/test_fixture_profiles.py` (renamed from `test_profiles.py`, 2026-12-02, to avoid clashing with `tests/media/test_profiles.py`), `pyproject.toml` (only the `"visualz.dmx" = ["*.json", "fixtures/*.json"]` package-data line)
 - **Acceptance:**
   - Spec AC2.
   - The loader validates the OFL subset (modes, channels, capabilities with DMX ranges) and maps capability types to control kinds (intensity, colour components, pan/tilt with fine channels, strobe, wheel/macro/program slots, fog output, raw). Unknown types degrade to raw.
