@@ -86,6 +86,7 @@ async def test_overlapping_saves_focus_and_live_editor_controls(api, phone):
     await saved(page)
 
     await page.get_by_role("button", name="Look", exact=True).click()
+    await page.locator('details[data-key="advanced-look"] > summary').click()
     writes.clear()
     arrived.clear()
     release.clear()
