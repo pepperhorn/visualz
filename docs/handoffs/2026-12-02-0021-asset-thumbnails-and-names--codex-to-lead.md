@@ -8,7 +8,7 @@
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-103bbff4-c3f66ebc470dcb28
 - **Base commit:** 7929524
 - **Port:** 5410 (temporary fixture server stopped after verification)
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/27
 - **Status:** open
 
 ## Goal and outcome
@@ -31,7 +31,7 @@ Images in Assets have lazy thumbnails of their processed local file and an edita
 - [x] Reload, concurrent draft, second-client updates, invalid-name atomic rejection and backup restore coverage.
 - [x] Short-phone Chromium checks at 360×640 and 390×664, plus desktop at 1280×800.
 - [x] Ruff, full Xvfb/Chromium suite, diff check and orch-deslop verification recorded below.
-- [ ] Draft PR at the final exact head.
+- [x] Draft PR opened; final exact head reported in the agent return.
 
 ## Verify with
 
@@ -71,6 +71,6 @@ None blocking implementation. Lead should arrange independent review of the fina
 
 ## Return
 
-- **Outcome:** done; draft PR creation follows this handoff commit.
+- **Outcome:** done; draft PR #27 awaits independent exact-head review.
 - **Commits:** receiver ack `4ca3ac5`; implementation `653345e`; final exact head is reported with the PR return.
 - **For GBrain:** display names are separate from original filename metadata; reconversion must continue using `name`.
