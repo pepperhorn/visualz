@@ -69,7 +69,14 @@ All checks passed!
 304 passed, 1 warning in 50.37s
 ```
 
-Focused backup/camera suite: 33 passed. The existing warning is pygame's pkg_resources deprecation. Deslop removed repeated local test imports; the diff and prose were reviewed. Final verification after incorporating the newest main docs is recorded below.
+Focused backup/camera suite: 33 passed. The existing warning is pygame's pkg_resources deprecation. Deslop removed repeated local test imports; the diff and prose were reviewed. Final verification after merging current fetched main `09ef6dd`:
+
+```text
+All checks passed!
+304 passed, 1 warning in 51.90s
+```
+
+`git diff --check` and `git diff --cached --check` passed; no unresolved merge entries. Merge conflict resolution keeps the full lead addendum before Receiver ack and the original acknowledgement below it.
 
 ## Decisions / known gotchas
 
