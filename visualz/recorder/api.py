@@ -4,6 +4,8 @@ import asyncio
 from pathlib import Path
 from aiohttp import web
 
+from .service import TakeMismatch
+
 
 def create_app(recorder):
     sockets = set()
@@ -24,10 +26,14 @@ def create_app(recorder):
                     raise ValueError("Unknown record options")
                 result = await asyncio.to_thread(recorder.record, **data)
             elif action in ("pause", "resume", "stop"):
-                result = await asyncio.to_thread(getattr(recorder, action))
+                if set(data) - {"expected_take"}:
+                    raise ValueError("Unknown transport options")
+                result = await asyncio.to_thread(getattr(recorder, action), **data)
             else:
                 raise web.HTTPNotFound()
             return web.json_response(result)
+        except TakeMismatch as error:
+            return web.json_response({"error": str(error)}, status=409)
         except (ValueError, TypeError) as error:
             return web.json_response({"error": str(error)}, status=400)
 

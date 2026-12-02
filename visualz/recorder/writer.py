@@ -9,6 +9,8 @@ import time
 
 import numpy as np
 
+from .drives import validate_descriptor
+
 
 def pcm_bytes(samples, depth):
     shifted = samples.astype(np.int32) >> (32 - depth)
@@ -34,6 +36,15 @@ def header(size, rate, width):
         b"data",
         size,
     )
+
+
+def write_header(fd, data):
+    offset = 0
+    while offset < len(data):
+        written = os.pwrite(fd, data[offset:], offset)
+        if written <= 0:
+            raise OSError("WAV header write made no progress")
+        offset += written
 
 
 class TakeWriter:
@@ -63,6 +74,7 @@ class TakeWriter:
         self.fd = os.open(self.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=drive.fd)
         self.last_flush = time.monotonic()
         try:
+            validate_descriptor(drive, self.fd, directory=True)
             self._open_segment()
             self.flush()
             os.fsync(drive.fd)
@@ -87,7 +99,9 @@ class TakeWriter:
                 )
                 stream = os.fdopen(fd, "wb", buffering=0)
                 self.files.append(stream)
-                stream.write(header(0, self.rate, self.width))
+                validate_descriptor(self.drive, stream.fileno())
+                write_header(stream.fileno(), header(0, self.rate, self.width))
+                stream.seek(44)
         except Exception:
             self.close(flush=False)
             raise
@@ -133,9 +147,10 @@ class TakeWriter:
     def flush(self):
         self.drive.check()
         for stream in self.files:
+            validate_descriptor(self.drive, stream.fileno())
             stream.flush()
-            os.pwrite(
-                stream.fileno(), header(self.segment_frames * self.width, self.rate, self.width), 0
+            write_header(
+                stream.fileno(), header(self.segment_frames * self.width, self.rate, self.width)
             )
             os.fsync(stream.fileno())
         metadata = dict(
@@ -153,11 +168,13 @@ class TakeWriter:
         )
         fd = os.open(
             ".take.json.tmp",
-            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
+            os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
             0o644,
             dir_fd=self.fd,
         )
         with os.fdopen(fd, "w") as stream:
+            validate_descriptor(self.drive, stream.fileno())
+            os.ftruncate(stream.fileno(), 0)
             json.dump(metadata, stream, indent=2)
             stream.flush()
             os.fsync(stream.fileno())

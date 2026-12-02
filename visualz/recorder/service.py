@@ -9,6 +9,13 @@ from .drives import USBDrive
 from .writer import TakeWriter
 
 
+UNSET = object()
+
+
+class TakeMismatch(ValueError):
+    pass
+
+
 class Recorder:
     def __init__(
         self,
@@ -26,6 +33,7 @@ class Recorder:
         self.capacity = max(1, int(source.rate * buffer_seconds))
         self.backlog_limit = max(1, int(source.rate * backlog_seconds))
         self.abort_write = threading.Event()
+        self.sequence = 0
         self.queued = 0
         self.state, self.error, self.take = "idle", None, None
         self.capture_error = None
@@ -42,7 +50,9 @@ class Recorder:
 
     def status(self):
         with self.lock:
+            self.sequence += 1
             return dict(
+                sequence=self.sequence,
                 state=self.state,
                 error=self.error,
                 take=self.take,
@@ -97,23 +107,30 @@ class Recorder:
                 raise ValueError(failed + "; restart the recorder service")
         return self.status()
 
-    def pause(self):
+    def _check_take(self, expected_take):
+        if expected_take is not UNSET and expected_take != self.take:
+            raise TakeMismatch("The take changed; refresh status before controlling it")
+
+    def pause(self, expected_take=UNSET):
         with self.lock:
+            self._check_take(expected_take)
             if self.state != "recording":
                 raise ValueError("Recorder is not recording")
             self.state = "paused"
         return self.status()
 
-    def resume(self):
+    def resume(self, expected_take=UNSET):
         with self.lock:
+            self._check_take(expected_take)
             if self.state != "paused":
                 raise ValueError("Recorder is not paused")
             self.state = "recording"
         return self.status()
 
-    def stop(self):
+    def stop(self, expected_take=UNSET):
         with self.operation:
             with self.lock:
+                self._check_take(expected_take)
                 if self.state not in ("recording", "paused", "error"):
                     raise ValueError("Recorder has no take to stop")
                 self.state = "stopping"

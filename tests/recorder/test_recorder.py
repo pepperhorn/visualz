@@ -236,6 +236,9 @@ async def test_http_transport_two_clients_and_validation(tmp_path):
                 client.ws_connect(base + "/ws") as second,
             ):
                 a, b = await first.receive_json(), await second.receive_json()
+                assert a["sequence"] != b["sequence"]
+                a.pop("sequence")
+                b.pop("sequence")
                 assert a == b
                 assert len(a["meters"]) == 18
     finally:
@@ -651,3 +654,297 @@ def test_low_space_check_reserves_next_block_bytes(tmp_path, monkeypatch):
         drive.check()  # Metadata checkpoint remains allowed inside the reserve.
     finally:
         drive.close()
+
+
+def make_recovery_take(tmp_path):
+    drive = TestDrive(tmp_path)
+    take = TakeWriter(drive, [1, 3], 44100, 24)
+    take.write(np.full((4, 3), 65536, np.int32))
+    take.flush()
+    take.write(np.full((4, 3), 131072, np.int32))
+    take.close(flush=False)
+    return drive, tmp_path / take.name
+
+
+@pytest.mark.parametrize("artifact", ["directory", "metadata", "wav", "device", "not-regular"])
+def test_recovery_refuses_descendant_mounts_before_any_mutation(tmp_path, monkeypatch, artifact):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from visualz.recorder.recover import recover
+
+    drive, take = make_recovery_take(tmp_path)
+    originals = {path: path.read_bytes() for path in take.glob("*.wav")}
+    real_mount_id, real_fstat = drives.mount_id, os.fstat
+    target = {"directory": take.name, "metadata": "take.json"}.get(artifact, "ch-03.wav")
+
+    def filename(fd):
+        return Path(os.readlink(f"/proc/self/fd/{fd}")).name
+
+    def overlaid_mount(fd):
+        return "foreign-mount" if filename(fd) == target else real_mount_id(fd)
+
+    def wrong_stat(fd):
+        result = real_fstat(fd)
+        if filename(fd) != target:
+            return result
+        return SimpleNamespace(
+            st_dev=result.st_dev + (1 if artifact == "device" else 0),
+            st_mode=0 if artifact == "not-regular" else result.st_mode,
+            st_size=result.st_size,
+        )
+
+    try:
+        if artifact in ("device", "not-regular"):
+            monkeypatch.setattr(os, "fstat", wrong_stat)
+        else:
+            monkeypatch.setattr(drives, "mount_id", overlaid_mount)
+        with pytest.raises(OSError):
+            recover(drive, take.name)
+        assert all(path.read_bytes() == data for path, data in originals.items())
+    finally:
+        drive.close()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("bit_depth", 0),
+        ("bit_depth", True),
+        ("bit_depth", 32),
+        ("rate", 0),
+        ("rate", 384001),
+        ("rate", 44100.0),
+        ("frames", -1),
+        ("frames", True),
+        ("frames", 2**63),
+        ("channels", []),
+        ("channels", [1, 1]),
+        ("channels", [0, 3]),
+        ("channels", [1, 257]),
+        ("channels", [True]),
+        ("segments", []),
+        ("segments", [{"segment": 1, "start_frame": 1}]),
+        ("segments", [{"segment": 2, "start_frame": 0}]),
+        ("segments", [{"segment": 1, "start_frame": 0}, {"segment": 3, "start_frame": 2}]),
+        ("segments", [{"segment": 1, "start_frame": 0}, {"segment": 2, "start_frame": 0}]),
+        ("segments", [{"segment": 1, "start_frame": 0}, {"segment": 2, "start_frame": 5}]),
+    ],
+)
+def test_invalid_checkpoint_declines_without_wav_mutation(tmp_path, field, value):
+    from visualz.recorder.recover import recover
+
+    drive, take = make_recovery_take(tmp_path)
+    originals = {path: path.read_bytes() for path in take.glob("*.wav")}
+    metadata = json.loads((take / "take.json").read_text())
+    metadata[field] = value
+    (take / "take.json").write_text(json.dumps(metadata))
+    try:
+        with pytest.raises(ValueError):
+            recover(drive, take.name)
+        assert all(path.read_bytes() == data for path, data in originals.items())
+    finally:
+        drive.close()
+
+
+def test_recovery_keeps_exact_validated_wav_descriptors(tmp_path, monkeypatch):
+    from visualz.recorder import recover as recovery
+
+    drive, take = make_recovery_take(tmp_path)
+    original_validate = recovery.validate_descriptor
+    moved = False
+
+    def replace_after_validation(authorized, fd, **kwargs):
+        nonlocal moved
+        identity = original_validate(authorized, fd, **kwargs)
+        if os.readlink(f"/proc/self/fd/{fd}").endswith("/ch-03.wav") and not moved:
+            moved = True
+            (take / "ch-01.wav").rename(take / "original-ch-01.wav")
+            (take / "ch-01.wav").write_bytes(b"replacement must stay untouched")
+        return identity
+
+    monkeypatch.setattr(recovery, "validate_descriptor", replace_after_validation)
+    try:
+        assert recovery.recover(drive, take.name) == 4
+        assert (take / "ch-01.wav").read_bytes() == b"replacement must stay untouched"
+        with wave.open(str(take / "original-ch-01.wav")) as audio:
+            assert audio.getnframes() == 4
+    finally:
+        drive.close()
+
+
+@pytest.mark.parametrize("mode", ["short", "zero", "failure"])
+def test_checkpoint_positional_header_write_completion(tmp_path, monkeypatch, mode):
+    drive = TestDrive(tmp_path)
+    take = TakeWriter(drive, [1, 3], 44100, 24)
+    take.write(np.zeros((4, 3), np.int32))
+    old_metadata = (tmp_path / take.name / "take.json").read_bytes()
+    original = os.pwrite
+    offsets = []
+
+    def write(fd, data, offset):
+        offsets.append(offset)
+        if mode == "zero":
+            return 0
+        if mode == "failure":
+            raise OSError(errno.ENOSPC, "header full")
+        return original(fd, data[:7], offset)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "pwrite", write)
+            if mode == "short":
+                take.flush()
+                assert offsets[:7] == [0, 7, 14, 21, 28, 35, 42]
+                assert json.loads((tmp_path / take.name / "take.json").read_text())["frames"] == 4
+                for path in (tmp_path / take.name).glob("*.wav"):
+                    with wave.open(str(path)) as audio:
+                        assert audio.getnframes() == 4
+            else:
+                with pytest.raises(OSError):
+                    take.flush()
+                assert (tmp_path / take.name / "take.json").read_bytes() == old_metadata
+    finally:
+        take.close(flush=False)
+        drive.close()
+
+
+@pytest.mark.parametrize("mode", ["short", "zero", "failure"])
+def test_recovery_header_completion_before_truncation(tmp_path, monkeypatch, mode):
+    from visualz.recorder.recover import recover
+
+    drive, take = make_recovery_take(tmp_path)
+    originals = {path: path.read_bytes() for path in take.glob("*.wav")}
+    original = os.pwrite
+
+    def write(fd, data, offset):
+        if mode == "zero":
+            return 0
+        if mode == "failure":
+            raise OSError(errno.ENOSPC, "header full")
+        return original(fd, data[:7], offset)
+
+    monkeypatch.setattr(os, "pwrite", write)
+    try:
+        if mode == "short":
+            assert recover(drive, take.name) == 4
+            for path in take.glob("*.wav"):
+                with wave.open(str(path)) as audio:
+                    assert audio.getnframes() == 4
+                    assert audio.readframes(4) == b"\x00\x01\x00" * 4
+                assert path.stat().st_size == 56
+        else:
+            with pytest.raises(OSError):
+                recover(drive, take.name)
+            assert all(path.read_bytes() == data for path, data in originals.items())
+    finally:
+        drive.close()
+
+
+async def test_shared_sequence_and_stale_take_http_ws_contract(tmp_path):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    recorder = Recorder(SimCapture(channels=2), tmp_path, TestDrive)
+    sequences = []
+    async with TestClient(TestServer(create_app(recorder))) as client:
+
+        async def post(action, body=None):
+            response = await client.post("/api/" + action, json={} if body is None else body)
+            payload = await response.json()
+            if response.status == 200:
+                sequences.append(payload["sequence"])
+            return response.status, payload
+
+        response = await client.get("/api/status")
+        sequences.append((await response.json())["sequence"])
+        _, first = await post("record")
+        _, stopped = await post("stop", {"expected_take": first["take"]})
+        _, second = await post("record")
+        assert second["take"] != first["take"]
+        for action in ("pause", "resume", "stop"):
+            before = recorder.status()
+            status, failure = await post(action, {"expected_take": first["take"]})
+            assert status == 409
+            assert "take changed" in failure["error"]
+            after = recorder.status()
+            before.pop("sequence")
+            after.pop("sequence")
+            assert after == before
+        for action, state in [("pause", "paused"), ("resume", "recording")]:
+            status, snapshot = await post(action, {"expected_take": second["take"]})
+            assert status == 200 and snapshot["state"] == state
+        async with client.ws_connect("/ws") as socket:
+            snapshot = await socket.receive_json()
+            sequences.append(snapshot["sequence"])
+            status, snapshot = await post("pause")  # Legacy empty body remains valid.
+            assert status == 200 and snapshot["state"] == "paused"
+        status, snapshot = await post("stop")
+        assert status == 200 and snapshot["state"] == "idle"
+        assert all(type(s) is int and s > 0 for s in sequences)
+        assert all(a < b for a, b in zip(sequences, sequences[1:]))
+
+
+def test_partial_header_then_no_progress_keeps_checkpoint_and_recovery_length(
+    tmp_path, monkeypatch
+):
+    from visualz.recorder.recover import recover
+
+    drive, take_path = make_recovery_take(tmp_path)
+    metadata = (take_path / "take.json").read_bytes()
+    sizes = {p: p.stat().st_size for p in take_path.glob("*.wav")}
+    original = os.pwrite
+    calls = 0
+
+    def partial_then_stuck(fd, data, offset):
+        nonlocal calls
+        calls += 1
+        return original(fd, data[:7], offset) if calls == 1 else 0
+
+    monkeypatch.setattr(os, "pwrite", partial_then_stuck)
+    try:
+        with pytest.raises(OSError, match="no progress"):
+            recover(drive, take_path.name)
+        assert (take_path / "take.json").read_bytes() == metadata
+        assert all(path.stat().st_size == size for path, size in sizes.items())
+    finally:
+        drive.close()
+
+
+def test_recovery_valid_segmented_take(tmp_path):
+    from visualz.recorder.recover import recover
+
+    drive = TestDrive(tmp_path)
+    take = TakeWriter(drive, [1, 3], 44100, 24, segment_bytes=12)
+    samples = np.arange(21, dtype=np.int32).reshape(7, 3) << 16
+    try:
+        take.write(samples)
+        take.close()
+        assert recover(drive, take.name) == 7
+        for channel in (1, 3):
+            paths = [
+                tmp_path / take.name / f"ch-{channel:02d}.wav",
+                tmp_path / take.name / f"ch-{channel:02d}-part-0002.wav",
+            ]
+            result = []
+            for path in paths:
+                with wave.open(str(path)) as audio:
+                    result.extend(unpack(audio.readframes(audio.getnframes()), 24))
+            assert result == (samples[:, channel - 1] >> 8).tolist()
+    finally:
+        take.close(flush=False)
+        drive.close()
+
+
+def test_snapshot_sequences_are_shared_across_threads_and_takes(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    recorder = Recorder(SimCapture(channels=2), tmp_path, TestDrive)
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            values = list(pool.map(lambda _: recorder.status()["sequence"], range(80)))
+        assert sorted(values) == list(range(1, 81))
+        first = recorder.record()["sequence"]
+        second = recorder.stop()["sequence"]
+        third = recorder.record()["sequence"]
+        assert 80 < first < second < third
+    finally:
+        recorder.close()

@@ -85,3 +85,15 @@ class USBDrive:
 
     def close(self):
         os.close(self.fd)
+
+
+def validate_descriptor(drive, fd, *, directory=False):
+    """Authorize the exact descriptor, including descendant and file bind mounts."""
+    drive.check()
+    identity = os.fstat(fd)
+    if mount_id(fd) != mount_id(drive.fd) or identity.st_dev != os.fstat(drive.fd).st_dev:
+        raise OSError("Take artifact is outside the authorized USB mount")
+    valid_type = stat.S_ISDIR if directory else stat.S_ISREG
+    if not valid_type(identity.st_mode):
+        raise OSError("Expected a take directory" if directory else "Expected a regular take file")
+    return identity
