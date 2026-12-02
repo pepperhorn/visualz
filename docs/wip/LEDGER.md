@@ -24,7 +24,7 @@ Next ID: 0018
 
 | 0017 | Align the phone UI with the Visualz mockups | merged | dependency 0014: font picker before T2 overlay editor | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0017-t1-phone-live-look | https://github.com/pepperhorn/visualz/pull/22 (T1 merged 804c646 and deployed) | /home/t3box/.t3/worktrees/visualz/t3-815b2c39-0dfe225b1e48d347 | 0017-t1-impl-r1 · 0017-t1-review-r1 · 0017-t1-fix-review-1 · 0017-t1-review-r2 · 0017-t1-fix-review-2 · 0017-t1-review-r3 · 0017-t1-layout-split · 0017-t1-review-layout-split · 0017-t1-fix-layout-review · 0017-t1-review-layout-r2 | [spec and audit](../specs/0017-phone-ui-mockup-alignment.md) | [plan](../plans/0017-phone-ui-mockup-alignment.md) | [T1](../handoffs/2026-12-02-0017-t1-phone-live-look--lead-to-codex.md) · [Layout split](../handoffs/2026-12-02-0017-t1-layout-only--lead-to-codex.md) · [T1 return](https://github.com/pepperhorn/visualz/blob/d8df6f4a80fc00dfcfe22d08002e323eb14e9d71/docs/handoffs/2026-12-02-0017-t1-phone-live-look--codex-to-lead.md) | 2026-12-02 |
 
-| 0024 | Scene builder and composable overlay layers | dispatched | lead: delegate 0024-t1 | codex/gpt-6.1-sol | orch/0024-t1-scene-cue-contract | — | — | — | [spec](../specs/0024-scene-layers.md) | [plan](../plans/0024-scene-layers.md) | [T1](../handoffs/2026-12-02-0024-t1-scene-cue-contract--lead-to-codex.md) | 2026-12-02 |
+| 0024 | Scene builder and composable overlay layers | dispatched | child 0024-t1-impl-r1 | codex/gpt-6.1-sol | orch/0024-t1-scene-cue-contract | — | — | 0024-t1-impl-r1 | [spec](../specs/0024-scene-layers.md) | [plan](../plans/0024-scene-layers.md) | [T1](../handoffs/2026-12-02-0024-t1-scene-cue-contract--lead-to-codex.md) | 2026-12-02 |
 
 ## Done / closed
 
@@ -71,6 +71,7 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+2026-12-02 0024-t1 dispatched — scene layers and atomic cues. Codex/gpt-6.1-sol node:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0024-t1-impl-r1; thread:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0024-t1-impl-r1. Renderer and UI depend on this contract.
 2026-12-02 videopi deployed ac834b5 — full pre-upgrade data/code snapshot retained. Verified LAN HTML checksum, v3 with 13 modes and 15 palettes, pre-upgrade settings retained, X32 capture 32ch/44.1 kHz without error and no throttling. Brief low-profile VC4 medians: Plasma 20.9, Spectrum Grid 20.1, Oscilloscope 20.9, Star Tunnel 23.4, Ribbons 21.7, Beat Mosaic 24.0 fps. Original mode and Auto-cycle restored; recorder remains stopped. Fresh UI link sent.
 2026-12-02 0023-t2 merged — #29 approved e11fa72 and squashed as ac834b5. 546 full and 67 GLES tests at reviewed head; merged non-docs matches and Ruff passed. Pi release pending restart window and performance qualification.
 2026-12-02 0023-t2 in-review — #29 e11fa72 installs five Live/Auto-cycle choices without changing sequences. 546 Chromium/Xvfb and 67 GLES tests passed. Reviewer codex/gpt-6.2-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0023-t2-review-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0023-t2-review-r1.
