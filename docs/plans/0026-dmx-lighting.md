@@ -57,7 +57,7 @@ Layers 4 and 5 touch `visualz/schema/**` and `web/index.html`, which 0024 (scene
 
 ### T3 — Engine and safety
 - **Depends on:** T1, T2
-- **Owns:** `visualz/dmx/engine.py`, `visualz/dmx/safety.py`, `tests/dmx/test_engine.py`, `tests/dmx/test_safety.py`
+- **Owns:** `visualz/dmx/engine.py`, `visualz/dmx/safety.py`, `tests/dmx/test_engine.py`, `tests/dmx/test_safety.py`, `pyproject.toml` (add `pyserial` with its `# apt: python3-serial` comment only; T1 follow-up)
 - **Acceptance:** spec AC4–AC8 at the engine level. It takes the audio features dict produced by `visualz/audio/analysis.py`, and the live palette.
 
 ### T4 — Persistence and backup
