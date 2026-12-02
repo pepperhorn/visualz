@@ -5,16 +5,18 @@
 - **Verification (whole item):** `.venv/bin/ruff check . && .venv/bin/pytest`
 
 ## Approach
+
+Recorder transport stays visible with Record, Pause/Resume, Stop and elapsed recorded time. Use actual USB sends without mixer controls. Save all take artifacts only to the mounted USB thumb drive, with original one-based channel numbers and a gig-name/start-time take folder.
 A third small service in the same repo, `python -m visualz.recorder`, separate from the visuals and the mixer.
 
 ```
 visualz/recorder/
   __main__.py   entry point, aiohttp app on its own port
   capture.py    ALSA capture thread reading all channels from the shared device into a ring buffer; dropout detection
-  writer.py     writer thread: per-track WAV writers with periodic header refresh, FLAC for stereo, file splitting, silence fill
+  writer.py     writer thread: per-track WAV writers with periodic header refresh, selectable 16/24-bit PCM, file splitting, silence fill
   takes.py      take folders, track list file, markers
   drives.py     drive discovery, mount, free space, speed check, eject
-  api.py        REST + WebSocket: arm, record, stop, mark, meters, status
+  api.py        REST + WebSocket: channel inclusion, record, pause/resume, stop, mark, meters, status
   sim.py        simulated multichannel source with known test signals
 web/recorder/   record page (static, no build)
 deploy/         ALSA shared-capture config, service unit, mount rules
@@ -30,7 +32,7 @@ Capture and disk writing are on separate threads joined by a ring buffer of seve
 - **Owns:** `visualz/recorder/**`, `tests/recorder/**`
 - **Acceptance:** AC1, AC2, AC4 to AC8, AC11, AC12, and the API side of AC9
 - **Verify:** `.venv/bin/ruff check . && .venv/bin/pytest`
-- **Notes / gotchas:** read the device at its native format and channel count; do not resample. Write WAV with the standard library or a small pure-Python writer so headers can be refreshed in place; verify 24-bit packing against a reference tool in tests. Drive operations need privileges: use the system's removable-media service rather than running the recorder as root, and keep every such call in `drives.py`. Real-time priority for the capture thread is set by the service unit, not by the code.
+- **Notes / gotchas:** read the device at its native format and channel count; do not resample. Write WAV with the standard library or a small pure-Python writer so headers can be refreshed in place; verify 16- and 24-bit packing against a reference tool in tests. Drive operations need privileges: use the system's removable-media service rather than running the recorder as root, and keep every such call in `drives.py`. Real-time priority for the capture thread is set by the service unit, not by the code.
 
 ### T2 — Shared capture and deployment
 - **Depends on:** 0001 T5 merged
