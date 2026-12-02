@@ -47,3 +47,13 @@ None. Report any API ambiguity before improvising.
 
 ---
 ## Receiver ack
+
+I will build a separate static recorder page against the pinned T1 HTTP/WS contract, with shared-state transport/time, sparse USB selection, meters, depth/name setup and visible failures. I own only web/recorder, tests/web/recorder and my task handoffs. I will test phone Chromium and two-client transitions against a same-origin fake, run full verification and orch-deslop, then open a draft PR. Packaging and physical integration remain with the lead. No open API questions. GBrain read: “Visualz web controls merged”, “Visualz stage engine merged”, “Visualz Pi installer merged”.
+
+### Fix-round acknowledgement
+
+I read the exact-head PR #18 review and the shared transport/recovery addendum at `fa88b5e`. T3 will add sequence ordering per connection generation, expected_take on Pause/Resume/Stop, a take-bound nonblocking Stop dialog, sticky errors with stable announcements, and a unique phone test filename. T1 implements the matching backend in parallel; T3 changes remain within the original owned files and fake service tests. No open contract questions.
+
+### Stable ID acknowledgement
+
+I read the stable-take-ID addendum at `e91f9f1`. I will use only the opaque snapshot take_id for guarded Pause/Resume/Stop and confirmation identity, keep take as display text, refuse guarded actions without a usable ID, and test same-name replacement and the final HTTP 409 race. Original ownership and verification remain unchanged.
