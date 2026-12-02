@@ -180,6 +180,14 @@
         min-height: 44px;
         padding: 12px;
       }
+      .live-palette label {
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: center;
+        margin: 0;
+      }
+      .live-palette .palette-preview {
+        margin: 8px 0 0;
+      }
       .palette-preview {
         display: flex;
         gap: 6px;
@@ -1962,6 +1970,29 @@
               buttons.append(b);
             }
             modes.append(buttons);
+            const palette = el("section", undefined, "card live-palette");
+            palette.setAttribute("aria-label", "Live palette");
+            grid.append(palette);
+            palette.append(
+              inputField(
+                schemas.settings.properties.look.properties.palette,
+                state.settings.look.palette,
+                ["settings", "look", "palette"],
+              ),
+            );
+            const swatches = el("div", undefined, "palette-preview");
+            swatches.setAttribute("aria-label", "Palette colours");
+            for (const colour of state.settings.palettes[
+              state.settings.look.palette
+            ] || []) {
+              const swatch = el("span");
+              swatch.style.backgroundColor = colour;
+              swatch.title = colour;
+              swatch.setAttribute("role", "img");
+              swatch.setAttribute("aria-label", colour);
+              swatches.append(swatch);
+            }
+            palette.append(swatches);
             const overlaySlides = el("section");
             overlaySlides.id = "live-slides";
             overlaySlides.append(el("h2", "Overlay slides"));
@@ -2046,27 +2077,6 @@
               styles.append(choice);
             }
             root.append(styles);
-            const palette = card("Palette", root);
-            palette.append(
-              inputField(
-                schemas.settings.properties.look.properties.palette,
-                state.settings.look.palette,
-                ["settings", "look", "palette"],
-              ),
-            );
-            const swatches = el("div", undefined, "palette-preview");
-            swatches.setAttribute("aria-label", "Palette colours");
-            for (const colour of state.settings.palettes[
-              state.settings.look.palette
-            ] || []) {
-              const swatch = el("span");
-              swatch.style.backgroundColor = colour;
-              swatch.title = colour;
-              swatch.setAttribute("role", "img");
-              swatch.setAttribute("aria-label", colour);
-              swatches.append(swatch);
-            }
-            palette.append(swatches);
             const scenes = card("Scenes", root);
             scenes.append(
               el(

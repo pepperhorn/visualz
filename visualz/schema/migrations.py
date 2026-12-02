@@ -6,7 +6,9 @@ Unknown newer versions are rejected and quarantined by Store, never overwritten.
 
 from copy import deepcopy
 
-SCHEMA_VERSION = 1
+from visualz.schema import PALETTE_PRESETS
+
+SCHEMA_VERSION = 2
 
 
 def stamp_version(state):
@@ -14,7 +16,14 @@ def stamp_version(state):
     return state
 
 
-MIGRATIONS = {0: stamp_version}
+def install_palettes(state):
+    for name, colours in PALETTE_PRESETS.items():
+        state["settings"]["palettes"].setdefault(name, deepcopy(colours))
+    state["schema_version"] = 2
+    return state
+
+
+MIGRATIONS = {0: stamp_version, 1: install_palettes}
 
 
 def migrate(state):

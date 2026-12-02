@@ -1,0 +1,74 @@
+{
+  "Amber Glow": [
+    "#120b05",
+    "#6e2c00",
+    "#dc851f",
+    "#fff1bf"
+  ],
+  "Ember": [
+    "#160505",
+    "#8c1023",
+    "#f4511e",
+    "#fff4d6"
+  ],
+  "Rose Garden": [
+    "#160c18",
+    "#6b2855",
+    "#db7093",
+    "#ffe5ec"
+  ],
+  "Desert Dawn": [
+    "#20140e",
+    "#8c5638",
+    "#d9a066",
+    "#fff0cf"
+  ],
+  "Deep Ocean": [
+    "#020b1a",
+    "#063b69",
+    "#168aad",
+    "#d9ffff"
+  ],
+  "Northern Lights": [
+    "#080f24",
+    "#32418c",
+    "#32c99f",
+    "#e0ffb3"
+  ],
+  "Lavender Mist": [
+    "#130e26",
+    "#573d8c",
+    "#ac91de",
+    "#f4edff"
+  ],
+  "Forest Light": [
+    "#07140d",
+    "#205c35",
+    "#7ab648",
+    "#f4ffd6"
+  ],
+  "Silver Screen": [
+    "#080808",
+    "#454545",
+    "#aaaaaa",
+    "#ffffff"
+  ],
+  "Sepia": [
+    "#170f08",
+    "#59412a",
+    "#b49a70",
+    "#fff4d8"
+  ],
+  "Acid Pop": [
+    "#10071c",
+    "#8124d6",
+    "#d5ff00",
+    "#ffffff"
+  ],
+  "Electric Blue": [
+    "#020818",
+    "#153bba",
+    "#00d5ff",
+    "#fff170"
+  ]
+}
