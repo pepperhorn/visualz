@@ -915,7 +915,7 @@ async def test_fractional_touch_drag_commits_once_and_preserves_draft(api, phone
     async def touch(kind, fraction):
         await cdp.send("Input.dispatchTouchEvent", {
             "type": kind,
-            "touchPoints": [] if kind == "touchEnd" else [{
+            "touchPoints": [] if kind in ("touchEnd", "touchCancel") else [{
                 "x": box["x"] + 21 + (box["width"] - 42) * fraction,
                 "y": box["y"] + box["height"] / 2,
             }],
@@ -939,6 +939,18 @@ async def test_fractional_touch_drag_commits_once_and_preserves_draft(api, phone
     store.patch({"settings": {"audio": {"gain": 2}}})
     await page.wait_for_function("document.querySelector('[aria-label=Gain]').value === '2'")
     assert await slider.get_attribute("aria-valuetext") == "2×"
+
+    await touch("touchStart", 0.4)
+    await touch("touchMove", 0.65)
+    await page.wait_for_function("Number(document.querySelector('[aria-label=Gain]').value) > 2")
+    await touch("touchCancel", 0)
+    store.patch({"settings": {"audio": {"gain": 9, "smoothing": 0.9}}})
+    await page.wait_for_function("document.querySelector('[aria-label=Smoothing]').value === '0.9'")
+    assert await slider.get_attribute("aria-valuetext") == "9×"
+    await slider.press("Tab")
+    assert await slider.get_attribute("aria-valuetext") == "9×"
+    assert len(writes) == 1
+    assert store.get()["settings"]["audio"]["gain"] == 9
     assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
@@ -949,6 +961,14 @@ async def test_fractional_collection_and_camera_controls(api, phone):
     await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
     dialog = page.get_by_role("dialog")
     slider = dialog.get_by_role("slider", name="Duration slider", exact=True)
+    duration = dialog.get_by_label("Duration", exact=True)
+    await duration.fill("0.7")
+    assert await slider.get_attribute("aria-valuetext") == "0.7 s"
+    await duration.fill("31")
+    await duration.press("Tab")
+    assert await duration.input_value() == "0.4"
+    assert await slider.get_attribute("aria-valuetext") == "0.4 s"
+    assert store.get()["overlays"]["lower-third"]["animation"]["duration"] == 0.4
     await slider.focus()
     await slider.press("ArrowRight")
     await slider.press("Tab")
@@ -972,6 +992,14 @@ async def test_fractional_collection_and_camera_controls(api, phone):
     page.once("dialog", lambda d: d.accept("Fractional gallery"))
     await page.get_by_role("button", name="New picture set", exact=True).click()
     await dialog.get_by_role("slider", name="Amount slider", exact=True).wait_for()
+    trigger = dialog.get_by_label("Trigger", exact=True)
+    interval = dialog.get_by_role("slider", name="Interval slider", exact=True).first
+    await trigger.select_option('"beats"')
+    await saved(page)
+    assert await interval.get_attribute("aria-valuetext") == "30 beats"
+    await trigger.select_option('"manual"')
+    await saved(page)
+    assert await interval.get_attribute("aria-valuetext") == "30"
     store.runtime.publish_status("camera", {"present": True, "devices": []})
     await page.locator("#camera-controls").wait_for(state="visible")
     camera = dialog.locator("#camera-controls")

@@ -919,6 +919,8 @@
             current.onchange = node.onchange;
             current.oninput = node.oninput;
             current.onblur = node.onblur;
+            current.onpointercancel = node.onpointercancel;
+            current.ontouchcancel = node.ontouchcancel;
             if (!drafts.has(current)) {
               if ("value" in node && current.value !== node.value)
                 current.value = node.value;
@@ -1343,19 +1345,21 @@
             wrap.classList.add("fractional-control");
             const key = path.at(-1),
               gain = key === "gain" && path[1] === "audio",
+              intervalTrigger =
+                key === "interval" && at(state, path.slice(0, -1)).trigger,
               seconds =
                 key.endsWith("seconds") ||
                 key === "duration" ||
                 (key === "interval" &&
                   (path.includes("camera") ||
-                    at(state, path.slice(0, -1)).trigger === "seconds")),
+                    intervalTrigger === "seconds")),
               unit = gain
                 ? "×"
                 : seconds
                   ? " s"
                   : key.endsWith("minutes")
                     ? " min"
-                    : key === "interval"
+                    : intervalTrigger === "beats"
                       ? " beats"
                       : key === "angle"
                         ? "°"
@@ -1408,6 +1412,21 @@
             sliderLabel.append(output, slider);
             wrap.append(sliderLabel);
             display(input, value);
+            const discard = (event) => {
+              const node = event.currentTarget,
+                draft = drafts.get(node);
+              drafts.delete(node);
+              if (draft) {
+                const saved = at(state, draft.path);
+                if (Number.isFinite(saved)) {
+                  node
+                    .closest(".fractional-control")
+                    .querySelector('[type="number"]').value = saved;
+                  display(node, saved);
+                }
+              }
+              queueMicrotask(render);
+            };
             const draftInput = input.oninput;
             input.oninput = (event) => {
               draftInput(event);
@@ -1428,9 +1447,11 @@
             };
             slider.onchange = run((event) => {
               const node = event.currentTarget;
+              if (!drafts.has(node)) return;
               return save(fromSlider(Number(node.value)), node);
             });
-            slider.onblur = input.onblur;
+            input.onblur = slider.onblur = discard;
+            slider.onpointercancel = slider.ontouchcancel = discard;
             if (gain)
               wrap.append(
                 el(

@@ -67,3 +67,7 @@ Reviewed the branch diff and prose. Removed redundant tracking of both inputs an
 ## Open questions and follow-ups
 
 None. Lead should review and merge under repository policy; no deployment was performed.
+
+## Review round 1 fixes
+
+Canceled gestures discard their draft, so a delayed native change cannot overwrite a newer remote value. After a rejected numeric edit, blur restores both controls from current state, including in an unchanged collection editor. Manual picture sets no longer show a beats unit. Chromium covers all three cases.
