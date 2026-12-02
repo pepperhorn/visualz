@@ -57,5 +57,17 @@ None.
 ---
 ## Receiver ack
 
+I will write the first-time OptiPlex 7040 Ubuntu Server guide, document the exact
+VZREC filesystem contract, and link it from the Ubuntu Server section of the Pi
+guide. Recorder configuration remains a T2 placeholder. I will change the
+installer only if investigation confirms a 24.04 amd64 defect, with a regression
+test if needed. I will run verification and orch-deslop, commit a return handoff,
+and open a draft PR. No open questions.
+
+Amendment acknowledged (lead commit e7b3ff9): install the OS on the 128 GB
+Toshiba M.2 2230 NVMe, document BIOS update and 2230 mounting support, and put
+VZREC on one partition spanning a separate SATA SSD or HDD. I will replace
+the original partition layout without merging or rebasing main.
+
 ---
 ## Return
