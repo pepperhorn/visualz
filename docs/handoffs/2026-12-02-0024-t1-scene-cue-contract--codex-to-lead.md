@@ -7,7 +7,7 @@
 - Worktree: `/home/t3box/.t3/worktrees/visualz/t3-1a226212-8a732e14d31881b4`
 - Base: `15fe065` (includes approved dispatch); port 5441, no server left running.
 - PR: https://github.com/pepperhorn/visualz/pull/30; final PR body records delivery head.
-- Implementation head: 7c68034746be79c04d4b0039c91b0de313ef6475
+- Initial implementation head: 7c68034746be79c04d4b0039c91b0de313ef6475
 
 ## Goal, scope and ownership
 
@@ -27,7 +27,7 @@ git diff --stat main...HEAD
 Verification output:
 ```text
 All checks passed!
-572 passed, 1 warning in 280.60s (0:04:40)
+597 passed, 1 warning in 284.61s (0:04:44)
 ```
 No skipped tests. Chromium installed in the development venv; Xvfb supplied the host display. The warning is pygame's existing pkg_resources deprecation. `git diff --check` passed. Only T1-owned paths changed against the dispatch base. This is host verification, not Pi qualification.
 
@@ -48,7 +48,7 @@ Text `timing` requires independent `enter` and `exit` objects with `preset` and 
 
 ### Exact saved scene example
 
-POST `/api/scenes` creates this independent preset; PUT `/api/scenes/act` replaces it; PATCH on that item recursively merges objects and replaces arrays. It is projected to `scenes/act.json` and included under `state.json.scenes.act`.
+POST `/api/scenes` creates this independent preset; PUT `/api/scenes/act` replaces it; PATCH on that item recursively merges objects, replaces arrays and replaces the complete tagged background object. It is projected to `scenes/act.json` and included under `state.json.scenes.act`.
 
 ```json
 {
@@ -183,15 +183,15 @@ PATCH `/api/state` (or WS `{type:"patch",patch:...}`) with this body hides the s
 }
 ```
 
-PATCH recursively merges objects; arrays replace as complete ordered stacks, and null is stored. There is no per-layer PATCH endpoint. Supply the edited array to change visibility/order/content. Live PATCH preserves cue generation; hiding/revealing a layer is a T2 visibility edge, not a whole-scene cue. Editing live settings, layers or background never mutates the saved preset, including after capture.
+PATCH recursively merges objects; arrays replace as complete ordered stacks, and null is stored. Scene and live `background` objects always replace as complete tagged values, including same-kind edits. For example, PATCH `{"background":{"type":"generator"}}` on `/api/scenes/act`, or PATCH `{"live_scene":{"background":{"type":"generator"}}}` on `/api/state`, switches from solid/image without retaining `colour`/`asset` or publishing an intermediate source. A partial `{"type":"image"}` is invalid even when the prior background was an image. These rules also apply to saved-scene edits nested in `/api/state` and WebSocket patches; ordinary settings/mode parameter objects retain recursive merge behavior. There is no per-layer PATCH endpoint. Supply the edited array to change visibility/order/content. Live PATCH preserves cue generation; hiding/revealing a layer is a T2 visibility edge, not a whole-scene cue. Editing live settings, layers or background never mutates the saved preset, including after capture.
 
 POST `/api/scenes/act/capture` with no body explicitly updates that existing preset from the current live mode, full mode catalog, look, picture_set, source_asset, background and layers in one transaction. Null live background/layers remove those optional fields from the saved scene. Name, ID and order remain. It does not recall, clear Blackout or change generation. Alternatively PUT/PATCH the scene document directly to save editor content without changing live state. Creating a new scene uses the existing POST scene contract.
 
-POST `/api/scenes/act/layers/from-template` with `{"template_id":"lower-third"}` appends independent copies to the **saved** scene and returns full state; no recall occurs. A template logo creates an image layer followed by a text layer for any texts. Each new layer receives a UUID hex ID, retained in storage thereafter. Copies retain no template reference; deleting/editing the library template is safe. Unknown template IDs fail atomically. Legacy transition mapping on copy: cut→none, fade→fade, slide→slide-left, mtv→scale; duration populates both transitions, show_seconds becomes hold, repeat_minutes becomes post-exit gap in seconds. These are new scene timing semantics, not changes to standalone playback.
+POST `/api/scenes/act/layers/from-template` with `{"template_id":"lower-third"}` appends independent copies to the **saved** scene and returns full state; no recall occurs. A template logo creates an image layer followed by a text layer for any texts. Each new layer receives a UUID hex ID, retained in storage thereafter. Copies retain no template reference; deleting/editing the library template is safe. Unknown template IDs fail atomically. Copying an empty template (`logo:null`, `texts:[]`) is a no-op: an absent stack stays absent, an existing stack stays unchanged, and legacy recall still preserves the standalone overlay. Legacy transition mapping on copy: cut→none, fade→fade, slide→slide-left, mtv→scale; duration populates both transitions, show_seconds becomes hold, repeat_minutes becomes post-exit gap in seconds. These are new scene timing semantics, not changes to standalone playback.
 
 ## References, persistence and rollback
 
-All background image, layer image and text font_asset paths must reference registered asset paths. Unknown fields (including dangling library-ID properties), duplicate layer IDs, invalid timing, nonfinite values and invalid styles are rejected before commit. Asset deletion checks saved and live references; deleting a scene does not discard its live copy, so referenced live assets remain protected until explicitly cleared. Library references are resolved only during copy and are never persisted.
+All background image, layer image and text font_asset paths must reference registered asset paths. Unknown fields (including dangling library-ID properties), duplicate layer IDs, invalid timing, nonfinite values and invalid styles are rejected before commit. Type-sensitive JSON comparisons guard validation and persistence: `true` is distinct from `1`, and `false` from `0`, even in nested layers. Invalid type-only edits fail without publication or disk changes. Valid type-only changes in open mode parameters persist, including document reload/flush adoption. Asset deletion checks saved and live references; deleting a scene does not discard its live copy, so referenced live assets remain protected until explicitly cleared. Library references are resolved only during copy and are never persisted.
 
 Existing durable Store transaction, flush, backup rotation, recovery and document quarantine paths are reused. Backup media enumeration now includes scene and live layer/background/font references. New backup restore preserves a live override independently of its preset. Old state/backup data migrates to dormant null live fields. Version 4 files are rejected by older binaries: rollback requires a full pre-upgrade data backup (state and per-scene documents), not a version-number edit. Keep the original data before rollout; rotated state.json.bak alone cannot roll back new projected scene documents.
 
@@ -202,3 +202,29 @@ No open scope questions. Generation lives in durable state rather than Runtime s
 GBrain read: `projects/visualz-overlays-pr-10`, `projects/visualz-five-mode-catalog-pr-29`, `projects/visualz-backup-backend-pr-15`. For lead promotion: use one immutable state snapshot for background/look/layers, restart on generation, and preserve a full pre-v4 data backup for rollback.
 
 orch-deslop: Reviewed the code diff and return prose, simplified the nested text-reference conditional and kept reference detection limited to typed fields. Final Ruff, full Chromium/Xvfb and diff checks pass after cleanup.
+
+
+## Review round 1 fixes
+
+[Review](https://github.com/pepperhorn/visualz/pull/30#pullrequestreview-6159341667) requested three fixes at `ffbed3791ef3293bb3f13d3ab125c4ddd0fc93a7`:
+
+1. Python equality treated boolean/integer values as unchanged. Added recursive type-sensitive comparison to validation guards, flush/projection writes, hand-edit conflict/adoption, reload and rejection-resolution comparisons. Tests cover saved/live invalid edits over item/state/WS paths and clean restart, adjacent settings/overlay validation, valid free-parameter type changes and hand-edit quarantine/adoption.
+2. Recursive merge retained fields from the previous background kind. Background is now replaced as a unit at scene/live paths, including nested state/WS PATCH, while unrelated object merge behavior stays recursive. Tests cover all ordered kind pairs and one subscriber publication per replacement; incomplete replacements fail atomically.
+3. Empty template copy created an explicit clear stack. Empty copies now leave the preset unchanged before any stack is created. API regression verifies legacy recall still preserves the standalone overlay.
+
+T3 stale-cue protection and schema deduplication remain follow-ups; neither is part of this fix round. No Pi, merge, watch or child work.
+
+Fix-round implementation head: `d0aabafb7a574ee1a0392a80e6a28d2af939bbd9`. Final delivery head is recorded in the PR body; later commits update this handoff only.
+
+Fix-round verification:
+```text
+.venv/bin/ruff check .
+All checks passed!
+xvfb-run -a .venv/bin/pytest -q
+597 passed, 1 warning in 284.61s (0:04:44)
+git diff --check
+passed
+```
+No skipped tests. Focused state/server/schema: 256 passed, 1 display-dependent skip outside Xvfb. The full run exercises that test under Xvfb. Only T1-owned files changed.
+
+Fix-round orch-deslop: reviewed code, tests and prose; kept a single type-sensitive comparison for all durable change guards and scoped background replacement to scene/live paths. No casts or extra exception paths were introduced.
