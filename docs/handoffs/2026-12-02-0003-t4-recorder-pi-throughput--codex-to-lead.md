@@ -1,0 +1,71 @@
+# Handoff: 0003-t4 — Recorder throughput (Codex → lead)
+
+- **Date:** 2026-12-02
+- **Type:** return · **Ledger:** 0003
+- **Spec:** [USB recording](../specs/0003-usb-recording.md)
+- **Plan:** [T4](../plans/0003-usb-recording.md)
+- **Dispatch:** [Pi throughput](2026-12-02-0003-t4-recorder-pi-throughput--lead-to-codex.md)
+- **Branch:** `orch/0003-t4-recorder-pi-throughput`
+- **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-789046c5-a3d55cae887a41b8`
+- **Base:** `1cd2fc4` · **Receiver ack:** `7f91a4a`
+- **Status:** closed · **Outcome:** done, off-device implementation; hardware qualification remains open
+- **PR:** draft URL supplied in the final task report (created after this document is committed)
+
+## Goal and scope
+
+Reduce fragmented capture's writer overhead enough to keep a sparse take moving and Stop responsive, while retaining USB authorization, bounded buffering, exact sample alignment, real dropout reporting and recovery. Own recorder code, recorder tests and task handoffs. Audio/renderer, UI, installer, dependencies, HTTP contract and the ledger are outside scope. No Pi access, deployment, merge, watchers or children were used.
+
+## What changed
+
+`Recorder` gathers adjacent queued audio for at most 50 ms and 4,096 frames (or the configured buffer capacity when smaller). Gaps and commands end a batch. A deferred queue item retains its original order and task accounting. Capture continues independently; queued frames remain charged to the existing capacity while gathering. The temporary concatenation is limited to one 4,096-frame full-width block, about 512 KiB at 32 channels/S32. Existing overflow, backlog abort and take-ID guards remain in effect.
+
+`TakeWriter` limits each write iteration to 4,096 frames and checks identity/free space for that block's complete selected-channel byte count. The redundant initial check is removed on ordinary iterations. Segment rotation retains its space check before checkpointing and creating new files. Descriptor validation, UUID/mount checks, pinned FDs, periodic durable checkpoints and recovery are unchanged.
+
+## Evidence and acceptance
+
+- [x] Deterministic full-width 32-channel/44.1 kHz capture-thread test, selected channels 1 and 3, both 16 and 24 bits. After an initial 4,096-frame read, 908 fragments include single-frame reads; every ten patterned reads total 441 frames. Input is delivered as a controlled burst, not wall-clock-paced hardware capture.
+- [x] The first disk write is held while capture drains the source, exercising a disk latency outlier without blocking capture or exceeding the frame budget. Paused input is excluded. Resume includes a deliberate 13-frame gap. WAV samples and the checkpoint contain exactly the expected 44,150 frames and one reported dropout.
+- [x] Space-check latency is simulated as `1/234` seconds from the Pi probe. The baseline recorder at `1cd2fc4` failed the precursor regression's two-second Stop timeout; pytest completed after 8.65 seconds. The final test uses the capture thread for the same fragment pattern. Fixed runs require 13 space checks after arming and Stop takes about 0.08 seconds at each depth (0.078/0.084 seconds in the recorded focused run). The baseline performs over 1,800 checks for this input.
+- [x] Direct large writes stop at a simulated mount removal between bounded blocks; the prior checkpoint survives. Low space at a segment boundary prevents creation of the next files.
+- [x] Existing sustained-overload, sparse PCM/splitting, mount replacement, stale IDs, capture errors, arming races, short/no-progress header writes, crash recovery and alias rejection tests pass.
+- [x] Ruff, recorder tests with actual Bookworm ALSA 0.8.4, and full Xvfb/Chromium verification pass. Final totals are recorded below.
+
+## Verification
+
+The extracted Bookworm binding used here is `/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages/alsaaudio.cpython-311-x86_64-linux-gnu.so`. `PYTHONPATH` loads it for the suite itself; the dedicated subprocess test uses `VISUALZ_BOOKWORM_ALSA_DIR` too.
+
+```bash
+.venv/bin/ruff check .
+PYTHONPATH=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages \
+VISUALZ_BOOKWORM_ALSA_DIR=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages \
+.venv/bin/pytest tests/recorder -q -s
+PYTHONPATH=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages \
+VISUALZ_BOOKWORM_ALSA_DIR=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages \
+xvfb-run -a .venv/bin/pytest -q
+```
+
+Final verification output:
+
+```text
+All checks passed!
+fragments=908, checks=13, stop=0.066s
+fragments=908, checks=13, stop=0.068s
+77 passed in 2.06s
+405 passed, 1 warning in 82.34s (0:01:22)
+```
+
+The full-suite warning is the existing pygame `pkg_resources` deprecation. No tests were skipped. `git diff --check` passed.
+
+Orch-deslop: reviewed the complete owned diff and return prose; kept the change focused, with no unrelated cleanup. Re-ran full verification after retaining the segment-boundary check and adding its regression.
+
+## Decisions made and limitations
+
+Batch in the writer so existing capture publication, meters, pause semantics and frame-capacity accounting remain intact. No new capture blocking, USB-check caching or debounce was introduced. At 44.1 kHz, the time bound normally ends a live batch before the frame ceiling; gathering adds at most 50 ms to write latency. The frame ceiling also bounds direct large writes and abort checkpoints.
+
+The simulated workload proves that repeated identity/free-space checks can dominate fragmented writer throughput even for two tracks. It does not establish the hardware failure's exact split between ALSA XRUNs, queue overflow, conversion CPU and flash latency. The test models space-check latency; descriptor/checkpoint checks and actual FAT32 writes are ordinary host operations. Stop cannot preempt a genuinely stalled kernel I/O operation. No loss counter was suppressed or relabelled.
+
+## Open questions and next step
+
+No implementation scope questions remain. Independently review the draft, then have the lead repeat the short X32/Pi/FAT32 sparse take with known signal, pause/resume and timed Stop before increasing track count. AC10 remains open; a 60-minute XR18/visuals/webcam qualification still requires hardware.
+
+GBrain read: `projects/visualz-recorder-installer-pr-16`. For lead promotion: partial ALSA reads multiplied per-buffer USB validation overhead; batch adjacent audio while retaining per-bounded-write authorization and segment-creation checks. Only the lead writes to GBrain.

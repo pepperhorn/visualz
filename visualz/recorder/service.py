@@ -2,6 +2,7 @@
 
 import queue
 import threading
+import time
 
 import numpy as np
 
@@ -194,11 +195,40 @@ class Recorder:
             self.failure_revision += 1
             self.error, self.state = str(error), "error"
 
+    def _audio_batch(self, data):
+        position, samples = data
+        blocks = [samples]
+        count, tasks, pending = len(samples), 1, None
+        limit = min(4096, self.capacity)
+        deadline = time.monotonic() + 0.05
+        while count < limit and not self.abort_write.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                item = self.queue.get(timeout=remaining)
+            except queue.Empty:
+                break
+            kind, following, _, _ = item
+            if (
+                kind != "audio"
+                or following[0] != position + count
+                or count + len(following[1]) > limit
+            ):
+                pending = item
+                break
+            blocks.append(following[1])
+            count += len(following[1])
+            tasks += 1
+        return (position, np.concatenate(blocks) if tasks > 1 else samples), tasks, pending
+
     def _write_loop(self):
-        take, drive = None, None
+        take, drive, pending = None, None, None
         while True:
             try:
-                kind, data, event, result = self.queue.get(timeout=0.2)
+                item = pending if pending is not None else self.queue.get(timeout=0.2)
+                pending = None
+                kind, data, event, result = item
             except queue.Empty:
                 try:
                     if drive:
@@ -211,7 +241,10 @@ class Recorder:
                     drive.close()
                     drive = None
                 continue
+            tasks = 1
             try:
+                if kind == "audio":
+                    data, tasks, pending = self._audio_batch(data)
                 if kind == "quit":
                     return
                 if kind == "start":
@@ -274,7 +307,8 @@ class Recorder:
             finally:
                 if event:
                     event.set()
-                self.queue.task_done()
+                for _ in range(tasks):
+                    self.queue.task_done()
 
     def _finish_failed_take(self, take):
         try:
