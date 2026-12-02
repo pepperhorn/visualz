@@ -9,4 +9,4 @@ Own renderer, overlay compositor/layout, scene preview integration, matching tes
 Verify stage/preview parity by deterministic clocks and pixels, GPU lifecycle across retiming and resize, existing rendering/modes, forced GLES, full Chromium/Xvfb, Ruff, diff and orch-deslop. Open draft and return exact head, limitations and sample T3 requests. No merge, watch or child work. The lead handles independent review and release.
 
 ## Receiver ack
-Pending.
+Acknowledged: implement ordered scene backgrounds/layers and shared deterministic timing/preview from the T1 snapshot. Preserve standalone overlays and Blackout; verify pixels, lifecycle, GLES and full suite. Only T2-owned files. No open scope questions; no Pi, merge, watch or child work.
