@@ -5,7 +5,7 @@
 - **Ledger:** 0011 (quick; no spec or plan)
 - **Branch:** orch/0011-one-based-audio-channels
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-140fe8c2-8f59e5a0612a7469
-- **PR:** draft opened after committing this handoff; see branch PR
+- **PR:** https://github.com/pepperhorn/visualz/pull/13 (draft)
 - **Base commit:** 305a18a
 - **Implementation commit:** e28c68021ef5eead962f5dbc20e94856d7f03196
 - **Port:** 5310 (no persistent server)
