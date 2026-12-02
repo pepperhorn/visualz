@@ -49,3 +49,5 @@ None for off-device work. Return any incompatibilities with T1's agreed CLI.
 ## Receiver ack
 
 I will add a separate installer, full-width dsnoop configuration and non-root recorder unit, with USB-only preflight and a manual rollback guide. I will test off-device, keep the existing installer/unit untouched, and use the plan's CLI flags. No open questions.
+
+Review round 1 ack: I will reject stacked and sandbox-masked destinations, verify visible device identity, pin the app UUID, package the T3 page using fixtures only, and clarify rollback/base-installer interaction. Criteria read from commit 32b888c36629491f8632f99aefb84b09ebbad31b.
