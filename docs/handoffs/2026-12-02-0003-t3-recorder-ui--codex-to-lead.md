@@ -7,7 +7,8 @@
 - **Branch:** `orch/0003-t3-recorder-ui`
 - **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-52b819d9-b547fc814f702da2`
 - **Base commit:** `a5efe6c`
-- **PR:** pending draft creation against main
+- **Implementation commit:** `cd697d1706f399c3350cb1d5e5f3c8ff3e13676d`; subsequent commit records the PR URL
+- **PR:** https://github.com/pepperhorn/visualz/pull/18 (draft against main)
 - **Port:** development 5233; recorder deployment 5212; test fixtures use ephemeral ports
 - **Status:** closed
 - **Outcome:** first-test page complete against the pinned fake contract; integration and hardware qualification remain
