@@ -15,4 +15,4 @@ Use T1 acceptance in the plan. Preserve legacy recall, render-facing active over
 Known context: GBrain `projects/visualz-overlays-pr-10` and `projects/visualz-overlay-integration-pr-11`. Existing stage and preview paths diverged before integration, so define a shared, deterministic cue snapshot for T2. Broad ordered queues previously harmed live cue responsiveness; don't serialize unrelated controls.
 
 ## Receiver ack
-Pending.
+Acknowledged: implement versioned scene-owned backgrounds/layers and an atomic live cue snapshot with repeatable generation resets. Preserve legacy recall, standalone overlays and Blackout; cover storage, API, validation and backup compatibility. No renderer/UI changes, Pi, merge, watch or child work. GBrain read: projects/visualz-overlays-pr-10, projects/visualz-five-mode-catalog-pr-29 and projects/visualz-backup-backend-pr-15.
