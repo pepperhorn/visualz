@@ -782,77 +782,145 @@ async def test_refresh_backoff_caps_resets_and_cancels_on_pagehide(api, phone):
     )
 
 
-async def test_audio_channels_use_mixer_numbers_and_keep_stored_indexes(api, phone):
+async def test_audio_channel_dropdowns_save_usb_slots_and_keep_indexes(api, phone):
     _, store = api
     page = phone
+    store.patch({"settings": {"audio": {"device": "hw:Test"}}})
     store.runtime.publish_status(
         "audio", {"devices": [{"id": "hw:Test", "name": "Test mixer", "channels": 32}]}
     )
     await page.get_by_role("button", name="Audio", exact=True).click()
     left = page.get_by_label("Left channel", exact=True)
     right = page.get_by_label("Right channel", exact=True)
-    await page.get_by_role("option", name="Test mixer · 32 channels", exact=True).wait_for(
-        state="attached"
-    )
-    assert await left.input_value() == "1"
-    assert await right.input_value() == "2"
-    for field in (left, right):
-        assert await field.get_attribute("min") == "1"
-        assert await field.get_attribute("max") == "256"
-        assert await field.get_attribute("step") == "1"
-    assert "zero-based" not in await page.locator("body").text_content()
-    patches = []
-
-    def track_patch(request):
-        if request.url.endswith("/api/state") and request.method == "PATCH":
-            patches.append(request)
-
-    page.on("request", track_patch)
-    await left.fill("")
-    await left.press("Tab")
     await page.wait_for_function(
-        "document.querySelector('input[aria-label=\"Left channel\"]').value === '1'"
+        "document.querySelector('select[aria-label=\"Left channel\"]').options.length === 32"
     )
-    assert not patches
-    assert store.get()["settings"]["audio"]["left_channel"] == 0
-    page.remove_listener("request", track_patch)
-    # Unrelated audio numbers keep their schema values and limits.
+    assert await left.input_value() == "0"
+    assert await right.input_value() == "1"
+    assert await left.locator("option").all_text_contents() == [f"USB {i}" for i in range(1, 33)]
+    assert await right.locator("option").count() == 32
+    assert "Mixer USB routing determines their signals" in await page.locator("body").text_content()
     gain = page.get_by_label("Gain", exact=True)
     assert await gain.get_attribute("min") == "0"
     assert await gain.get_attribute("max") == "32"
-    async with page.expect_response(
-        lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH"
-    ):
-        await page.get_by_label("Device", exact=True).select_option('"hw:Test"')
-    await saved(page)
-    for field, number, key in ((left, "32", "left_channel"), (right, "1", "right_channel")):
+    writes = []
+    page.on(
+        "request",
+        lambda r: (
+            writes.append(r.post_data_json)
+            if r.url.endswith("/api/state") and r.method == "PATCH"
+            else None
+        ),
+    )
+    for field, slot, key in ((left, 32, "left_channel"), (right, 1, "right_channel")):
         async with page.expect_response(
             lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH"
         ) as response:
-            await field.fill(number)
-            await field.press("Tab")
+            await field.select_option(label=f"USB {slot}")
         assert (await response.value).request.post_data_json == {
-            "settings": {"audio": {key: int(number) - 1}}
+            "settings": {"audio": {key: slot - 1}}
         }
         await saved(page)
-        assert store.get()["settings"]["audio"][key] == int(number) - 1
-        assert await field.input_value() == number
+        assert store.get()["settings"]["audio"][key] == slot - 1
+    assert len(writes) == 2
+    writes.clear()
     store.patch({"settings": {"audio": {"left_channel": 0, "right_channel": 31}}})
     await page.wait_for_function(
-        "document.querySelector('input[aria-label=\"Left channel\"]').value === '1' && "
-        "document.querySelector('input[aria-label=\"Right channel\"]').value === '32'"
+        "document.querySelector('select[aria-label=\"Left channel\"]').value === '0' && "
+        "document.querySelector('select[aria-label=\"Right channel\"]').value === '31'"
     )
-    await page.get_by_role("button", name="Live", exact=True).click()
-    await page.get_by_role("button", name="Audio", exact=True).click()
-    assert await left.input_value() == "1"
-    assert await right.input_value() == "32"
+    store.runtime.publish_status(
+        "audio", {"devices": [{"id": "hw:Test", "name": "Test mixer", "channels": 2}]}
+    )
+    await right.get_by_role("option", name="USB 32 (unavailable)", exact=True).wait_for(
+        state="attached"
+    )
+    assert await right.input_value() == "31"
+    assert await right.locator("option:checked").is_disabled()
+    assert await left.locator("option").count() == 2
     await page.reload()
     await page.get_by_text("● Connected", exact=True).wait_for()
     await page.get_by_role("button", name="Audio", exact=True).click()
-    assert await left.input_value() == "1"
-    assert await right.input_value() == "32"
-    assert store.get()["settings"]["audio"]["left_channel"] == 0
+    await right.get_by_role("option", name="USB 32 (unavailable)", exact=True).wait_for(
+        state="attached"
+    )
+    await page.evaluate("window.testSockets[0].close()")
+    await page.wait_for_function(
+        "window.testSockets.length > 1 && document.getElementById('connection').textContent.includes('Connected')"
+    )
+    assert await right.input_value() == "31"
+    assert not writes
     assert store.get()["settings"]["audio"]["right_channel"] == 31
+    store.runtime.publish_status(
+        "audio", {"devices": [{"id": "hw:Test", "name": "Test mixer", "channels": 32}]}
+    )
+    await right.get_by_role("option", name="USB 32", exact=True).wait_for(state="attached")
+    assert await right.input_value() == "31"
+    assert not await right.locator("option:checked").is_disabled()
+    assert not writes
+    # Device selection saves only the device; it must not reset an unavailable slot.
+    store.runtime.publish_status(
+        "audio",
+        {
+            "devices": [
+                {"id": "hw:Test", "name": "Test mixer", "channels": 2},
+                {"id": "hw:Small", "name": "Small", "channels": 1},
+            ]
+        },
+    )
+    await page.get_by_role("option", name="Small · 1 channels", exact=True).wait_for(
+        state="attached"
+    )
+    async with page.expect_response(
+        lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH"
+    ):
+        await page.get_by_label("Device", exact=True).select_option('"hw:Small"')
+    await saved(page)
+    assert writes == [{"settings": {"audio": {"device": "hw:Small"}}}]
+    assert await right.input_value() == "31"
+    assert store.get()["settings"]["audio"]["right_channel"] == 31
+    store.patch({"settings": {"audio": {"right_channel": 30}}})
+    await right.get_by_role("option", name="USB 31 (unavailable)", exact=True).wait_for(
+        state="attached"
+    )
+    assert await right.input_value() == "30"
+    assert writes == [{"settings": {"audio": {"device": "hw:Small"}}}]
+
+
+@pytest.mark.parametrize(
+    "devices,selected,count",
+    [
+        ([], "missing", 256),
+        ([{"id": "test"}], "test", 256),
+        *[([{"id": "test", "channels": n}], "test", 256) for n in (None, 0, -1, 2.5, "32", True)],
+        ([{"id": "other", "channels": 2}], "test", 256),
+        ([{"id": "test", "channels": 2}], None, 256),
+        ([{"id": "test", "channels": 512}], "test", 256),
+        ([{"id": "other", "channels": 32}, {"id": "test", "channels": 4}], "test", 4),
+    ],
+)
+async def test_audio_dropdown_metadata_bounds_without_refresh_writes(
+    api, phone, devices, selected, count
+):
+    _, store = api
+    store.patch({"settings": {"audio": {"device": selected}}})
+    store.runtime.publish_status("audio", {"devices": devices})
+    writes = []
+    phone.on(
+        "request",
+        lambda r: (
+            writes.append(r) if r.url.endswith("/api/state") and r.method == "PATCH" else None
+        ),
+    )
+    await phone.get_by_role("button", name="Audio", exact=True).click()
+    left = phone.get_by_label("Left channel", exact=True)
+    await phone.wait_for_function(
+        "count => document.querySelector('select[aria-label=\"Left channel\"]').options.length === count",
+        arg=count,
+    )
+    assert await left.locator("option").last.text_content() == f"USB {count}"
+    assert await left.input_value() == "0"
+    assert not writes
 
 
 async def test_fractional_gain_keyboard_precision_and_remote_sync(api, phone):
@@ -896,7 +964,10 @@ async def test_fractional_gain_keyboard_precision_and_remote_sync(api, phone):
     await exact.press("Tab")
     await saved(page)
     assert store.get()["settings"]["audio"]["gain"] == 1.3456789
-    assert await page.get_by_label("Left channel", exact=True).get_attribute("type") == "number"
+    assert (
+        await page.get_by_label("Left channel", exact=True).evaluate("node => node.tagName")
+        == "SELECT"
+    )
     assert await page.get_by_role("slider", name="Left channel slider").count() == 0
 
 
