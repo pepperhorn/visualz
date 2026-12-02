@@ -538,6 +538,8 @@
           previewEpoch = 0,
           editing = null,
           overlayPending = false,
+          overlaySelection = null,
+          overlayDirty = true,
           noticeTimer,
           invalidationGeneration = 0,
           mutationGeneration = 0;
@@ -669,9 +671,11 @@
           clearTimeout(retryTimer);
           retryTimer = null;
           refreshController?.abort();
+          overlayDirty = true;
+          render();
         }
         function refreshProtected() {
-          refreshDirty = protectedScopes.length > 0;
+          refreshDirty = overlayDirty || protectedScopes.length > 0;
           pumpRefresh();
         }
         async function pumpRefresh() {
@@ -711,6 +715,8 @@
             for (const job of jobs)
               if (pendingEdits.includes(job))
                 pendingEdits.splice(pendingEdits.indexOf(job), 1);
+            overlaySelection = latest.active_overlay;
+            overlayDirty = false;
             refreshDirty = false;
             retryDelay = 250;
             if (syncError) notify("State synchronized");
@@ -878,6 +884,7 @@
               String(serverState.settings.blackout.enabled),
             );
           }
+          overlayDirty = true;
           render();
           queueMicrotask(refreshProtected);
         }
@@ -1559,12 +1566,14 @@
             hash = Math.imul(hash ^ content.charCodeAt(i), 16777619);
           return `/api/overlays/${overlay.id}/preview?t=${(hash >>> 0).toString(16)}-${previewEpoch}`;
         }
+        const overlayBlocked = () =>
+          overlayPending || overlayDirty || !canRefresh();
         async function toggleOverlay(id) {
-          if (overlayPending) return;
-          if (!connected) throw Error("Stage disconnected. Reconnect before toggling.");
-          const active = state.active_overlay === id;
+          if (overlayBlocked()) return;
+          const active = overlaySelection === id;
           overlayPending = true;
-          render();
+          mutationGeneration++;
+          suspendRefresh();
           try {
             await client.request(
               active ? "/api/overlays/clear" : `/api/overlays/${id}/live`,
@@ -1572,17 +1581,11 @@
               active ? { expected_overlay: id } : undefined,
             );
           } finally {
-            try {
-              let generation, latest;
-              do {
-                generation = invalidationGeneration;
-                latest = await client.request("/api/state");
-              } while (generation !== invalidationGeneration);
-              receive(latest);
-            } finally {
-              overlayPending = false;
-              render();
-            }
+            mutationGeneration++;
+            overlayPending = false;
+            overlayDirty = true;
+            refreshProtected();
+            render();
           }
         }
         function slides(parent) {
@@ -1593,17 +1596,17 @@
             img.src = previewURL(overlay);
             img.alt = overlay.name + " preview";
             img.loading = "lazy";
-            const active = state.active_overlay === overlay.id,
+            const active = overlaySelection === overlay.id,
               toggle = button("", () => toggleOverlay(overlay.id));
             toggle.setAttribute("aria-pressed", String(active));
-            toggle.setAttribute("aria-disabled", String(overlayPending));
-            toggle.setAttribute("aria-busy", String(overlayPending));
+            toggle.setAttribute("aria-disabled", String(overlayBlocked()));
+            toggle.setAttribute("aria-busy", String(overlayBlocked()));
             toggle.setAttribute("aria-label", overlay.name);
             toggle.append(
               img,
               el(
                 "span",
-                `${overlay.name} · ${active ? "On" : "Off"}${overlayPending ? " · Updating…" : ""}`,
+                `${overlay.name} · ${active ? "On" : "Off"}${overlayBlocked() ? " · Updating…" : ""}`,
               ),
             );
             c.append(toggle);

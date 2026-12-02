@@ -39,10 +39,10 @@ PYTHONPATH=/tmp/visualz-t6-playwright xvfb-run -a .venv/bin/python -m pytest
 
 ```text
 All checks passed!
-334 passed, 1 warning in 70.03s (0:01:10)
+338 passed, 1 warning in 75.73s (0:01:15)
 ```
 
-The warning is pygame's existing pkg_resources deprecation. All tests ran, including Chromium and GL tests; no skips. Orch-deslop replaced a dynamic test import with a normal import; final code and prose review required no further cleanup. Full verification passed before and after review; the output above is the final run.
+The warning is pygame's existing pkg_resources deprecation. All tests ran, including Chromium and GL tests; no skips. Orch-deslop removed the ad hoc selection GET/receive path and nested reconciliation finally. Selection now shares the existing editor refresh ordering and retry schedule. Final code and prose review required no further cleanup. Full verification passed before and after review; the output above is the final run.
 
 ## Decisions made
 
@@ -81,3 +81,21 @@ PR #19 reported a conflict after main advanced during verification. Merged main 
 ## Review round 2 receiver ack
 
 Read scope and acceptance via `git show 0a8b0827a0d114aed8eef1c0e2384740435eddee:docs/handoffs/2026-12-02-0013-live-overlay-toggle-review2--lead-to-codex.md`. I will use HTTP reads as the sole tile-selection source, treat unversioned frames as invalidations for that field, retain the gate after failed reconciliation, and retry with bounded backoff and lifecycle cancellation. I own only web/index.html, tests/web/test_live_overlay_toggle.py and this return handoff for R2. Server conditional clear and footer behavior stay intact. I will reproduce both arrival orders in Chromium, verify reconnect/visibility and prior regressions, run full verification and orch-deslop, and push this branch without Pi access, merge, watch or child work. No open questions.
+
+## Review round 2 fixes
+
+Both findings in [review 6146341531](https://github.com/pepperhorn/visualz/pull/19#pullrequestreview-6146341531) are addressed in the R2 revision:
+
+- Tiles read selection only from a dedicated HTTP-refreshed value. Unversioned WebSocket frames invalidate that value and schedule a coalesced read; they never replace it. A selection read applies only active_overlay, never the full state response through receive(). Other fields keep their existing synchronization paths.
+- Selection reuses the existing protected-state refresh pump, so there is one read and one retry schedule for both selection and editor reconciliation. An invalidation that overtakes a read makes its response obsolete and schedules another read. Command completion always invalidates selection, including rejected commands. The gate remains closed during pending commands and while selection needs reconciliation.
+- Failed reads show an error and keep Updating… with aria-disabled/aria-busy. The existing shared retry starts at 250 ms and doubles up to a 5-second cap, independent of future state frames. A successful read resets backoff and restores pointer/keyboard actions with focus retained.
+- Existing disconnect, pagehide and visibility hooks cancel the shared read and retry timer. Suspension marks selection dirty and keeps tiles gated. Reconnect, pageshow and visible visibility restart reconciliation. Existing abort and generation checks prevent obsolete responses from being installed.
+- Chromium now holds and replays the ordered state stream: Lower third's old frame arrives after Title card's successful GET, cannot flip the tiles, and the next deliberate accepted Enter sends conditional Clear. Later queued frames also cannot replace the current HTTP selection.
+- The failed-read reproduction commits Title card, holds its state frames, fails the first GET with 503 and retries without a state frame. Space and pointer activation while unknown send no duplicate live command. After recovery, Space sends conditional Clear. A simultaneous Now playing change remains untouched by the selection GET.
+- Additional Chromium regressions cancel a held stale read across reconnect and visibility suspension, then recover to the other operator's current selection. R1's WS-overtakes-GET regression now waits for the HTTP reconciliation rather than trusting the raw frame. Existing remote switching, conditional clear, footer, fade and GL tests remain in the suite.
+
+R2 changes only web/index.html, tests/web/test_live_overlay_toggle.py and this return handoff. No server or renderer edits, merge, Pi access, watch or child work in this round.
+
+R2 verification note: an initial separate selection reader caused three existing editor retry tests to fail because it issued an independent GET and retry timer. Replaced it with selection reconciliation inside the existing protected-state refresh pump. All 27 focused overlay and web regression tests then passed together (41.57 seconds); the existing backoff assertions remain unchanged. No new retry loop or timer remains.
+
+R2 full verification passed all 338 tests in 75.55 seconds with no skips. Final post-orch-deslop output is recorded in Verification above. The only warning is the existing pygame pkg_resources deprecation.

@@ -14,6 +14,30 @@ async def operators(api):
         except playwright.Error:
             pytest.skip("Optional Playwright Chromium is not installed")
         context = await browser.new_context(viewport={"width": 390, "height": 844})
+        await context.add_init_script("""
+            window.testSockets = [];
+            window.heldStates = [];
+            const Original = WebSocket;
+            window.WebSocket = class extends Original {
+                constructor(...args) {
+                    super(...args);
+                    window.testSockets.push(this);
+                    this.addEventListener("message", event => {
+                        if (window.holdStates && !window.replayingState &&
+                            JSON.parse(event.data).type === "state") {
+                            event.stopImmediatePropagation();
+                            window.heldStates.push([this, event.data]);
+                        }
+                    });
+                }
+            };
+            window.replayState = () => {
+                const [socket, data] = window.heldStates.shift();
+                window.replayingState = true;
+                try { socket.dispatchEvent(new MessageEvent("message", {data})); }
+                finally { window.replayingState = false; }
+            };
+        """)
         pages = [await context.new_page(), await context.new_page()]
         errors = []
         for page in pages:
@@ -305,7 +329,9 @@ async def test_pending_tiles_gate_rapid_taps_and_wait_for_current_state(api, ope
         await expect(title).to_have_attribute("aria-disabled", "true")
         # A broadcast newer than the held GET must not be overwritten by its old snapshot.
         await second.get_by_role("button", name="Lower third", exact=True).click()
-        await expect(lower).to_have_attribute("aria-pressed", "true")
+        await expect(
+            second.get_by_role("button", name="Lower third", exact=True)
+        ).to_have_attribute("aria-disabled", "false")
         refresh_release.set()
         await expect(title).to_have_attribute("aria-disabled", "false")
         await expect(title).to_be_focused()
@@ -329,3 +355,181 @@ async def test_pending_tiles_gate_rapid_taps_and_wait_for_current_state(api, ope
     finally:
         release.set()
         refresh_release.set()
+
+
+async def test_ordered_old_websocket_frame_cannot_replace_http_selection(api, operators):
+    import asyncio
+
+    from playwright.async_api import expect
+
+    _, store = api
+    first, second = operators
+    title = first.get_by_role("button", name="Title card", exact=True)
+    await expect(title).to_have_attribute("aria-disabled", "false")
+    await first.evaluate("window.holdStates = true")
+    await second.get_by_role("button", name="Lower third", exact=True).click()
+    await first.wait_for_function("window.heldStates.length >= 1")
+    posts = []
+    first.on("request", lambda request: posts.append(request) if request.method == "POST" else None)
+    await title.focus()
+    await title.press("Enter")
+    await expect(title).to_have_attribute("aria-disabled", "false")
+    await expect(title).to_have_attribute("aria-pressed", "true")
+    await first.wait_for_function("window.heldStates.length >= 2")
+    assert store.get()["active_overlay"] == "title-card"
+    refreshing, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_read(route):
+        response = await route.fetch()
+        refreshing.set()
+        await release.wait()
+        await route.fulfill(response=response)
+
+    await first.route("**/api/state", hold_read)
+    try:
+        assert (
+            await first.evaluate("JSON.parse(window.heldStates[0][1]).state.active_overlay")
+            == "lower-third"
+        )
+        await first.evaluate("window.replayState()")
+        await asyncio.wait_for(refreshing.wait(), 5)
+        await expect(title).to_have_attribute("aria-pressed", "true")
+        await expect(title).to_have_attribute("aria-disabled", "true")
+        await title.press("Enter")
+        assert len(posts) == 1
+        release.set()
+        await expect(title).to_have_attribute("aria-disabled", "false")
+        await expect(title).to_be_focused()
+        await title.press("Enter")
+        await expect(title).to_have_attribute("aria-disabled", "false")
+        await expect(title).to_have_attribute("aria-pressed", "false")
+        assert [request.url.rsplit("/", 1)[-1] for request in posts] == ["live", "clear"]
+        assert posts[-1].post_data_json == {"expected_overlay": "title-card"}
+        assert store.get()["active_overlay"] is None
+        # Replay the later Title card and Clear frames in their original stream order.
+        while await first.evaluate("window.heldStates.length"):
+            await first.evaluate("window.replayState()")
+            await expect(title).to_have_attribute("aria-disabled", "false")
+            await expect(title).to_have_attribute("aria-pressed", "false")
+    finally:
+        release.set()
+
+
+async def test_failed_post_commit_read_stays_gated_until_automatic_recovery(api, operators):
+    import asyncio
+
+    from playwright.async_api import expect
+
+    _, store = api
+    first, _ = operators
+    title = first.get_by_role("button", name="Title card", exact=True)
+    await expect(title).to_have_attribute("aria-disabled", "false")
+    band = await first.get_by_label("Band", exact=True).input_value()
+    await first.evaluate("window.holdStates = true")
+    retry, release = asyncio.Event(), asyncio.Event()
+    reads, posts = [], []
+    first.on("request", lambda request: posts.append(request) if request.method == "POST" else None)
+
+    async def fail_then_hold(route):
+        reads.append(route.request)
+        if len(reads) == 1:
+            await route.fulfill(status=503, json={"error": "selection read unavailable"})
+        else:
+            retry.set()
+            await release.wait()
+            await route.continue_()
+
+    await first.route("**/api/state", fail_then_hold)
+    try:
+        await title.focus()
+        await title.press("Enter")
+        await expect(first.locator("#notice")).to_contain_text("State refresh failed")
+        assert store.get()["active_overlay"] == "title-card"
+        await expect(title).to_have_text("Title card · Off · Updating…")
+        await title.press("Space")
+        await title.click(force=True)
+        assert len(posts) == 1
+        await asyncio.wait_for(retry.wait(), 5)
+        await expect(title).to_have_attribute("aria-disabled", "true")
+        store.patch({"now_playing": {"band": "WS-owned field"}})
+        await title.focus()
+        release.set()
+        await expect(title).to_have_attribute("aria-disabled", "false")
+        await expect(title).to_have_attribute("aria-pressed", "true")
+        await expect(title).to_be_focused()
+        assert await first.get_by_label("Band", exact=True).input_value() == band
+        await title.press("Space")
+        await expect(title).to_have_attribute("aria-disabled", "false")
+        await expect(title).to_have_attribute("aria-pressed", "false")
+        assert [request.url.rsplit("/", 1)[-1] for request in posts] == ["live", "clear"]
+        assert posts[-1].post_data_json == {"expected_overlay": "title-card"}
+        assert store.get()["active_overlay"] is None
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("lifecycle", ["reconnect", "visibility"])
+async def test_lifecycle_discards_held_selection_read_and_recovers(api, operators, lifecycle):
+    import asyncio
+
+    from playwright.async_api import expect
+
+    _, store = api
+    first, second = operators
+    title = first.get_by_role("button", name="Title card", exact=True)
+    lower = first.get_by_role("button", name="Lower third", exact=True)
+    await expect(title).to_have_attribute("aria-disabled", "false")
+    arrived, release = asyncio.Event(), asyncio.Event()
+    reads = []
+
+    async def hold_first_read(route):
+        reads.append(route.request)
+        if len(reads) == 1:
+            response = await route.fetch()
+            arrived.set()
+            await release.wait()
+            await route.fulfill(response=response)
+        else:
+            await route.continue_()
+
+    await first.route("**/api/state", hold_first_read)
+    block_reconnect = True
+
+    async def route_socket(ws):
+        if block_reconnect:
+            await ws.close()
+        else:
+            await ws.connect_to_server()
+
+    try:
+        await title.click()
+        await asyncio.wait_for(arrived.wait(), 5)
+        if lifecycle == "reconnect":
+            # Prevent reconnect until this test has changed the stage.
+            await first.route_web_socket("**/ws", route_socket)
+            await first.evaluate("window.testSockets.at(-1).close()")
+            await first.get_by_text("○ Reconnecting…", exact=True).wait_for()
+        else:
+            await first.evaluate("""
+                Object.defineProperty(document, "hidden", {configurable: true, get: () => true});
+                document.dispatchEvent(new Event("visibilitychange"));
+            """)
+        await expect(title).to_have_attribute("aria-disabled", "true")
+        await second.get_by_role("button", name="Lower third", exact=True).click()
+        await expect(
+            second.get_by_role("button", name="Lower third", exact=True)
+        ).to_have_attribute("aria-disabled", "false")
+        if lifecycle == "reconnect":
+            block_reconnect = False
+        else:
+            await first.evaluate("""
+                delete document.hidden;
+                document.dispatchEvent(new Event("visibilitychange"));
+            """)
+        await expect(title).to_have_attribute("aria-disabled", "false")
+        release.set()
+        await expect(lower).to_have_attribute("aria-pressed", "true")
+        await expect(title).to_have_attribute("aria-pressed", "false")
+        assert store.get()["active_overlay"] == "lower-third"
+    finally:
+        release.set()
