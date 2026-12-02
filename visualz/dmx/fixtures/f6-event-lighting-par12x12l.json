@@ -1,0 +1,257 @@
+{
+  "$schema": "https://raw.githubusercontent.com/OpenLightingProject/open-fixture-library/master/schemas/fixture.json",
+  "name": "Event Lighting Lite PAR12X12L",
+  "categories": [
+    "Other"
+  ],
+  "meta": {
+    "authors": [
+      "Visualz"
+    ],
+    "createDate": "2026-12-02",
+    "lastModifyDate": "2026-12-02"
+  },
+  "verified": false,
+  "comment": "Program speed requires program 1..13. Manual specifies overall 1..20 Hz but no calibrated DMX-to-Hz curve; no numeric mapping assumed.",
+  "links": {
+    "manual": [
+      "https://content.event-lighting.com.au/manuals/PAR12X12L_User_Manual.pdf"
+    ]
+  },
+  "source": {
+    "title": "Event Lighting PAR12X12L user manual V1.0 (2021-11-01), DMX chart pp4-5",
+    "url": "https://content.event-lighting.com.au/manuals/PAR12X12L_User_Manual.pdf"
+  },
+  "availableChannels": {
+    "Red": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Red"
+      }
+    },
+    "Green": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Green"
+      }
+    },
+    "Blue": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Blue"
+      }
+    },
+    "White": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "White"
+      }
+    },
+    "Amber": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Amber"
+      }
+    },
+    "UV": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "UV"
+      }
+    },
+    "Dimmer": {
+      "capability": {
+        "type": "Intensity"
+      }
+    },
+    "Strobe": {
+      "capabilities": [
+        {
+          "type": "NoFunction",
+          "dmxRange": [
+            0,
+            12
+          ]
+        },
+        {
+          "type": "ShutterStrobe",
+          "dmxRange": [
+            13,
+            255
+          ],
+          "shutterEffect": "Strobe",
+          "speedStart": "slow",
+          "speedEnd": "fast"
+        }
+      ]
+    },
+    "Programs": {
+      "capabilities": [
+        {
+          "type": "NoFunction",
+          "dmxRange": [
+            0,
+            9
+          ]
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            10,
+            19
+          ],
+          "effectName": "1"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            20,
+            29
+          ],
+          "effectName": "2"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            30,
+            39
+          ],
+          "effectName": "3"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            40,
+            49
+          ],
+          "effectName": "4"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            50,
+            59
+          ],
+          "effectName": "5"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            60,
+            69
+          ],
+          "effectName": "6"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            70,
+            79
+          ],
+          "effectName": "7"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            80,
+            89
+          ],
+          "effectName": "8"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            90,
+            99
+          ],
+          "effectName": "9"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            100,
+            109
+          ],
+          "effectName": "10"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            110,
+            119
+          ],
+          "effectName": "11"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            120,
+            129
+          ],
+          "effectName": "12"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            130,
+            139
+          ],
+          "effectName": "13"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            140,
+            255
+          ],
+          "effectName": "Sound",
+          "soundControlled": true
+        }
+      ]
+    },
+    "Program speed": {
+      "capability": {
+        "type": "Speed",
+        "speedStart": "slow",
+        "speedEnd": "fast"
+      }
+    },
+    "Fade": {
+      "capability": {
+        "type": "Generic",
+        "comment": "Requires nod0 menu setting"
+      }
+    }
+  },
+  "modes": [
+    {
+      "name": "6-channel",
+      "shortName": "6ch",
+      "channels": [
+        "Red",
+        "Green",
+        "Blue",
+        "White",
+        "Amber",
+        "UV"
+      ]
+    },
+    {
+      "name": "11-channel",
+      "shortName": "11ch",
+      "channels": [
+        "Dimmer",
+        "Red",
+        "Green",
+        "Blue",
+        "White",
+        "Amber",
+        "UV",
+        "Strobe",
+        "Programs",
+        "Program speed",
+        "Fade"
+      ]
+    }
+  ]
+}

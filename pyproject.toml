@@ -24,6 +24,7 @@ visualz = "visualz.__main__:main"
 [tool.setuptools.packages.find]
 include = ["visualz*"]
 [tool.setuptools.package-data]
+"visualz.dmx" = ["*.json", "fixtures/*.json"]
 "visualz.schema" = ["*.json"]
 "visualz" = ["fonts/*/*.ttf", "fonts/*/OFL.txt", "fonts/LICENSES.md"]
 "visualz.overlay" = ["examples/*.json"]

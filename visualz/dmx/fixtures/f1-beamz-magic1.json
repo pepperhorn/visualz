@@ -1,0 +1,278 @@
+{
+  "$schema": "https://raw.githubusercontent.com/OpenLightingProject/open-fixture-library/master/schemas/fixture.json",
+  "name": "BeamZ Magic1 UV Derby Strobe",
+  "categories": [
+    "Other"
+  ],
+  "meta": {
+    "authors": [
+      "Visualz"
+    ],
+    "createDate": "2026-12-02",
+    "lastModifyDate": "2026-12-02"
+  },
+  "verified": false,
+  "comment": "Effect selection requires the corresponding source channels enabled. No numeric strobe calibration in manual.",
+  "links": {
+    "manual": [
+      "https://www.beamzlighting.com/wp-content/uploads/2026/03/153.733-Magic1-9x3w-6x2-in-1-UV-WW-6x-strobe-DMX-IRC-V2.0.pdf"
+    ]
+  },
+  "source": {
+    "title": "BeamZ Magic 1 153.733 instruction manual V2.0, DMX chart p35",
+    "url": "https://www.beamzlighting.com/wp-content/uploads/2026/03/153.733-Magic1-9x3w-6x2-in-1-UV-WW-6x-strobe-DMX-IRC-V2.0.pdf"
+  },
+  "availableChannels": {
+    "UV": {
+      "capabilities": [
+        {
+          "type": "NoFunction",
+          "dmxRange": [
+            0,
+            9
+          ]
+        },
+        {
+          "type": "ColorIntensity",
+          "dmxRange": [
+            10,
+            255
+          ],
+          "color": "UV",
+          "brightness": "100%"
+        }
+      ]
+    },
+    "White": {
+      "capabilities": [
+        {
+          "type": "NoFunction",
+          "dmxRange": [
+            0,
+            9
+          ]
+        },
+        {
+          "type": "ColorIntensity",
+          "dmxRange": [
+            10,
+            255
+          ],
+          "color": "White",
+          "brightness": "100%"
+        }
+      ]
+    },
+    "Derby colours": {
+      "capabilities": [
+        {
+          "type": "NoFunction",
+          "dmxRange": [
+            0,
+            9
+          ]
+        },
+        {
+          "type": "ColorPreset",
+          "dmxRange": [
+            10,
+            44
+          ],
+          "comment": "R/B/CTO"
+        },
+        {
+          "type": "ColorPreset",
+          "dmxRange": [
+            45,
+            79
+          ],
+          "comment": "R/W/CTO"
+        },
+        {
+          "type": "ColorPreset",
+          "dmxRange": [
+            80,
+            114
+          ],
+          "comment": "B/G/Pink"
+        },
+        {
+          "type": "ColorPreset",
+          "dmxRange": [
+            115,
+            149
+          ],
+          "comment": "R/B/W/CTO"
+        },
+        {
+          "type": "ColorPreset",
+          "dmxRange": [
+            150,
+            184
+          ],
+          "comment": "G/B/W/CTO/Pink"
+        },
+        {
+          "type": "ColorPreset",
+          "dmxRange": [
+            185,
+            219
+          ],
+          "comment": "R/G/B/CTO/Pink"
+        },
+        {
+          "type": "ColorPreset",
+          "dmxRange": [
+            220,
+            255
+          ],
+          "comment": "All"
+        }
+      ]
+    },
+    "Effect selection": {
+      "capabilities": [
+        {
+          "type": "Effect",
+          "dmxRange": [
+            0,
+            36
+          ],
+          "effectName": "All"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            37,
+            73
+          ],
+          "effectName": "UV"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            74,
+            110
+          ],
+          "effectName": "White"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            111,
+            147
+          ],
+          "effectName": "Derby"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            148,
+            184
+          ],
+          "effectName": "UV + White"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            185,
+            221
+          ],
+          "effectName": "UV + Derby"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            222,
+            255
+          ],
+          "effectName": "White + Derby"
+        }
+      ]
+    },
+    "Strobe": {
+      "capabilities": [
+        {
+          "type": "NoFunction",
+          "dmxRange": [
+            0,
+            9
+          ]
+        },
+        {
+          "type": "ShutterStrobe",
+          "dmxRange": [
+            10,
+            255
+          ],
+          "shutterEffect": "Strobe",
+          "speedStart": "fast",
+          "speedEnd": "slow"
+        }
+      ]
+    },
+    "Rotation": {
+      "capabilities": [
+        {
+          "type": "NoFunction",
+          "dmxRange": [
+            0,
+            9
+          ]
+        },
+        {
+          "type": "Rotation",
+          "dmxRange": [
+            10,
+            255
+          ],
+          "speedStart": "fast",
+          "speedEnd": "slow"
+        }
+      ]
+    },
+    "Programs": {
+      "capabilities": [
+        {
+          "type": "NoFunction",
+          "dmxRange": [
+            0,
+            50
+          ]
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            51,
+            200
+          ],
+          "effectName": "Automatic"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            201,
+            255
+          ],
+          "effectName": "Sound",
+          "soundControlled": true
+        }
+      ]
+    }
+  },
+  "modes": [
+    {
+      "name": "7-channel",
+      "shortName": "7ch",
+      "channels": [
+        "UV",
+        "White",
+        "Derby colours",
+        "Effect selection",
+        "Strobe",
+        "Rotation",
+        "Programs"
+      ]
+    }
+  ]
+}

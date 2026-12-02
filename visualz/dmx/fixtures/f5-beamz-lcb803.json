@@ -1,0 +1,89 @@
+{
+  "$schema": "https://raw.githubusercontent.com/OpenLightingProject/open-fixture-library/master/schemas/fixture.json",
+  "name": "BeamZ LCB803 150.561",
+  "categories": [
+    "Other"
+  ],
+  "meta": {
+    "authors": [
+      "Visualz"
+    ],
+    "createDate": "2026-12-02",
+    "lastModifyDate": "2026-12-02"
+  },
+  "verified": false,
+  "comment": "Brand match from manual; confirm model 150.561 on unit. Ships whole-bar 3/6-channel modes only. No numeric strobe calibration or off range documented.",
+  "links": {
+    "manual": [
+      "https://www.beamzlighting.com/wp-content/uploads/2025/02/150.561-LCB803-LEDColors-80_V1.5.pdf"
+    ]
+  },
+  "source": {
+    "title": "BeamZ LCB803 LED BAR 80x 3-in-1 instruction manual V1.5, DMX chart p27",
+    "url": "https://www.beamzlighting.com/wp-content/uploads/2025/02/150.561-LCB803-LEDColors-80_V1.5.pdf"
+  },
+  "availableChannels": {
+    "Red": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Red"
+      }
+    },
+    "Green": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Green"
+      }
+    },
+    "Blue": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Blue"
+      }
+    },
+    "Dimmer": {
+      "capability": {
+        "type": "Intensity"
+      }
+    },
+    "Strobe": {
+      "capability": {
+        "type": "ShutterStrobe",
+        "shutterEffect": "Strobe",
+        "speedStart": "fast",
+        "speedEnd": "slow"
+      }
+    },
+    "Auto": {
+      "capability": {
+        "type": "Effect",
+        "effectName": "Auto",
+        "speedStart": "fast",
+        "speedEnd": "slow"
+      }
+    }
+  },
+  "modes": [
+    {
+      "name": "3-channel",
+      "shortName": "3ch",
+      "channels": [
+        "Red",
+        "Green",
+        "Blue"
+      ]
+    },
+    {
+      "name": "6-channel",
+      "shortName": "6ch",
+      "channels": [
+        "Dimmer",
+        "Strobe",
+        "Red",
+        "Green",
+        "Blue",
+        "Auto"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,251 @@
+{
+  "$schema": "https://raw.githubusercontent.com/OpenLightingProject/open-fixture-library/master/schemas/fixture.json",
+  "name": "U\u2019King Mini LED Moving Head",
+  "categories": [
+    "Other"
+  ],
+  "meta": {
+    "authors": [
+      "Visualz"
+    ],
+    "createDate": "2026-12-02",
+    "lastModifyDate": "2026-12-02"
+  },
+  "verified": false,
+  "comment": "RGBW variant from the matching titled manual; confirm against unit before use. Reset values outside 150..200 are undocumented. No numeric strobe calibration. Not the OFL U\u2019King gobo spot (9/11-channel).",
+  "links": {
+    "manual": [
+      "https://manuals.plus/m/e245ddf72043c7cd7ae89290a7ef5f1ca70b2031c5905895d5b8327867f56df4"
+    ]
+  },
+  "source": {
+    "title": "U\u2019King MINI LED MOVING HEAD User\u2019s Manual, 9/14-channel chart (manufacturer sheet mirrored by Manuals+)",
+    "url": "https://manuals.plus/m/e245ddf72043c7cd7ae89290a7ef5f1ca70b2031c5905895d5b8327867f56df4"
+  },
+  "availableChannels": {
+    "Pan": {
+      "capability": {
+        "type": "Pan"
+      },
+      "fineChannelAliases": [
+        "Pan fine"
+      ]
+    },
+    "Tilt": {
+      "capability": {
+        "type": "Tilt"
+      },
+      "fineChannelAliases": [
+        "Tilt fine"
+      ]
+    },
+    "XY speed": {
+      "capability": {
+        "type": "PanTiltSpeed"
+      }
+    },
+    "Dimmer/Strobe": {
+      "capabilities": [
+        {
+          "type": "ShutterStrobe",
+          "dmxRange": [
+            0,
+            7
+          ],
+          "shutterEffect": "Closed"
+        },
+        {
+          "type": "Intensity",
+          "dmxRange": [
+            8,
+            134
+          ]
+        },
+        {
+          "type": "ShutterStrobe",
+          "dmxRange": [
+            135,
+            239
+          ],
+          "shutterEffect": "Strobe",
+          "speedStart": "slow",
+          "speedEnd": "fast"
+        },
+        {
+          "type": "ShutterStrobe",
+          "dmxRange": [
+            240,
+            255
+          ],
+          "shutterEffect": "Open"
+        }
+      ]
+    },
+    "Red": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Red"
+      }
+    },
+    "Green": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Green"
+      }
+    },
+    "Blue": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Blue"
+      }
+    },
+    "White": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "White"
+      }
+    },
+    "Macro": {
+      "capabilities": [
+        {
+          "type": "NoFunction",
+          "dmxRange": [
+            0,
+            7
+          ]
+        },
+        {
+          "type": "ColorPreset",
+          "dmxRange": [
+            8,
+            231
+          ],
+          "comment": "Built-in colours; individual ranges not documented"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            232,
+            255
+          ],
+          "effectName": "Colour jump"
+        }
+      ]
+    },
+    "Jump speed": {
+      "capability": {
+        "type": "Speed"
+      }
+    },
+    "Programs": {
+      "capabilities": [
+        {
+          "type": "NoFunction",
+          "dmxRange": [
+            0,
+            7
+          ]
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            8,
+            63
+          ],
+          "effectName": "Fast auto"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            64,
+            127
+          ],
+          "effectName": "Slow auto"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            128,
+            191
+          ],
+          "effectName": "Sound 1",
+          "soundControlled": true
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            192,
+            255
+          ],
+          "effectName": "Sound 2",
+          "soundControlled": true
+        }
+      ]
+    },
+    "Reset": {
+      "capabilities": [
+        {
+          "type": "Generic",
+          "dmxRange": [
+            0,
+            149
+          ],
+          "comment": "Undocumented"
+        },
+        {
+          "type": "Maintenance",
+          "dmxRange": [
+            150,
+            200
+          ],
+          "comment": "Reset"
+        },
+        {
+          "type": "Generic",
+          "dmxRange": [
+            201,
+            255
+          ],
+          "comment": "Undocumented"
+        }
+      ]
+    }
+  },
+  "modes": [
+    {
+      "name": "9-channel",
+      "shortName": "9ch",
+      "channels": [
+        "Pan",
+        "Tilt",
+        "Dimmer/Strobe",
+        "Red",
+        "Green",
+        "Blue",
+        "White",
+        "XY speed",
+        "Reset"
+      ]
+    },
+    {
+      "name": "14-channel",
+      "shortName": "14ch",
+      "channels": [
+        "Pan",
+        "Pan fine",
+        "Tilt",
+        "Tilt fine",
+        "XY speed",
+        "Dimmer/Strobe",
+        "Red",
+        "Green",
+        "Blue",
+        "White",
+        "Macro",
+        "Jump speed",
+        "Programs",
+        "Reset"
+      ]
+    }
+  ]
+}
