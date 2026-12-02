@@ -1,4 +1,10 @@
 from threading import Event
+import asyncio
+from contextlib import contextmanager
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZipFile
+import pytest
 import subprocess
 import sys
 from PIL import Image
@@ -106,6 +112,135 @@ def test_shutdown_reaps_active_camera_process_and_skips_other_due_sets(tmp_path,
         assert len(processes) == 1
         assert processes[0].poll() is not None
         assert all(not worker.photos(key) for key in ("a", "b", "c"))
+    finally:
+        worker.close()
+        store.close()
+
+
+async def test_backup_excludes_camera_photo_until_atomic_publication(api, monkeypatch):
+
+    client, store = api
+    ps = picture_set("crowd")
+    ps["camera"]["save"] = True
+    store.patch({"picture_sets": {"crowd": ps}})
+    worker = Worker(store)
+    monkeypatch.setattr(worker, "_capture", lambda config: Image.new("RGB", (32, 24), "red"))
+    entered, release = Event(), Event()
+    original_open = Path.open
+    temporary_paths = []
+
+    class PausedWriter:
+        def __init__(self, file):
+            self.file = file
+
+        def __getattr__(self, name):
+            return getattr(self.file, name)
+
+        def write(self, content):
+            split = len(content) // 2
+            self.file.write(content[:split])
+            self.file.flush()
+            entered.set()
+            assert release.wait(5)
+            return split + self.file.write(content[split:])
+
+    @contextmanager
+    def paused_file(path, *args, **kwargs):
+        with original_open(path, *args, **kwargs) as file:
+            yield PausedWriter(file)
+
+    def open_file(path, *args, **kwargs):
+        if path.suffix == ".tmp" and args == ("xb",):
+            temporary_paths.append(path)
+            return paused_file(path, *args, **kwargs)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    task = asyncio.create_task(asyncio.to_thread(worker._take, "crowd", ps["camera"]))
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        directory = store.data_dir / "camera/crowd"
+        assert not list(directory.glob("*.jpg"))
+        assert temporary_paths[0].stat().st_size > 0
+        response = await client.get("/control/backup.zip")
+        assert response.status == 200
+        with ZipFile(BytesIO(await response.read())) as archive:
+            assert not any(name.startswith("camera/") for name in archive.namelist())
+        release.set()
+        await task
+        photos = list(directory.glob("*.jpg"))
+        assert len(photos) == 1
+        assert not temporary_paths[0].exists()
+        response = await client.get("/control/backup.zip")
+        with ZipFile(BytesIO(await response.read())) as archive:
+            content = archive.read(photos[0].relative_to(store.data_dir).as_posix())
+            assert content == photos[0].read_bytes()
+            with Image.open(BytesIO(content)) as photo:
+                photo.load()
+                assert photo.size == (32, 24)
+    finally:
+        release.set()
+        await task
+        worker.close()
+
+
+def test_failed_camera_photo_publication_cleans_temporary_file(tmp_path, monkeypatch):
+
+    store = Store(tmp_path)
+    worker = Worker(store)
+    config = dict(picture_set("crowd")["camera"], save=True)
+    monkeypatch.setattr(worker, "_capture", lambda config: Image.new("RGB", (32, 24), "red"))
+    original_replace = Path.replace
+
+    def failed_replace(path, target):
+        if path.parent == tmp_path / "camera/crowd" and path.suffix == ".tmp":
+            assert path.is_file() and path.stat().st_size > 0
+            assert not target.exists()
+            raise OSError("camera publication failed")
+        return original_replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", failed_replace)
+    try:
+        with pytest.raises(OSError, match="publication failed"):
+            worker._take("crowd", config)
+        assert not list((tmp_path / "camera/crowd").iterdir())
+    finally:
+        worker.close()
+        store.close()
+
+
+def test_failed_camera_photo_write_cleans_temporary_file(tmp_path, monkeypatch):
+
+    store = Store(tmp_path)
+    worker = Worker(store)
+    config = dict(picture_set("crowd")["camera"], save=True)
+    monkeypatch.setattr(worker, "_capture", lambda config: Image.new("RGB", (32, 24), "red"))
+    original_open = Path.open
+
+    class FailingWriter:
+        def __init__(self, file):
+            self.file = file
+
+        def write(self, content):
+            self.file.write(content[:10])
+            self.file.flush()
+            raise OSError("camera write failed")
+
+    @contextmanager
+    def failing_file(path, *args, **kwargs):
+        with original_open(path, *args, **kwargs) as file:
+            yield FailingWriter(file)
+
+    def open_file(path, *args, **kwargs):
+        if path.suffix == ".tmp" and args == ("xb",):
+            return failing_file(path, *args, **kwargs)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    try:
+        with pytest.raises(OSError, match="write failed"):
+            worker._take("crowd", config)
+        assert not list((tmp_path / "camera/crowd").iterdir())
     finally:
         worker.close()
         store.close()
