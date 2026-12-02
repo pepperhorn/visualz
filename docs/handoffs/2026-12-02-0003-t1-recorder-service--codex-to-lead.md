@@ -1,0 +1,99 @@
+# Handoff: 0003-t1 — Recorder service (Codex → lead)
+
+- **Date:** 2026-12-02
+- **Type:** return
+- **Ledger:** 0003 · **Spec:** [USB recording](../specs/0003-usb-recording.md) · **Plan:** [T1](../plans/0003-usb-recording.md)
+- **Dispatch:** [receiver acknowledgement](2026-12-02-0003-t1-recorder-service--lead-to-codex.md)
+- **Branch:** `orch/0003-t1-recorder-service`
+- **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-bccda80b-6c63efb18ea3849e`
+- **Base commit:** `c042b91`
+- **PR:** draft against main; URL in implementation report
+- **Port:** service default 5212; development 5231
+- **Status:** closed
+- **Outcome:** first-test backend milestone complete; physical qualification pending
+
+## Goal and scope
+
+Implement a separate recorder process for native USB capture and simulated, sample-accurate multitrack tests. Owned files: `visualz/recorder/**`, `tests/recorder/**`, and this task's dispatch/return handoffs. No audio-package, web, deploy, ledger or Pi changes.
+
+## Acceptance and result
+
+- Sparse channels retain original one-based names at 16/24-bit. Tests compare signed samples against integer references at both widths, including extrema.
+- Pause excludes the paused interval. Injected missing frames and queue overflow become silence; all selected tracks split at the same frame. Tests concatenate segments and verify bytes and lengths.
+- Audio queue capacity defaults to five seconds plus the writer's current block. Capture never waits for disk writes. A blocked-writer test proves bounded buffering and aligned overflow silence.
+- Record requires an existing directory on a mounted USB-backed vfat, exfat, ext4 or xfs filesystem. Mount ID and directory identity are checked before each block and every 200 ms while idle/paused with an open take. All artifacts use pinned directory descriptors, avoiding path fallback after unmount. Below 16 MiB free, writing stops with an error. No directory or drive selection is implicit.
+- WAV headers and take metadata are fsynced at roughly one-second write intervals, segment boundaries and Stop. A killed-process test reopens checkpointed files. USB removal preserves the last checkpoint; files can contain audio beyond the last declared header length.
+- Native capture uses the existing libasound adapter, reads applied properties on the same handle, and never constructs a default stereo PCM. S32_LE is preferred, with S16_LE fallback. No resampling or gain processing.
+- Recorder owns independent capture/writer threads and an aiohttp process. A capture failure finalizes the take and requires service restart. Visuals are never imported or contacted.
+
+## HTTP/frontend contract for T3
+
+Base URL is the separate recorder origin, normally port **5212**. No CORS configuration is needed for a same-origin recorder page. The service serves `web/recorder/index.html` at `/` and static assets under `/recorder/` when that source directory exists at process startup. Use absolute API URLs from that origin. No frontend files are included in T1.
+
+- `GET /api/status` returns a full snapshot.
+- `POST /api/record` accepts JSON `{"channels":[1,3,18],"bit_depth":24,"gig_name":"Rehearsal"}`. Omitted channels means all available channels; depth defaults to 24 and name to blank. Channels must be a nonempty, unique list of integers in `1..channel_count`. Selection/depth remain fixed for the take; include checkboxes should be editable before Record. Blank name omits the gig prefix. Slashes and unsafe name characters become underscores; collisions receive numeric suffixes.
+- `POST /api/pause`, `/api/resume`, `/api/stop` accept empty bodies or `{}`. Pause is valid while recording, Resume while paused, Stop while recording/paused/error. Stop drains queued audio and completes the headers before responding. The frontend owns Stop confirmation.
+- Successful POSTs return HTTP 200 with the complete status snapshot. Validation, invalid transitions and Record/Stop filesystem failures return HTTP 400 `{"error":"reason"}`. Background failures appear as `state:"error"` and a non-null `error` in snapshots. Unknown action URLs return 404.
+- `GET /ws` upgrades to a read-only WebSocket. It sends full snapshots about every 100 ms with an added `"type":"status"`. Commands use HTTP. Every client receives the same service state. Reconnect by fetching status/opening another socket; no sequence/replay protocol is needed.
+
+Snapshot fields:
+
+| Field | Meaning |
+|---|---|
+| `state` | `idle`, `recording`, `paused`, `stopping`, `error` |
+| `error` | null or human-readable failure; persists after failed take until successful Record |
+| `take` | most recent take folder basename, initially null |
+| `rate`, `channel_count` | actual capture sample rate and full USB width |
+| `channels`, `bit_depth` | selected original one-based channels and selected WAV depth; initial selection is all |
+| `frames`, `elapsed` | recorded timeline including silence gaps, excluding pause; elapsed is frames/rate in seconds |
+| `written_frames`, `bytes_written` | completed writer frames and audio payload bytes across selected tracks; excludes headers/metadata and is not a durability receipt |
+| `dropouts` | missing-source reports plus discarded capture blocks; metadata groups contiguous unwritten gaps |
+| `meters` | one object per USB slot: `{"channel":1,"peak":0.5,"clip":false}`; peak is linear full scale, clip means near full scale in the latest block, not a latched indicator |
+
+Meters continue during pause/idle. Stop freezes the take's counters. A new successful Record resets counters. Record after capture failure is refused until service restart. Drive failures can be retried after selecting/restoring the configured mount; the CLI path is fixed for the process lifetime.
+
+## CLI contract for T2
+
+```bash
+python -m visualz.recorder --host 0.0.0.0 --port 5212 \
+  --device visualz_capture --channels 32 --rate 44100 \
+  --record-dir /existing/usb/takes
+```
+
+`--record-dir` is mandatory and must already exist. `--device` defaults to `visualz_capture`. Prefer explicit full-width `--channels` and native `--rate` supplied by T2. Without channels, use the bounded probed device maximum; unbounded plugins require an explicit count. Rate probing tries 44100 then 48000 if omitted; explicitly requested rates must match applied rates. `--simulate` substitutes paced deterministic capture but retains USB enforcement. No credentials, root operations or ALSA configuration changes are performed.
+
+## Take contract and decisions made
+
+- One mono WAV per selected USB channel: `ch-01.wav`, `ch-03.wav`, then `ch-01-part-0002.wav`, etc. Every segment has at most 1,000,000,000 payload bytes per channel, below FAT32 and RIFF limits. Join by segment order; no samples overlap or disappear at boundaries.
+- `take.json` is the text track list/event record: timezone-bearing local start time, channels, rate, bit depth, recorded frames, dropout `{frame,frames}` entries and segment `{segment,start_frame}` entries. Starts and lengths use the pause-excluded recorded timeline. Gig folder timestamp uses local time at Record.
+- S32-to-24/16 conversion discards low bits by arithmetic shift; S16 capture is first represented as left-aligned S32. No dither or other processing.
+- ALSA EPIPE does not expose an exact missing-frame count through this adapter. The native path estimates the gap from monotonic time since its previous read, with a minimum period. Injected known gaps and queue-overflow gaps are exact; real overrun lengths require hardware qualification. This limitation must remain visible in hardware results.
+- USB tests use a test-only injected drive adapter for temporary directories. No production flag bypasses USB enforcement. The native null-device tests exercise real libasound and a subprocess runs with Debian Bookworm's extracted 0.8.4 binding.
+
+## Verification
+
+```bash
+.venv/bin/ruff check .
+PYTHONPATH=/tmp/visualz-t6-playwright xvfb-run -a .venv/bin/python -m pytest
+VISUALZ_BOOKWORM_ALSA_DIR=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages \
+  .venv/bin/pytest tests/recorder tests/audio/test_bookworm_compatibility.py -q
+.venv/bin/python -m visualz.recorder --help
+```
+
+Final verification output:
+
+```text
+All checks passed!
+289 passed, 1 warning in 49.01s
+20 passed in 1.05s (Bookworm binding; recorder plus native audio compatibility)
+```
+
+The warning is the existing pygame/pkg_resources deprecation. CLI help also passed. `orch-deslop` removed a redundant exception clause and formatted the owned files; shutdown cleanup was tightened before the final whole-suite rerun.
+
+## Known gotchas, open questions and follow-ups
+
+GBrain read: “Visualz stage engine merged” and “Visualz Pi installer merged”. No new cross-project recorder decision found. No open implementation question for this milestone.
+
+Hardware tests are still required: X32 first with a few channels, then increased channel count and XR18; real shared capture, filesystem behaviour and throughput under visuals/webcam load. No Pi access or deployment occurred. Stereo, markers, saved arm sets, auto-record, drive enumeration/speed qualification/time-remaining UI, formatting, shares and eject remain later acceptance. The frontend sticky transport, include checkboxes and navigation remain T3. Free-space enforcement here is a fixed safety reserve, not full AC8's speed qualification or ten-minute warning.
+
+For GBrain (lead to promote): Bookworm-safe full-width capture can reuse the native libasound adapter without constructing pyalsaaudio PCM; pinning USB directory descriptors prevents SD-path fallback after mount removal.
