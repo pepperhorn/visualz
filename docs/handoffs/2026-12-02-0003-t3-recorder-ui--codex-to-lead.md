@@ -37,10 +37,10 @@ PYTHONPATH=/tmp/visualz-t6-playwright xvfb-run -a .venv/bin/python -m pytest
 
 ```text
 All checks passed!
-280 passed, 1 warning
+282 passed, 1 warning
 ```
 
-All seven recorder Chromium tests executed, with mobile/touch emulation at 390 × 844. The warning is the existing pygame/pkg_resources deprecation. orch-deslop reviewed the staged code and prose, replaced the fake's deprecated bare route handler and formatted its tests; whole-suite verification was repeated.
+All nine recorder Chromium tests executed, with mobile/touch emulation at 390 × 844. The warning is the existing pygame/pkg_resources deprecation. orch-deslop reviewed the staged code and prose, replaced the fake's deprecated bare route handler and formatted its tests; whole-suite verification was repeated.
 
 ## Decisions made
 
@@ -65,8 +65,16 @@ The recorder UI uses a separate origin and transport contract from the visualize
 
 Read the review at `aa42e17` and the lead addendum at [fa88b5e](https://github.com/pepperhorn/visualz/blob/fa88b5ea243983044fe1e808042297fd2e5bb2d5/docs/handoffs/2026-12-02-0003-t1-t3-transport-and-recovery--lead-to-codex.md). All three UI findings are addressed:
 
-1. Stop now opens a native HTML dialog without blocking status processing. It captures the take and connection generation, cancels on take replacement, invalid state, disconnect or stale feed, and rechecks freshness before sending. Pause, Resume and Stop send expected_take; the fake checks it before transitioning and returns a visible HTTP 409 on mismatch. Tests cover replacement during confirmation, stale-feed cancellation, a replacement after confirmation but before the request reaches the server, and normal confirmed Stop.
+1. Stop now opens a native HTML dialog without blocking status processing. It captures the opaque take_id and connection generation, cancels on ID replacement, invalid state, disconnect or stale feed, and rechecks freshness before sending. Pause, Resume and Stop send the opaque take_id as expected_take; the fake checks it before transitioning and returns a visible HTTP 409 on mismatch. Tests cover replacement during confirmation, stale-feed cancellation, a replacement after confirmation but before the request reaches the server, and normal confirmed Stop.
 2. Snapshot sequence replaces arrival-count ordering. Tests cover an idle tick after Record begins, a successful HTTP Record while new WS frames are deferred, an old idle frame arriving after HTTP success, delayed HTTP after WS Pause, and reconnect to a lower sequence baseline.
 3. Both error alerts are in the sticky transport. A phone scrolled to USB 32 sees the USB-removal reason. A MutationObserver verifies repeated snapshots and changing telemetry do not reinsert unchanged status or alert text. The timer and dropout counters are outside live regions.
 
 The phone test module is now `tests/web/recorder/test_recorder_phone.py`, avoiding default pytest import-name collisions with T1. Only the original T3-owned files changed. The UI now requires the sequence/expected_take backend additions from the shared addendum; combined real-service verification belongs to the lead. No T1, installer, main UI or Pi edits occurred. orch-deslop reviewed the final diff and prose and removed redundant alert visibility writes. Full Ruff/Xvfb/Chromium verification was repeated.
+
+## Stable ID contract update
+
+Read the lead's [stable-ID addendum at e91f9f1](https://github.com/pepperhorn/visualz/blob/e91f9f19493bba9564b02d165b95ee44e0846dc6/docs/handoffs/2026-12-02-0003-t1-t3-stable-take-id--lead-to-codex.md). The UI now uses only snapshot take_id for expected_take and Stop confirmation identity. The friendly take basename remains display text. IDs are opaque nonblank strings, compared exactly without changing their value. Missing, null, blank or nonstring IDs disable Pause/Resume/Stop and cannot pass the handlers' command guard. Record can still create a new take without a previous ID.
+
+The fake gives every published take a fresh UUID while deliberately reusing the display basename. Two-client tests verify an open Stop confirmation cancels when only the ID changes, and a delayed stale Stop gets HTTP 409 without stopping the replacement with the identical basename. Normal Pause/Resume/Stop payloads assert the ID. Tests also remove the ID field and inject null, empty/whitespace strings, numbers, booleans, arrays and objects in recording/paused/error snapshots; disabled controls and direct handler calls emit no guarded request. Existing sequence, focus, reconnect and sticky-error tests remain.
+
+Only T3-owned JS, tests and handoffs changed. The UI requires the matching T1 take_id backend update before combined testing. No backend, deployment, main UI or Pi changes. orch-deslop reviewed the focused diff and prose, then original full verification was repeated.

@@ -12,6 +12,7 @@ let stopConfirmation = null;
 let lastMessage = 0;
 const active = () => snapshot && ['recording', 'paused', 'stopping'].includes(snapshot.state);
 const editable = () => connected && !pending && snapshot && !active();
+const validTakeId = id => typeof id === 'string' && id.trim().length > 0;
 
 function setText(node, text) {
   const value = String(text);
@@ -26,13 +27,13 @@ function message(id, text) {
 function controls() {
   const ready = connected && !pending && snapshot;
   if (stopConfirmation && (!ready || stopConfirmation.generation !== generation ||
-      stopConfirmation.take !== snapshot.take || !['recording', 'paused', 'error'].includes(snapshot.state))) {
+      stopConfirmation.takeId !== snapshot.take_id || !validTakeId(snapshot.take_id) || !['recording', 'paused', 'error'].includes(snapshot.state))) {
     cancelStop();
   }
   $('record').disabled = !ready || !['idle', 'error'].includes(snapshot.state) || !selected.size;
-  $('pause').disabled = !ready || !['recording', 'paused'].includes(snapshot.state);
+  $('pause').disabled = !ready || !validTakeId(snapshot.take_id) || !['recording', 'paused'].includes(snapshot.state);
   setText($('pause'), snapshot?.state === 'paused' ? 'Resume' : 'Pause');
-  $('stop').disabled = !ready || !['recording', 'paused', 'error'].includes(snapshot.state);
+  $('stop').disabled = !ready || !validTakeId(snapshot.take_id) || !['recording', 'paused', 'error'].includes(snapshot.state);
   $('setup').disabled = !editable();
   $('all').disabled = $('none').disabled = !editable();
   rows.forEach(row => { row.input.disabled = !editable(); });
@@ -101,8 +102,9 @@ function render(data, epoch = generation) {
   return true;
 }
 
-async function command(action, expectedTake = snapshot?.take) {
+async function command(action, expectedTake = snapshot?.take_id) {
   if (!connected || pending) return;
+  if (action !== 'record' && (!validTakeId(expectedTake) || expectedTake !== snapshot.take_id)) return;
   pending = true;
   const epoch = generation;
   const payload = action === 'record' ? {channels: [...selected].sort((a, b) => a - b), bit_depth: Number($('bit-depth').value), gig_name: $('gig-name').value} : {expected_take: expectedTake};
@@ -171,8 +173,8 @@ function cancelStop() {
 }
 
 $('stop').onclick = () => {
-  if (!connected || pending) return;
-  stopConfirmation = {take: snapshot.take, generation};
+  if (!connected || pending || !validTakeId(snapshot.take_id)) return;
+  stopConfirmation = {takeId: snapshot.take_id, generation};
   setText($('stop-take'), snapshot.take || 'Current take');
   $('stop-confirmation').showModal();
 };
@@ -182,9 +184,10 @@ $('confirm-stop').onclick = () => {
   const confirmation = stopConfirmation;
   if (!confirmation) return;
   const fresh = connected && !pending && Date.now() - lastMessage <= 4000 &&
-    confirmation.generation === generation && confirmation.take === snapshot.take;
+    confirmation.generation === generation && validTakeId(confirmation.takeId) &&
+    confirmation.takeId === snapshot.take_id;
   cancelStop();
-  if (fresh) command('stop', confirmation.take);
+  if (fresh) command('stop', confirmation.takeId);
 };
 for (const [id, include] of [['all', true], ['none', false]]) {
   $(id).onclick = () => {

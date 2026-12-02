@@ -3,6 +3,7 @@
 import asyncio
 from copy import deepcopy
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from aiohttp import web
@@ -18,6 +19,7 @@ class RecorderFake:
             state="idle",
             error=None,
             take=None,
+            take_id=None,
             rate=44100,
             channel_count=32,
             channels=list(range(1, 33)),
@@ -30,7 +32,6 @@ class RecorderFake:
             meters=[dict(channel=i, peak=0.5, clip=i == 3) for i in range(1, 33)],
         )
         self.sequence = 0
-        self.take_count = 0
         self.sockets = set()
         self.requests = []
         self.failure = None
@@ -75,7 +76,7 @@ class RecorderFake:
         await self.release.wait()
         if self.failure:
             return web.json_response(dict(error=self.failure), status=400)
-        if "expected_take" in payload and payload["expected_take"] != self.state["take"]:
+        if "expected_take" in payload and payload["expected_take"] != self.state["take_id"]:
             return web.json_response(
                 dict(error="Take changed; refresh before retrying"), status=409
             )
@@ -88,11 +89,11 @@ class RecorderFake:
         if self.state["state"] not in allowed[action]:
             return web.json_response(dict(error="Invalid transition"), status=400)
         if action == "record":
-            self.take_count += 1
             await self.publish(
                 **payload,
                 state="recording",
-                take=f"<b>Gig</b>-timestamp-{self.take_count}",
+                take="<b>Gig</b>-timestamp",
+                take_id=str(uuid4()),
                 elapsed=0,
                 dropouts=0,
                 error=None,
@@ -196,10 +197,12 @@ async def test_phone_sparse_take_pause_and_two_clients(phones):
     await other.wait_for_function("document.querySelector('#elapsed').textContent === '00:01:05'")
     await other.get_by_role("button", name="Pause", exact=True).click()
     await state(page, "Paused")
+    assert fake.requests[-1] == ("pause", dict(expected_take=fake.state["take_id"]))
     await page.wait_for_timeout(1100)
     assert await page.locator("#elapsed").inner_text() == "00:01:05"
     await page.get_by_role("button", name="Resume", exact=True).click()
     await state(other, "Recording")
+    assert fake.requests[-1] == ("resume", dict(expected_take=fake.state["take_id"]))
     await fake.publish(elapsed=66)
     await page.get_by_role("checkbox", name="USB 32", exact=True).scroll_into_view_if_needed()
     box = await page.get_by_role("button", name="Stop", exact=True).bounding_box()
@@ -210,6 +213,7 @@ async def test_phone_sparse_take_pause_and_two_clients(phones):
     await page.get_by_role("button", name="Stop", exact=True).click()
     await page.get_by_role("button", name="Stop take", exact=True).click()
     await state(other, "Ready")
+    assert fake.requests[-1] == ("stop", dict(expected_take=fake.state["take_id"]))
     assert await other.get_by_label("WAV bit depth").is_enabled()
     assert await page.locator("#elapsed").inner_text() == "00:01:06"
 
@@ -228,7 +232,9 @@ async def test_errors_pending_disconnect_and_reconnect(phones):
     await asyncio.wait_for(fake.arrived.wait(), 5)
     assert await page.get_by_role("button", name="Record", exact=True).is_disabled()
     assert await page.get_by_label("Gig name (optional)").is_disabled()
-    await fake.publish(state="recording", channels=[2, 4], bit_depth=24)
+    await fake.publish(
+        state="recording", take="Other take", take_id=str(uuid4()), channels=[2, 4], bit_depth=24
+    )
     await state(other, "Recording")
     fake.release.set()  # Another client won; the pending request now returns a conflict.
     await page.locator("#request-error").get_by_text("Invalid transition", exact=False).wait_for()
@@ -274,7 +280,8 @@ async def test_stop_confirmation_tracks_take_and_connection(phones):
     page, other, fake = phones
     await page.get_by_role("button", name="Record", exact=True).click()
     await state(other, "Recording")
-    take_a = fake.state["take"]
+    take_a = fake.state["take_id"]
+    display_name = fake.state["take"]
     await page.get_by_role("button", name="Stop", exact=True).click()
     dialog = page.get_by_role("dialog", name="Stop this take?")
     await dialog.wait_for()
@@ -284,7 +291,8 @@ async def test_stop_confirmation_tracks_take_and_connection(phones):
     await other.get_by_role("button", name="Record", exact=True).click()
     await state(page, "Recording")
     await dialog.wait_for(state="hidden")
-    assert fake.state["take"] != take_a
+    assert fake.state["take_id"] != take_a
+    assert fake.state["take"] == display_name
     assert [action for action, _ in fake.requests] == ["record", "stop", "record"]
     assert fake.requests[1][1] == dict(expected_take=take_a)
     await page.get_by_role("button", name="Stop", exact=True).click()
@@ -294,7 +302,7 @@ async def test_stop_confirmation_tracks_take_and_connection(phones):
     await page.get_by_text("Connected", exact=True).wait_for()
     await page.get_by_role("button", name="Pause", exact=True).click()
     await state(other, "Paused")
-    assert fake.requests[-1][1] == dict(expected_take=fake.state["take"])
+    assert fake.requests[-1][1] == dict(expected_take=fake.state["take_id"])
     await page.get_by_role("button", name="Stop", exact=True).click()
     await dialog.wait_for()
     await page.evaluate("window.sockets.at(-1).onmessage = () => {}")
@@ -306,7 +314,8 @@ async def test_final_stop_request_race_is_rejected(phones):
     page, other, fake = phones
     await page.get_by_role("button", name="Record", exact=True).click()
     await state(other, "Recording")
-    take_a = fake.state["take"]
+    take_a = fake.state["take_id"]
+    display_name = fake.state["take"]
     await page.get_by_role("button", name="Stop", exact=True).click()
     arrived, release = asyncio.Event(), asyncio.Event()
 
@@ -327,7 +336,8 @@ async def test_final_stop_request_race_is_rejected(phones):
     await page.locator("#request-error").get_by_text("Take changed", exact=False).wait_for()
     assert fake.requests[-1] == ("stop", dict(expected_take=take_a))
     assert fake.state["state"] == "recording"
-    assert fake.state["take"] != take_a
+    assert fake.state["take_id"] != take_a
+    assert fake.state["take"] == display_name
 
 
 async def test_old_idle_ws_does_not_veto_or_overwrite_record(phones):
@@ -388,3 +398,56 @@ async def test_sticky_error_and_unchanged_announcements(phones):
     assert await page.evaluate("window.announcements") == []
     assert await page.locator("#elapsed").get_attribute("aria-live") == "off"
     assert await page.locator("#dropouts").get_attribute("aria-live") == "off"
+
+
+async def test_same_basename_new_id_cancels_open_confirmation(phones):
+    page, other, fake = phones
+    await page.get_by_role("button", name="Record", exact=True).click()
+    await state(other, "Recording")
+    original_id = fake.state["take_id"]
+    original_name = fake.state["take"]
+    await page.get_by_role("button", name="Stop", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Stop this take?")
+    await dialog.wait_for()
+    assert await dialog.locator("#stop-take").inner_text() == original_name
+    replacement_id = str(uuid4())
+    await fake.publish(take_id=replacement_id)
+    await dialog.wait_for(state="hidden")
+    assert fake.state["take"] == original_name
+    assert replacement_id != original_id
+    assert [action for action, _ in fake.requests] == ["record"]
+    await page.get_by_role("button", name="Pause", exact=True).click()
+    await state(other, "Paused")
+    assert fake.requests[-1] == ("pause", dict(expected_take=replacement_id))
+
+
+async def test_missing_or_invalid_id_never_sends_guarded_action(phones):
+    page, _, fake = phones
+    await page.get_by_role("button", name="Record", exact=True).click()
+    await state(page, "Recording")
+    requests = list(fake.requests)
+    await page.get_by_role("button", name="Stop", exact=True).click()
+    await page.get_by_role("dialog", name="Stop this take?").wait_for()
+    invalid_ids = [None, "", "   ", 42, False, [], {}]
+    for value in invalid_ids:
+        for transport_state in ("recording", "paused", "error"):
+            await fake.publish(take_id=value, state=transport_state)
+            await page.wait_for_function(
+                "expected => snapshot.state === expected.state && JSON.stringify(snapshot.take_id) === JSON.stringify(expected.id)",
+                arg=dict(id=value, state=transport_state),
+            )
+            assert await page.get_by_role("button", name="Stop", exact=True).is_disabled()
+            assert await page.locator("#pause").is_disabled()
+            # Exercise handlers as well as disabled controls: neither can emit an unguarded POST.
+            await page.evaluate("document.querySelector('#pause').onclick()")
+            await page.evaluate("document.querySelector('#stop').onclick()")
+            assert await page.get_by_role("dialog").count() == 0
+            assert fake.requests == requests
+    del fake.state["take_id"]
+    await fake.publish(state="recording")
+    await page.wait_for_function("snapshot.take_id === undefined")
+    assert await page.locator("#pause").is_disabled()
+    assert await page.locator("#stop").is_disabled()
+    await page.evaluate("document.querySelector('#pause').onclick()")
+    await page.evaluate("document.querySelector('#stop').onclick()")
+    assert fake.requests == requests
