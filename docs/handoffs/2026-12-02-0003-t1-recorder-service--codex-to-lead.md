@@ -7,10 +7,12 @@
 - **Branch:** `orch/0003-t1-recorder-service`
 - **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-bccda80b-6c63efb18ea3849e`
 - **Base commit:** `c042b91`
-- **PR:** draft against main; URL in implementation report
+- **PR:** https://github.com/pepperhorn/visualz/pull/17 (draft against main)
 - **Port:** service default 5212; development 5231
 - **Status:** closed
 - **Outcome:** first-test backend milestone complete; physical qualification pending
+
+**Code commit:** `5c9f58fc613d42bab99677b3ad4d0938bbb9613d`; later commits update this return.
 
 ## Goal and scope
 
@@ -85,7 +87,7 @@ Final verification output:
 ```text
 All checks passed!
 289 passed, 1 warning in 49.01s
-20 passed in 1.05s (Bookworm binding; recorder plus native audio compatibility)
+20 passed in 0.70s (Bookworm binding; recorder plus native audio compatibility)
 ```
 
 The warning is the existing pygame/pkg_resources deprecation. CLI help also passed. `orch-deslop` removed a redundant exception clause and formatted the owned files; shutdown cleanup was tightened before the final whole-suite rerun.
