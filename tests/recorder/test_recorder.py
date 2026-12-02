@@ -1271,3 +1271,92 @@ def test_segment_rotation_checks_space_before_creating_next_files(tmp_path):
     finally:
         take.close()
         drive.close()
+
+
+def test_batch_allocation_failure_keeps_prefetched_stop_and_accounting(tmp_path, monkeypatch):
+    import threading
+
+    recorder = Recorder(SimCapture(channels=3, rate=44100), tmp_path, TestDrive)
+    entered, release, stop_queued = threading.Event(), threading.Event(), threading.Event()
+    original_batch, original_put = recorder._audio_batch, recorder.queue.put
+    original_concatenate = np.concatenate
+    stopped, stop_items = [], []
+    failures = 0
+
+    def held_batch(data):
+        entered.set()
+        assert release.wait(5)
+        return original_batch(data)
+
+    def put(item, *args, **kwargs):
+        original_put(item, *args, **kwargs)
+        if item[0] == "stop":
+            stop_items.append(item)
+            stop_queued.set()
+
+    def fail_once(blocks):
+        nonlocal failures
+        if not failures:
+            failures += 1
+            assert len(blocks) >= 2 and stop_queued.is_set()
+            raise MemoryError("injected batch allocation failure")
+        return original_concatenate(blocks)
+
+    monkeypatch.setattr(recorder, "_audio_batch", held_batch)
+    monkeypatch.setattr(recorder.queue, "put", put)
+    monkeypatch.setattr(np, "concatenate", fail_once)
+    stopper = threading.Thread(target=lambda: stopped.append(recorder.stop()), daemon=True)
+    try:
+        recorder.record(channels=[1, 3])
+        recorder.submit(np.ones((64, 3), np.int32))
+        assert entered.wait(5)
+        recorder.submit(np.ones((64, 3), np.int32))
+        stopper.start()
+        assert stop_queued.wait(5)
+        release.set()
+        stopper.join(timeout=2)
+        assert not stopper.is_alive()
+        assert failures == 1 and stopped[0]["state"] == "error"
+        assert "injected batch allocation failure" in stopped[0]["error"]
+        assert recorder.queued == recorder.queue.unfinished_tasks == 0
+        assert recorder.writer.is_alive()
+        recorder.record(channels=[1])
+        recorder.submit(np.zeros((8, 3), np.int32))
+        assert recorder.stop()["state"] == "idle"
+        assert recorder.queued == recorder.queue.unfinished_tasks == 0
+    finally:
+        release.set()
+        # Let a failed regression report an assertion instead of hanging cleanup.
+        for item in stop_items:
+            item[2].set()
+        if stopper.ident is not None:
+            stopper.join(timeout=2)
+        recorder.close()
+
+
+def test_paced_1024_frame_reads_fit_1500_frame_buffer(tmp_path):
+    import time
+
+    recorder = Recorder(
+        SimCapture(channels=32, rate=44100), tmp_path, TestDrive, buffer_seconds=1500 / 44100
+    )
+    signal = np.arange(24 * 1024 * 32, dtype=np.int32).reshape(-1, 32) << 8
+    try:
+        recorder.record(channels=[1, 3], bit_depth=24)
+        assert recorder.capacity == 1500
+        started = time.monotonic()
+        for index in range(24):
+            time.sleep(max(0, started + index * 1024 / 44100 - time.monotonic()))
+            recorder.submit(signal[index * 1024 : (index + 1) * 1024])
+        before_stop = time.monotonic()
+        status = recorder.stop()
+        assert time.monotonic() - before_stop < 1
+        assert status["state"] == "idle" and status["dropouts"] == 0
+        assert status["frames"] == status["written_frames"] == len(signal)
+        for channel in (1, 3):
+            with wave.open(str(tmp_path / recorder.take / f"ch-{channel:02d}.wav")) as audio:
+                assert unpack(audio.readframes(len(signal)), 24) == (
+                    signal[:, channel - 1] >> 8
+                ).tolist()
+    finally:
+        recorder.close()

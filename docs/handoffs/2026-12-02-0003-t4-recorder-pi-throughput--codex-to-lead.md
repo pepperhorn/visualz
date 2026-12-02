@@ -17,7 +17,7 @@ Reduce fragmented capture's writer overhead enough to keep a sparse take moving 
 
 ## What changed
 
-`Recorder` gathers adjacent queued audio for at most 50 ms and 4,096 frames (or the configured buffer capacity when smaller). Gaps and commands end a batch. A deferred queue item retains its original order and task accounting. Capture continues independently; queued frames remain charged to the existing capacity while gathering. The temporary concatenation is limited to one 4,096-frame full-width block, about 512 KiB at 32 channels/S32. Existing overflow, backlog abort and take-ID guards remain in effect.
+`Recorder` gathers adjacent queued audio for at most 50 ms and 4,096 frames (or half the configured buffer capacity when smaller). Gaps and commands end a batch. A deferred queue item retains its original order and task accounting. Capture continues independently; queued frames remain charged to the existing capacity while gathering. The temporary concatenation is limited to one 4,096-frame full-width block, about 512 KiB at 32 channels/S32. Existing overflow, backlog abort and take-ID guards remain in effect.
 
 `TakeWriter` limits each write iteration to 4,096 frames and checks identity/free space for that block's complete selected-channel byte count. The redundant initial check is removed on ordinary iterations. Segment rotation retains its space check before checkpointing and creating new files. Descriptor validation, UUID/mount checks, pinned FDs, periodic durable checkpoints and recovery are unchanged.
 
@@ -73,3 +73,24 @@ GBrain read: `projects/visualz-recorder-installer-pr-16`. For lead promotion: pa
 ## R1 receiver ack
 
 Read `3530f26:docs/handoffs/2026-12-02-0003-t4-recorder-throughput-review1--lead-to-codex.md`. Fix allocation failure ownership/accounting with prefetched Stop, and small-buffer paced-read dropouts. Retain default-buffer performance and safety guards. Scope remains recorder, recorder tests and this return; no hardware, deployment, merge, watches or children.
+
+
+## R1 return
+
+Both findings from [review R1](https://github.com/pepperhorn/visualz/pull/20#pullrequestreview-6146610526) are fixed. The original reviewed head is `dd7162dcc3d3800e0de41680a98e61adbdb8ffcd`; the R1 receiver acknowledgement is `4f30fb3`.
+
+The gather helper returns the block list, task count and prefetched command before allocating the concatenated array. The writer owns all three and releases the consumed frame charge before concatenation. An injected `MemoryError` now enters normal take failure handling while the deferred Stop remains available to the next writer iteration. The regression injects exactly one failure after gathering two 64-frame blocks and prefetching Stop. Stop returns with the allocation error, both queued frames and unfinished tasks reach zero, the writer remains alive, and a later take records and stops successfully.
+
+The gather ceiling now reserves half the configured buffer. With 1,500 frames of capacity, a 1,024-frame block skips timed gathering and goes straight to the writer, leaving room for the next read. The default five-second buffer still allows 4,096-frame batches. The new paced test submits 24 full-width 1,024-frame blocks at 44.1 kHz, selects channels 1 and 3, checks every output sample at 24-bit, requires zero dropouts, and requires Stop in under one second.
+
+Reproduction against the reviewed head: both new tests fail. Stop remains alive after two seconds in the allocation test, and the paced test reports 16 dropouts. Fixed results: both pass; the paced take writes exactly 24,576 frames. The existing fragmented-input regressions still use 13 checks and Stop takes 0.083/0.084 seconds at 16/24 bits in the focused run. These remain host simulations.
+
+R1 verification (same commands and actual Bookworm binding as above):
+
+```text
+ruff: All checks passed!
+recorder: 79 passed in 2.77s
+full Xvfb/Chromium: 407 passed, 1 warning in 84.80s (0:01:24)
+```
+
+Orch-deslop: reviewed the R1 diff, test cleanup and handoff prose. No unrelated cleanup was needed. Re-ran Ruff, the actual Bookworm recorder suite and full Xvfb/Chromium verification after that review. Scope and hardware limitations remain unchanged. Next action is independent re-review of the updated PR, then the lead-operated hardware retest.

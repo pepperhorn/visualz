@@ -199,7 +199,7 @@ class Recorder:
         position, samples = data
         blocks = [samples]
         count, tasks, pending = len(samples), 1, None
-        limit = min(4096, self.capacity)
+        limit = min(4096, max(1, self.capacity // 2))
         deadline = time.monotonic() + 0.05
         while count < limit and not self.abort_write.is_set():
             remaining = deadline - time.monotonic()
@@ -220,7 +220,7 @@ class Recorder:
             blocks.append(following[1])
             count += len(following[1])
             tasks += 1
-        return (position, np.concatenate(blocks) if tasks > 1 else samples), tasks, pending
+        return (position, blocks), tasks, pending
 
     def _write_loop(self):
         take, drive, pending = None, None, None
@@ -266,9 +266,10 @@ class Recorder:
                     take.abort_event = self.abort_write
                     result["value"] = (take.name, take.take_id)
                 elif kind == "audio":
-                    position, samples = data
+                    position, blocks = data
                     with self.lock:
-                        self.queued -= len(samples)
+                        self.queued -= sum(len(block) for block in blocks)
+                    samples = np.concatenate(blocks) if tasks > 1 else blocks[0]
                     if take and not self.abort_write.is_set():
                         take.gap(position - take.frames, self.source.channels)
                         take.write(samples)
