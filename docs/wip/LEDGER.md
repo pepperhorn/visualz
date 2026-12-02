@@ -22,7 +22,7 @@ Next ID: 0018
 
 | 0016 | Optional transparency for animated video logos | proposed | shared web UI work; then spec codec and reconversion path | — | — | — | — | — | — | — | — | 2026-12-02 |
 
-| 0017 | Align the phone UI with the Visualz mockups | in-review | review 0017-t1-review-r1 | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0017-t1-phone-live-look | https://github.com/pepperhorn/visualz/pull/22 | /home/t3box/.t3/worktrees/visualz/t3-815b2c39-0dfe225b1e48d347 | 0017-t1-impl-r1 · 0017-t1-review-r1 | [spec and audit](../specs/0017-phone-ui-mockup-alignment.md) | [plan](../plans/0017-phone-ui-mockup-alignment.md) | [T1](../handoffs/2026-12-02-0017-t1-phone-live-look--lead-to-codex.md) · [T1 return](https://github.com/pepperhorn/visualz/blob/12f1a045a4e1228f3f19603612a3642fbf403c95/docs/handoffs/2026-12-02-0017-t1-phone-live-look--codex-to-lead.md) | 2026-12-02 |
+| 0017 | Align the phone UI with the Visualz mockups | changes-requested | child 0017-t1-fix-review-1 | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0017-t1-phone-live-look | https://github.com/pepperhorn/visualz/pull/22 | /home/t3box/.t3/worktrees/visualz/t3-815b2c39-0dfe225b1e48d347 | 0017-t1-impl-r1 · 0017-t1-review-r1 · 0017-t1-fix-review-1 | [spec and audit](../specs/0017-phone-ui-mockup-alignment.md) | [plan](../plans/0017-phone-ui-mockup-alignment.md) | [T1](../handoffs/2026-12-02-0017-t1-phone-live-look--lead-to-codex.md) · [T1 return](https://github.com/pepperhorn/visualz/blob/12f1a045a4e1228f3f19603612a3642fbf403c95/docs/handoffs/2026-12-02-0017-t1-phone-live-look--codex-to-lead.md) | 2026-12-02 |
 
 ## Done / closed
 
@@ -63,6 +63,7 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+2026-12-02 0017-t1 changes-requested — #22 R1 at 12f1a04 found stale Look save overriding recall, fixed transport obscuring short-phone keyboard targets and indistinct focus on the selected mode. No Pi update. Fix task node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Athread-send%3A0017-t1-fix-review-1.
 2026-12-02 0017-t1 in-review — #22 at 12f1a04. 436 Chromium/Xvfb tests passed; 360/412/1280 px layout verified in implementation. Independent exact-head review: node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0017-t1-review-r1; thread:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0017-t1-review-r1.
 2026-12-02 0003-t4 changes-requested — [R3](https://github.com/pepperhorn/visualz/pull/20#pullrequestreview-6146911937) confirmed exact PCM and zero paced drops, but failed integer allocation between counter updates kills writer and strands Stop. Recommend precomputing new counters before append and adding an allocation regression for this boundary. Escalated after three review rounds. No deploy.
 2026-12-02 0003-t4 in-review — R2 fixes at 89b7e3a. Three allocation probes, ten paced cases, 90 Bookworm recorder tests and 418 full Chromium/Xvfb tests passed in implementation. Independent exact-head review by codex/gpt-6.2-sol: node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0003-t4-codex-review-r3; thread:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0003-t4-codex-review-r3. Pi recorder remains stopped.
