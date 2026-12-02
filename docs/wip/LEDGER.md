@@ -16,7 +16,7 @@ Next ID: 0012
 | 0003 | Stereo and multitrack recording to a USB drive | planned | human: approve spec 0003 and answer its 2 open questions; build starts after 0001 T1, T2, T4, T5 | — | — | — | — | — | [spec](../specs/0003-usb-recording.md) | [plan](../plans/0003-usb-recording.md) | — | 2026-11-14 |
 | 0004 | X32 Rack support (X-USB card, S16 stage box): mixer profile and 32-track recording | specced | human: approve spec 0004 and answer its 3 open questions; plan and build follow 0002 and 0003 | — | — | — | — | — | [spec](../specs/0004-x32-support.md) | — | — | 2026-11-14 |
 
-| 0011 | [quick] One-based audio channel numbers in the web UI | dispatched | lead: delegate | codex/gpt-6.1-sol | orch/0011-one-based-audio-channels | — | — | — | — | — | [dispatch](../handoffs/2026-12-02-0011-one-based-audio-channels--lead-to-codex.md) | 2026-12-02 |
+| 0011 | [quick] One-based audio channel numbers in the web UI | dispatched | child 0011-impl-r1 (run ID below) | codex/gpt-6.1-sol | orch/0011-one-based-audio-channels | — | — | — | — | — | [dispatch](../handoffs/2026-12-02-0011-one-based-audio-channels--lead-to-codex.md) | 2026-12-02 |
 
 ## Done / closed
 
@@ -54,6 +54,7 @@ Next ID: 0012
 Last health scan: never
 
 ## Log
+2026-12-02 0011 dispatched — one-based audio UI; task node:delegated-task:command%3Amcp%3A04bb3d4a-63e3-4523-95ce-d2a60c073f9c%3Adelegate-task%3A0011-impl-r1; thread thread:delegated-task:command%3Amcp%3A04bb3d4a-63e3-4523-95ce-d2a60c073f9c%3Adelegate-task%3A0011-impl-r1.
 2026-12-02 0001 — deployed ae6bfd7 to videopi with the reviewed installer; systemd started on reboot, HDMI 1280×720 via VC4, power flags 0x0, zero restarts, LAN control and PNG preview verified. ALSA opened X32 32 channels at 44.1 kHz S32_LE; Visualz selects USB 1–2. Observed 26–28 fps; known live signal, mode performance and webcam validation outstanding.
 2026-12-02 0001-t2 in-review→merged — PR #12 squash-merged as ae6bfd7 after exact-head approval at 5f0b972; 272 application tests passed on main with Xvfb and Chromium. Prod Pi rollout and physical acceptance in progress.
 2026-12-02 0001-t2 — r4 found a queued skip surviving successful decode; lead fixed and regression-tested at 5f0b9724c0977dbf2474accc43daf64997008ae3; 272 Xvfb/Chromium passes; review task node:delegated-task:command%3Amcp%3Ae967e0ac-7e63-4ac1-abd1-b6e249b98a0a%3Adelegate-task%3A0001-t2-codex-review-r5.
