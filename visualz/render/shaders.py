@@ -1,10 +1,11 @@
-"""GLSL ES 1.00, fixed loops, at most two texture reads per mode fragment."""
+"""GLSL ES 1.00, fixed loops, at most three texture reads per mode fragment."""
 
 HEADER = """precision mediump float;
 varying vec2 uv;
 uniform float time, bass, mid, treble, level, beat, amount, progress, transition, quality, zoom, intensity;
 uniform vec2 resolution;
-uniform sampler2D source, previous, waveform;
+uniform sampler2D source, previous, waveform, spectrum;
+uniform float travel, layout, trail_decay, reactivity;
 uniform float has_source;
 vec3 rainbow(float n){return .5+.5*cos(n+vec3(0.,2.1,4.2));}
 """
@@ -55,15 +56,54 @@ BODIES = {
  c=mix(c,c*rainbow(time*.1+uv.x*2.+treble)*1.8,amount*.7);
  c=mix(c,outgoing,amount*.18*progress);
  if(has_source<.5)c=rainbow(sin(uv.x*9.+time)+cos(uv.y*8.-time*.7));""",
+    "spectrum-grid": """vec2 grid=vec2(32.,12.);vec2 cell=floor(uv*grid);
+ float band=texture2D(spectrum,vec2((cell.x*2.+1.)/64.,.5)).r;
+ float height=.08+clamp(band,0.,1.)*.9;
+ vec2 f=fract(uv*grid);float tile=step(.08,f.x)*step(f.x,.92)*step(.12,f.y)*step(f.y,.88);
+ float lit=1.-smoothstep(height-.03,height+.03,(cell.y+.5)/grid.y);
+ vec3 c=rainbow(cell.x*.16+cell.y*.12+time*.08)*tile*(.035+lit*(.25+band*.7));""",
+    "oscilloscope": """float left=texture2D(waveform,vec2(uv.x,.25)).r*2.-1.;
+ float right=texture2D(waveform,vec2(uv.x,.75)).r*2.-1.;
+ float idle=.018*sin(uv.x*12.+time*.7);
+ float a=1.-smoothstep(.005,.02,abs(uv.y-(.32+left*.19*reactivity+idle)));
+ float b=1.-smoothstep(.005,.02,abs(uv.y-(.68+right*.19*reactivity-idle)));
+ vec3 trace=rainbow(.3+treble)*a+rainbow(2.+mid)*b;
+ vec3 trail=texture2D(previous,vec2(uv.x,1.-uv.y)).rgb*trail_decay;
+ vec3 c=max(trail,(trace*.85+vec3(.008,.012,.02))*intensity);""",
+    "star-tunnel": """vec2 p=(uv-.5)*vec2(resolution.x/resolution.y,1.);
+ float radius=max(.015,length(p));float angle=atan(p.y,p.x)/6.2832+.5;
+ vec2 cell=vec2(angle*48.,1./radius+travel);vec2 id=floor(cell);vec2 f=fract(cell)-.5;
+ float seed=fract(sin(dot(vec2(id.x,mod(id.y,64.)),vec2(12.9898,78.233)))*437.);
+ float star=(1.-smoothstep(.025,.12,abs(f.x)))*(1.-smoothstep(.08,.35,abs(f.y)));
+ vec3 c=rainbow(seed*6.+treble)*star*(.3+radius)*smoothstep(.04,.15,radius);
+ c+=rainbow(radius*5.-time*.1)*.025;""",
+    "ribbons": """vec2 p=uv;vec3 c=vec3(.008,.012,.025);
+ for(int i=0;i<4;i++){float f=float(i);float energy=bass;
+ if(i==1)energy=mid;if(i==2)energy=treble;if(i==3)energy=level;
+ float center=.2+f*.2+sin(p.x*(6.+f*2.)+time*(.3+f*.1)+f)*(.035+energy*.12);
+ center+=sin(p.x*17.-time*.2+f)*.02;
+ float ribbon=1.-smoothstep(.012+energy*.02,.045+energy*.025,abs(p.y-center));
+ c+=rainbow(f*1.4+p.x+treble*.3)*ribbon*(.45+energy*.5);}""",
+    "beat-mosaic": """vec2 cell=floor(uv*vec2(10.,6.));vec2 f=fract(uv*vec2(10.,6.));
+ float seed=fract(sin(dot(cell,vec2(12.9898,78.233))+layout*1.71)*437.);
+ float tile=step(.04,f.x)*step(f.x,.96)*step(.04,f.y)*step(f.y,.96);
+ float shade=.35+seed*.5+.025*sin(time*.4+seed*6.);
+ vec3 c=rainbow(seed*6.)*tile*shade*(.8+level*.2);""",
 }
 
 
 def fragment(name):
+    gain = {
+        "oscilloscope": "",
+        "beat-mosaic": "c*=intensity;",
+        "star-tunnel": "c*=intensity;",
+    }.get(name, "c*=intensity*(1.+beat*.15);")
     return (
         HEADER
         + "void main(){vec2 coord=(uv-.5)/zoom+.5;"
         + BODIES[name].replace("uv", "coord")
-        + "c*=intensity*(1.+beat*.15);gl_FragColor=vec4(c,1.);}"
+        + gain
+        + "gl_FragColor=vec4(c,1.);}"
     )
 
 
