@@ -20,7 +20,7 @@ Use the standard-library ZIP writer with ZIP64 support. Store compressed media w
 
 ### T2 — System download control and help
 
-- **Depends on:** T1 and 0012–0014 completing edits to `web/index.html`.
+- **Depends on:** T1 and 0013 merged. Run before the not-yet-dispatched font picker (0014) and phone layout (0017), which edit the same `web/index.html`.
 - **Route:** implement (default).
 - **Owns:** `web/index.html`, `tests/web/test_system_backup.py`, task handoffs. Lead owns restore docs.
 - **Acceptance:** AC5. Use a native browser download, not a JavaScript ZIP buffer. Test download and failure in Chromium at mobile width.
