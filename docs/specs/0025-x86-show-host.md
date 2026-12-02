@@ -1,6 +1,6 @@
 # 0025 — OptiPlex 7040 as the show machine (x86 host)
 
-- **Status:** draft
+- **Status:** approved (2026-12-02; open questions answered by the human)
 - **Ledger:** 0025 · **Plan:** ../plans/0025-x86-show-host.md (after approval)
 - **Author:** lead · **Date:** 2026-12-02
 
@@ -32,8 +32,8 @@ x86 already has a secondary install path: `deploy/install.sh` accepts Ubuntu Ser
 
 ## User-visible behaviour
 - After power-on, including when mains power returns after a cut, the stage is on the projector within about 60 s with the last-used settings. The control UI is at `http://<hostname>.local:5211/control`, as on the Pi.
-- The System page shows the detected hardware profile, `high`, and the GL renderer string. If it doesn't already, it is added.
-- The recorder phone UI works unchanged. Takes go to the storage target chosen in Open question 1.
+- The Live status line shows the `high` profile, as it already does (`web/index.html:1409`). The GL renderer string is checked through `tools/smoke.py` and the journal, so no UI change is needed.
+- The recorder phone UI works unchanged. Takes go to an internal recordings partition by default, or to a USB drive the operator chooses. The same mount and UUID pinning safety applies to both.
 - With two cameras connected, the camera source picker lists both by name. Switching between them doesn't restart the stage.
 
 ## Constraints
@@ -42,7 +42,7 @@ x86 already has a secondary install path: `deploy/install.sh` accepts Ubuntu Ser
 - **Display:** SDL2 `kmsdrm` on i915/Mesa, exactly as on the Pi. No X or Wayland and no display manager. The service owns tty1.
 - **Connector mode:** use the connector the projector is on (HDMI-A-1 or DP-n). A forced mode is set in GRUB only when EDID picks the wrong one, as the guide already says.
 - **Ownership:** every x86-specific change stays in `deploy/` and `docs/guides/`. Exception: profile detection, which must recognise Intel HD 530 (Mesa) as `high`. Nothing Pi-specific may run on x86, and nothing x86-specific may run on the Pi.
-- **Recorder storage:** the recorder installer currently requires a real USB mount and pins its UUID (PR #16). If Open question 1 allows internal storage, the same safety checks (a real mount and UUID pinning) apply to an internal partition.
+- **Recorder storage:** the recorder installer currently requires a real USB mount and pins its UUID (PR #16). The internal target must keep the same safety checks: a real mount, UUID pinning, and no recreating the mount path. The USB-only check at `visualz/recorder/drives.py:35` becomes "USB or the configured internal recordings filesystem". These files overlap open item 0003, so that work starts after 0003 merges.
 - **Firmware and BIOS:** "AC power recovery: On", sleep/S3 disabled, and the boot order set to the internal SSD. These are documented in the guide, not scripted.
 - **No regressions:** existing deploy tests (`deploy/test_*.py`) and the full `pytest` suite stay green. New installer branches get tests in the same style as `deploy/test_install_paths.py`.
 
@@ -51,7 +51,7 @@ x86 already has a secondary install path: `deploy/install.sh` accepts Ubuntu Ser
 - [ ] AC2 — `tools/smoke.py` passes on the 7040, and the reported GL renderer is Mesa Intel (HD 530). It's hardware-accelerated, not llvmpipe.
 - [ ] AC3 — The detected profile is `high`. At 1920×1080 output, every visual mode holds at least 55 fps, measured from the stage status endpoint, for 60 s per mode.
 - [ ] AC4 — Boot to stage takes 60 s or less from power-on. With "AC power recovery: On", pulling and restoring mains power brings the stage back without anyone touching the machine.
-- [ ] AC5 — The recorder installs on the 7040 with `deploy/recorder-install.sh`. A 30-minute take at the mixer's full channel count and native rate finishes with zero dropped frames, and Stop finalises within the recorder's existing timeout.
+- [ ] AC5 — The recorder installs on the 7040 with `deploy/recorder-install.sh`, using internal storage by default. A 30-minute XR18 take (18 tracks, native rate) to internal storage, and a second one to a USB 3 drive, both finish with zero dropped frames, and Stop finalises within the recorder's existing timeout. X32 (32 tracks) qualification follows with 0004.
 - [ ] AC6 — Two UVC cameras (OBSBOT Tiny 1080p and Zoom Q2n HD) enumerate at the same time. Each one can be chosen as the Visualz camera source. Switching between them doesn't restart the stage.
 - [ ] AC7 — `docs/guides/pi-setup.md`, or a new `docs/guides/x86-setup.md` it links to, covers the 7040: BIOS settings, Ubuntu install options, connector and GRUB mode, recorder storage, and the qualification checklist. It reads as a step-by-step for someone who has never installed Ubuntu Server.
 - [ ] AC8 — A filled-in qualification record is committed (OS, CPU, RAM, disk, GL renderer, output mode, fps per mode, boot time, recorder result, cameras, reboot restore).
@@ -59,8 +59,11 @@ x86 already has a secondary install path: `deploy/install.sh` accepts Ubuntu Ser
 
 AC2–AC6 and AC8 need the physical machine. Implementers deliver the code and docs. The human, or the lead over SSH, runs the hardware checks, and the plan schedules them as a separate qualification task.
 
+## Decisions (human, 2026-12-02)
+1. **Recorder storage:** support both, with internal storage as the default. A USB 3 drive stays an option.
+2. **Qualification mixer:** XR18 first (18 tracks). X32 follows with 0004.
+3. **Hardware:** Core i7, 8 GB RAM. Use the 250 GB SSD as the system disk, with a recordings partition on it: about 200 GB free, roughly 20 h of 18-track 48 kHz/24-bit WAV (about 9.3 GB/h). The 500 GB HDD is optional extra take storage if it fits in the SFF chassis.
+4. **Hostname:** `videopc`. The Pi keeps `videopi` and stays usable as a fallback.
+
 ## Open questions
-1. **Recorder storage:** keep recording to a USB drive (portable takes, the current design), allow the 7040's internal disk, or support both? Lead recommendation: support both, with internal as the default. A USB 3 drive stays an option for taking recordings home.
-2. **Mixer for qualification:** X32 Rack (32 tracks, spec 0004) or XR18 (18 tracks)? Lead recommendation: test with whichever is used at the next show. If that's the X32, AC5 also closes the throughput issue left open in 0003.
-3. **Hardware details:** confirm the 7040's CPU (i5 or i7), RAM and disk. If the system disk is a spinning HDD, fit an SSD before qualification. Recommendation: SSD for the OS, 8 GB RAM or more.
-4. **Hostname:** keep `videopi` (operators' bookmarks keep working, and the Pi is retired) or a new name such as `videopc`? Lead recommendation: reuse `videopi` once the Pi is retired.
+None.
