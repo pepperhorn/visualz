@@ -622,20 +622,28 @@ async def test_compact_look_rows_disclosures_and_keyboard(api, screen):
         await expect(page.locator("#save-status")).to_have_text("Changes saved")
 
     exact = flow.get_by_label("Brightness", exact=True)
-    await exact.fill("1.23456789")
-    await saved(lambda: exact.press("Tab"))
-    assert api[1].get()["settings"]["look"]["brightness"] == 1.23456789
     slider = flow.get_by_label("Brightness slider", exact=True)
-    await expect(slider).to_be_focused()
-    await expect(exact).to_have_value("1.23456789")
-    assert await exact.evaluate("""input => {
-        const style = getComputedStyle(input);
-        const ctx = document.createElement("canvas").getContext("2d");
-        ctx.font = style.font;
-        const available = input.clientWidth
-          - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-        return ctx.measureText(input.value).width <= available;
-    }""")
+    for value in ["1.2345678901234567", "0.30000000000000004", "0.0000012345678901234567"]:
+        await exact.fill(value)
+        await saved(lambda: exact.press("Tab"))
+        await expect(slider).to_be_focused()
+        assert api[1].get()["settings"]["look"]["brightness"] == float(value)
+        await page.get_by_role("button", name="Live", exact=True).click()
+        await page.get_by_role("button", name="Look", exact=True).click()
+        await expect(exact).to_have_value(value)
+        measurement = await exact.evaluate("""input => {
+            const style = getComputedStyle(input);
+            const ctx = document.createElement("canvas").getContext("2d");
+            ctx.font = style.font;
+            const available = input.clientWidth
+              - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            return { unfocused: document.activeElement !== input,
+                     text: ctx.measureText(input.value).width, available };
+        }""")
+        assert measurement["unfocused"] and measurement["text"] + 4 <= measurement["available"], (
+            value, measurement
+        )
+    await slider.focus()
     await saved(lambda: slider.press("ArrowRight"))
     assert api[1].get()["settings"]["look"]["brightness"] == float(await exact.input_value())
     await expect(slider).to_be_focused()

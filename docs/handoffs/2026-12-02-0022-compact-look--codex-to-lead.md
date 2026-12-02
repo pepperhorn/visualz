@@ -74,3 +74,7 @@ None blocking. Lead should arrange independent exact-head review before merging.
 Addresses review 6151007423. The common fractional rows reserve more space for exact values and remove unused native spinner chrome from these inputs. The controls remain numeric and keep their save handlers and keyboard ordering. The layout regression measures the saved, unfocused `1.23456789` against the rendered field width at all five viewports and still checks the slider hit area.
 
 Orch-deslop pass found no redundant code or prose. Ruff and diff checks were clean. Five focused Chromium cases and all 532 Chromium/Xvfb tests passed with one existing pygame warning. No Pi changes.
+
+## Lead follow-up · full saved decimal precision
+
+Addresses review 6151192364. Give exact entries a wider column and compact monospace digits, with the same numeric input, save path and minimum slider target. After save and reopening Look, the regression measures both reported values and a 24-character decimal with a four-pixel allowance. All five focused cases passed. Ruff, diff and full Chromium/Xvfb verification passed (532 tests, one existing warning). Orch-deslop found no additional changes. No Pi work.
