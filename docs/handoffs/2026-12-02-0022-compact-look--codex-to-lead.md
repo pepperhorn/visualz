@@ -82,3 +82,7 @@ Addresses review 6151192364. Give exact entries a wider column and compact monos
 ## Lead follow-up · focused slider label clearance
 
 Addresses review 6151387413. Compact fractional labels use smaller type so the existing focus outline clears their rendered text. The five viewport regressions now compare the label glyph bounds with the focused slider outline and retain the long-decimal and 44px target checks. Ruff and diff checks passed, all 532 Chromium/Xvfb tests passed with the existing warning, and orch-deslop found no extra cleanup. No Pi work.
+
+## Lead follow-up · narrow content width
+
+Addresses review 6151590651. When the panel is 332px or narrower, move the label above the row and keep slider and exact value together. This accommodates a 360px window with a classic scrollbar without squeezing either control. The new 345px viewport case models the reduced content width and checks full decimal fit, visible focus and 44px targets. Wider rows remain inline. Six focused cases, Ruff, diff and all 533 Chromium/Xvfb tests passed. No other behavior changed in the cleanup pass. No Pi changes.

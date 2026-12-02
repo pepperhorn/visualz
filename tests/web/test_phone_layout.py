@@ -592,7 +592,9 @@ async def test_live_palette_selection_persistence_and_advanced_editor(api, scree
     await expect(advanced.get_by_role("group", name="Palettes", exact=True)).to_be_visible()
 
 
-@pytest.mark.parametrize("screen", [360, 412, 1280, (360, 568), (412, 640)], indirect=True)
+@pytest.mark.parametrize(
+    "screen", [360, 412, 1280, (360, 568), (412, 640), (345, 568)], indirect=True
+)
 async def test_compact_look_rows_disclosures_and_keyboard(api, screen):
     from playwright.async_api import expect
 
@@ -607,7 +609,11 @@ async def test_compact_look_rows_disclosures_and_keyboard(api, screen):
         exact = await row.locator('input[type="number"]').bounding_box()
         slider = await row.locator('input[type="range"]').bounding_box()
         assert exact["y"] == slider["y"]
-        assert label["x"] < slider["x"] < exact["x"]
+        assert slider["x"] < exact["x"]
+        if width == 345:
+            assert label["y"] + label["height"] < slider["y"]
+        else:
+            assert label["x"] <= slider["x"]
         assert all(r["height"] >= 44 and r["width"] >= 44 for r in [exact, slider])
         await row.locator('input[type="range"]').focus()
         assert await row.evaluate("""row => {
@@ -616,7 +622,9 @@ async def test_compact_look_rows_disclosures_and_keyboard(api, screen):
             label.selectNodeContents(row.querySelector("label span"));
             const style = getComputedStyle(slider);
             const inset = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
-            return label.getBoundingClientRect().right <= slider.getBoundingClientRect().left - inset;
+            const text = label.getBoundingClientRect();
+            const control = slider.getBoundingClientRect();
+            return text.bottom <= control.top - inset || text.right <= control.left - inset;
         }""")
     for target in await flow.locator(".style-buttons button, summary, .scenes-shortcut").all():
         box = await target.bounding_box()

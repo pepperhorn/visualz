@@ -223,6 +223,9 @@
         text-decoration: underline;
         margin-bottom: 8px;
       }
+      .quick-look {
+        container-type: inline-size;
+      }
       .quick-look > div {
         margin-bottom: 8px;
       }
@@ -263,6 +266,25 @@
         grid-row: 1;
         padding-inline: 0;
         min-width: 44px;
+      }
+      @container (max-width: 332px) {
+        .quick-look .fractional-control {
+          grid-template-columns: minmax(44px, 1fr) minmax(0, 208px);
+        }
+        .quick-look .fractional-control label > span {
+          grid-column: 1 / -1;
+          font-size: inherit;
+        }
+        .quick-look .fractional-control input[type="range"],
+        .quick-look .fractional-control input[type="number"] {
+          grid-row: 2;
+        }
+        .quick-look .fractional-control input[type="range"] {
+          grid-column: 1;
+        }
+        .quick-look .fractional-control input[type="number"] {
+          grid-column: 2;
+        }
       }
       .quick-look output {
         display: none;
