@@ -744,9 +744,11 @@
           apply,
           replace = false,
           authored = arrayContext(path),
+          guard,
         ) {
           if (!connected)
             throw Error("Stage disconnected. Changes were not sent.");
+          guard?.(state);
           if (authored && !same(at(state, authored.path), authored.value)) {
             saveFailed = true;
             project();
@@ -781,6 +783,7 @@
                   "An earlier array edit failed. Review the rows and try again.",
                 );
               const latest = await client.request("/api/state");
+              guard?.(latest);
               if (
                 job.authored &&
                 !same(at(latest, job.authored.path), job.authored.value)
@@ -1236,6 +1239,11 @@
           const field = el("label", undefined, "field");
           field.append(el("span", label(path.at(-1))));
           const opts = actual.enum || choices(path, value);
+          const triggerPath =
+            path.at(-1) === "interval" ? [...path.slice(0, -1), "trigger"] : [];
+          const intervalTrigger = triggerPath.length
+            ? at(state, triggerPath)
+            : undefined;
           let input;
           const finishDraft = (node) => {
             const draft = drafts.get(node);
@@ -1269,7 +1277,16 @@
                 false,
                 authored,
               );
-            return edit(authoredPath, () => value, false, authored);
+            const guard =
+              draft?.trigger === undefined
+                ? undefined
+                : (current) => {
+                    if (at(current, triggerPath) !== draft.trigger)
+                      throw Error(
+                        "Interval units changed while you were editing. Try again.",
+                      );
+                  };
+            return edit(authoredPath, () => value, false, authored, guard);
           };
           if (opts?.length) {
             input = el("select");
@@ -1335,7 +1352,11 @@
           input.oninput = (event) => {
             const node = event.currentTarget;
             if (!drafts.has(node))
-              drafts.set(node, { path: [...path], array: arrayContext(path) });
+              drafts.set(node, {
+                path: [...path],
+                array: arrayContext(path),
+                trigger: intervalTrigger,
+              });
           };
           input.onblur = (event) => {
             drafts.delete(event.currentTarget);
@@ -1353,8 +1374,6 @@
             wrap.classList.add("fractional-control");
             const key = path.at(-1),
               gain = key === "gain" && path[1] === "audio",
-              intervalTrigger =
-                key === "interval" && at(state, path.slice(0, -1)).trigger,
               cameraInterval =
                 key === "interval" &&
                 path[0] === "picture_sets" &&

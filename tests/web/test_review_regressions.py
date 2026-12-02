@@ -1063,3 +1063,54 @@ async def test_fractional_draft_reconciles_when_remote_reorder_rejects_it(api, p
     assert await slider.get_attribute("aria-valuetext") == f"{rows[0]['size']} px"
     assert not writes
     assert store.get()["overlays"]["lower-third"]["texts"] == rows
+
+
+@pytest.mark.parametrize("auto_cycle", [False, True], ids=["picture-set", "auto-cycle"])
+async def test_fractional_interval_release_rejects_remote_unit_change(api, phone, auto_cycle):
+    _, store = api
+    page = phone
+    if auto_cycle:
+        editor = page.locator("main")
+        endpoint = "/api/state"
+        location = ("settings", "auto_cycle")
+    else:
+        await page.get_by_role("button", name="Assets", exact=True).click()
+        page.once("dialog", lambda d: d.accept("Interval test"))
+        await page.get_by_role("button", name="New picture set", exact=True).click()
+        editor = page.get_by_role("dialog")
+        await editor.get_by_role("slider", name="Interval slider", exact=True).wait_for()
+        ident = next(iter(store.get()["picture_sets"]))
+        endpoint = f"/api/picture_sets/{ident}"
+        location = ("picture_sets", ident)
+
+    collection, key = location
+    trigger = editor.get_by_label("Trigger", exact=True)
+    slider = editor.get_by_role("slider", name="Interval slider", exact=True)
+    await trigger.select_option('"beats"')
+    await saved(page)
+    assert (await slider.get_attribute("aria-valuetext")).endswith(" beats")
+    if auto_cycle:
+        await hold_states(page)
+    touch = await touch_slider(page, slider)
+    writes = []
+    page.on("request", lambda r: writes.append(r.post_data_json)
+            if r.method == "PATCH" and r.url.endswith(endpoint) else None)
+    await touch("touchStart", 0.3)
+    await touch("touchMove", 0.65)
+    store.patch({collection: {key: {"trigger": "seconds", "interval": 75}}})
+    if not auto_cycle:
+        await page.wait_for_function(
+            "JSON.parse(document.querySelector('#editor-fields [aria-label=Trigger]').value) === 'seconds'"
+        )
+    assert (await slider.get_attribute("aria-valuetext")).endswith(" beats")
+    await touch("touchEnd", 0)
+    await page.get_by_text(
+        "Interval units changed while you were editing. Try again.", exact=True
+    ).and_(page.locator("#notice" if auto_cycle else "#editor-notice")).wait_for()
+    if auto_cycle:
+        await page.evaluate("window.releaseStates()")
+    await page.wait_for_function(
+        "document.querySelector('[aria-label=\"Interval slider\"]').getAttribute('aria-valuetext') === '75 s'"
+    )
+    assert not writes
+    assert store.get()[collection][key]["interval"] == 75

@@ -75,3 +75,7 @@ Canceled gestures discard their draft, so a delayed native change cannot overwri
 ## Review round 2 fixes
 
 Reconcile a fractional control from the current projection whenever its draft ends, even when editor state was already rendered while the control was protected. Chromium covers rejected Size after a remote reorder, canceled Interval after a remote trigger change, and separate gallery/camera units for a document named `camera`.
+
+## Review round 3 fix
+
+Remember an interval's displayed trigger when its draft begins. Refuse the write if the current projected state or the fresh HTTP state used by the save queue has a different trigger. The browser regressions cover a visible remote change in a picture set and a delayed WebSocket update in auto-cycle.
