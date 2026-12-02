@@ -7,7 +7,7 @@
 - **PR:** pending
 - **Base commit:** `98e80bf`
 - **Port:** 5351
-- **Status:** open
+- **Status:** closed
 
 ## Goal
 
