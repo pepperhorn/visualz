@@ -14,8 +14,8 @@ Use the standard-library ZIP writer with ZIP64 support. Store compressed media w
 
 - **Depends on:** none.
 - **Route:** implement (default).
-- **Owns:** `visualz/server/backup.py`, `visualz/server/__init__.py`, `tests/server/test_backup.py`, task handoffs.
-- **Acceptance:** AC1–AC4. Verify a fresh Store round trip, asset and camera media, exclusions, concurrency and cleanup. Document exact download and failure behaviour for T2.
+- **Owns:** `visualz/server/backup.py`, `visualz/server/__init__.py`, `tests/server/test_backup.py`, `visualz/camera/__init__.py`, `tests/camera/test_camera_review.py`, task handoffs.
+- **Acceptance:** AC1–AC4. Verify a fresh Store round trip, asset and camera media, exclusions, concurrency and cleanup. Publish saved camera photos atomically and preserve their restore order. Document exact download and failure behaviour for T2.
 - **Verify:** `.venv/bin/ruff check . && xvfb-run -a .venv/bin/pytest`.
 
 ### T2 — System download control and help

@@ -3,6 +3,9 @@ from concurrent.futures import CancelledError
 from io import BytesIO
 import json
 import os
+import struct
+import subprocess
+import sys
 from threading import Event
 from types import SimpleNamespace
 from zipfile import ZipFile, ZIP_STORED
@@ -11,6 +14,8 @@ import pytest
 from PIL import Image
 
 from visualz.server import backup
+from visualz.camera import Worker
+from visualz.schema import defaults
 from visualz.state import Store
 
 
@@ -419,3 +424,193 @@ async def test_camera_symlinks_fail_backup(api, tmp_path, component):
     response = await client.get("/control/backup.zip")
     assert response.status == 500
     assert "error" in await response.json()
+
+
+async def test_only_declared_media_fields_are_followed(api):
+    client, store = api
+    root = store.data_dir
+    for name in ("assets/logo/logo.png", "assets/font/font.ttf", "assets/gallery/photo.jpg"):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"media")
+    overlay = store.get()["overlays"]["title-card"]
+    overlay["name"] = "assets/overlay name"
+    overlay["variables"] = {"intro": "assets/free-text-variable"}
+    overlay["logo"] = dict(
+        asset="assets/logo/logo.png", corner="top-left", size=32, margin=1, opacity=1
+    )
+    overlay["texts"][0].update(
+        text="assets/live intro", font="assets/font name", font_asset="assets/font/font.ttf"
+    )
+    ps = picture_set()
+    ps.update(
+        name="assets/gallery name", items=[dict(asset="assets/gallery/photo.jpg", type="picture")]
+    )
+    store.patch(
+        {
+            "now_playing": {"song": "assets/live intro", "artist": "assets/artist"},
+            "picture_sets": {"crowd": ps},
+            "overlays": {"title-card": overlay},
+        }
+    )
+    response = await client.get("/control/backup.zip")
+    assert response.status == 200
+    with ZipFile(BytesIO(await response.read())) as archive:
+        assert set(archive.namelist()) == {
+            "state.json",
+            "RESTORE.txt",
+            "backup-manifest.json",
+            "assets/logo/logo.png",
+            "assets/font/font.ttf",
+            "assets/gallery/photo.jpg",
+        }
+        state = json.loads(archive.read("state.json"))
+        assert state["now_playing"]["song"] == "assets/live intro"
+        assert state["overlays"]["title-card"] == overlay
+    # Unregistered declared media is required, unlike free text.
+    (root / "assets/font/font.ttf").unlink()
+    assert (await client.get("/control/backup.zip")).status == 500
+
+
+def test_declared_source_assets_in_settings_and_scenes():
+
+    snapshot = defaults()
+    snapshot["settings"]["source_asset"] = "assets/settings/file.mp4"
+    snapshot["scenes"]["scene"] = {"source_asset": "assets/scene/file.mp4"}
+    assert backup.media_names(snapshot) == {"assets/settings/file.mp4", "assets/scene/file.mp4"}
+
+
+@pytest.mark.parametrize("stage", ["before", "media", "central-directory"])
+async def test_low_or_changing_space_fails_before_consuming_reserve(api, monkeypatch, stage):
+    client, store = api
+    add_asset(store, "large", "assets/large/clip.mp4", b"m" * (backup.CHUNK_SIZE * 4), kind="clip")
+    files = track_temporary_files(monkeypatch)
+    active = {"low": stage == "before", "blocked_write": None}
+    original_write = backup.ReservedWriter.write
+
+    def usage(fd):
+        return SimpleNamespace(
+            f_frsize=4096,
+            f_bavail=(backup.RESERVE_BYTES + (4096 if active["low"] else 10000000)) // 4096,
+        )
+
+    def write(writer, data):
+        if (stage == "media" and len(data) == backup.CHUNK_SIZE) or (
+            stage == "central-directory" and data.startswith(b"PK\x01\x02")
+        ):
+            active["low"] = True
+            # For metadata, even one byte must be rejected at the reserve.
+            if stage == "central-directory":
+                monkeypatch.setattr(
+                    backup.os,
+                    "fstatvfs",
+                    lambda fd: SimpleNamespace(
+                        f_frsize=4096, f_bavail=backup.RESERVE_BYTES // 4096
+                    ),
+                )
+        position = writer.tell()
+        try:
+            return original_write(writer, data)
+        except backup.LowBackupSpace:
+            active["blocked_write"] = True
+            assert writer.tell() == position
+            raise
+
+    monkeypatch.setattr(backup.os, "fstatvfs", usage)
+    monkeypatch.setattr(backup.ReservedWriter, "write", write)
+    response = await client.get("/control/backup.zip")
+    assert response.status == 507
+    assert await response.json() == {
+        "error": "Backup needs more free data storage (64 MiB reserve required)"
+    }
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "Content-Disposition" not in response.headers
+    assert all(file.closed for file in files)
+    assert not list((store.data_dir / ".backup-spool").iterdir())
+    if stage != "before":
+        assert active["blocked_write"]
+    # The failure releases the busy slot.
+    monkeypatch.setattr(
+        backup.os,
+        "fstatvfs",
+        lambda fd: SimpleNamespace(
+            f_frsize=4096, f_bavail=(backup.RESERVE_BYTES + 10000000) // 4096
+        ),
+    )
+    monkeypatch.setattr(backup.ReservedWriter, "write", original_write)
+    response = await client.get("/control/backup.zip")
+    assert response.status == 200
+    await response.read()
+
+
+async def test_spool_uses_data_filesystem_not_default_temp(api, monkeypatch):
+    client, store = api
+    original = backup.TemporaryFile
+    locations = []
+
+    def temporary(**kwargs):
+        location = os.path.realpath(kwargs["dir"])
+        locations.append(location)
+        assert location == str(store.data_dir / ".backup-spool")
+        assert kwargs["buffering"] == 0
+        return original(**kwargs)
+
+    monkeypatch.setattr(backup, "TemporaryFile", temporary)
+    response = await client.get("/control/backup.zip")
+    assert response.status == 200
+    await response.read()
+    assert len(locations) == 1
+
+
+async def test_camera_chronology_round_trip_uses_nanoseconds(api, tmp_path):
+
+    client, store = api
+    ps = picture_set()
+    ps["camera"]["keep_count"] = 2
+    store.patch({"picture_sets": {"crowd": ps}})
+    # All times lie inside one DOS ZIP timestamp tick, with reversed filename order.
+    times = {
+        "z-old": 1800000000123000100,
+        "y-middle": 1800000000123000200,
+        "a-new": 1800000000123000300,
+    }
+    directory = store.data_dir / "camera/crowd"
+    directory.mkdir(parents=True)
+    for key, ns in times.items():
+        path = directory / f"{key}.jpg"
+        Image.new("RGB", (5, 4), "red").save(path)
+        os.utime(path, ns=(ns, ns))
+    response = await client.get("/control/backup.zip")
+    assert response.status == 200
+    restored_root = tmp_path / "restored"
+    with ZipFile(BytesIO(await response.read())) as archive:
+        manifest = json.loads(archive.read("backup-manifest.json"))
+        expected = {f"camera/crowd/{key}.jpg": ns for key, ns in times.items()}
+        assert manifest["camera_mtime_ns"] == expected
+
+        for name, ns in expected.items():
+            info = archive.getinfo(name)
+            assert info.date_time[0] != 1980
+            tag, size, _, attr, attr_size, mtime, _, _ = struct.unpack("<HHIHHQQQ", info.extra[:36])
+            assert (tag, size, attr, attr_size) == (0x000A, 32, 1, 24)
+            assert mtime == ns // 100 + 116444736000000000
+        # Execute the extraction command shipped inside RESTORE.txt.
+        instructions = archive.read("RESTORE.txt").decode()
+        script = instructions.split("<<'PYRESTORE'\n", 1)[1].split("\nPYRESTORE", 1)[0]
+        payload = tmp_path / "backup.zip"
+        payload.write_bytes(await response.read())
+
+    subprocess.run(
+        [sys.executable, "-", str(payload), str(restored_root)], input=script, text=True, check=True
+    )
+    restored = Store(restored_root)
+    worker = Worker(restored)
+    try:
+        worker._restore("crowd", ps["camera"])
+        assert [key for key, _ in worker.photos("crowd")] == ["y-middle", "a-new"]
+        for key, ns in times.items():
+            assert (restored_root / f"camera/crowd/{key}.jpg").stat().st_mtime_ns == ns
+        assert worker.latest("crowd") is not None
+    finally:
+        worker.close()
+        restored.close()
