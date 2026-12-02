@@ -857,12 +857,12 @@ async def test_shared_sequence_and_stale_take_http_ws_contract(tmp_path):
         response = await client.get("/api/status")
         sequences.append((await response.json())["sequence"])
         _, first = await post("record")
-        _, stopped = await post("stop", {"expected_take": first["take"]})
+        _, stopped = await post("stop", {"expected_take": first["take_id"]})
         _, second = await post("record")
         assert second["take"] != first["take"]
         for action in ("pause", "resume", "stop"):
             before = recorder.status()
-            status, failure = await post(action, {"expected_take": first["take"]})
+            status, failure = await post(action, {"expected_take": first["take_id"]})
             assert status == 409
             assert "take changed" in failure["error"]
             after = recorder.status()
@@ -870,7 +870,7 @@ async def test_shared_sequence_and_stale_take_http_ws_contract(tmp_path):
             after.pop("sequence")
             assert after == before
         for action, state in [("pause", "paused"), ("resume", "recording")]:
-            status, snapshot = await post(action, {"expected_take": second["take"]})
+            status, snapshot = await post(action, {"expected_take": second["take_id"]})
             assert status == 200 and snapshot["state"] == state
         async with client.ws_connect("/ws") as socket:
             snapshot = await socket.receive_json()
@@ -948,3 +948,192 @@ def test_snapshot_sequences_are_shared_across_threads_and_takes(tmp_path):
         assert 80 < first < second < third
     finally:
         recorder.close()
+
+
+@pytest.mark.parametrize("move_old_folder", [False, True])
+async def test_take_id_guards_retained_and_reused_basenames(tmp_path, monkeypatch, move_old_folder):
+    from datetime import datetime
+    from uuid import UUID
+    from aiohttp.test_utils import TestClient, TestServer
+    from visualz.recorder import writer
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 2, 12, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(writer, "datetime", FixedDatetime)
+    recorder = Recorder(SimCapture(channels=3), tmp_path, TestDrive)
+    async with TestClient(TestServer(create_app(recorder))) as client:
+        initial = await (await client.get("/api/status")).json()
+        assert initial["take"] is initial["take_id"] is None
+        first = await (
+            await client.post("/api/record", json={"channels": [1], "bit_depth": 16})
+        ).json()
+        assert UUID(first["take_id"]).version == 4
+        recorder.submit(np.ones((8, 3), np.int32))
+        recorder.queue.join()
+        stopped = await (
+            await client.post("/api/stop", json={"expected_take": first["take_id"]})
+        ).json()
+        assert stopped["take_id"] == first["take_id"]
+        if move_old_folder:
+            (tmp_path / first["take"]).rename(tmp_path / "archived")
+        second = await (
+            await client.post("/api/record", json={"channels": [3], "bit_depth": 24})
+        ).json()
+        assert (second["take"] == first["take"]) == move_old_folder
+        assert second["take_id"] != first["take_id"]
+        assert UUID(second["take_id"]).version == 4
+        for expected in (first["take_id"], first["take"], second["take"]):
+            response = await client.post("/api/stop", json={"expected_take": expected})
+            assert response.status == 409
+            assert "take changed" in (await response.json())["error"]
+        current = await (await client.get("/api/status")).json()
+        assert current["state"] == "recording"
+        assert current["take_id"] == second["take_id"]
+        assert current["channels"] == [3] and current["frames"] == 0
+        async with client.ws_connect("/ws") as socket:
+            snapshot = await socket.receive_json()
+            assert snapshot.pop("type") == "status"
+            assert snapshot.pop("sequence") > current.pop("sequence")
+            assert snapshot == current
+        result = await client.post("/api/stop", json={"expected_take": second["take_id"]})
+        assert result.status == 200
+
+
+async def test_arming_keeps_previous_snapshot_until_atomic_publication(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    from aiohttp.test_utils import TestClient, TestServer
+
+    opening, open_release = threading.Event(), threading.Event()
+    prepared, publish_release, stop_waiting = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
+    calls = 0
+
+    def factory(path):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            opening.set()
+            assert open_release.wait(5)
+        return TestDrive(path)
+
+    recorder = Recorder(SimCapture(channels=3), tmp_path, factory)
+    recorder.record(channels=[1], bit_depth=16)
+    recorder.submit(np.zeros((8, 3), np.int32))
+    recorder.queue.join()
+    recorder._fail(OSError("previous drive error"))
+    recorder.stop()
+    previous = recorder.status()
+    real_request, real_stop = recorder._request, recorder.stop
+
+    def held_request(kind, data):
+        result = real_request(kind, data)
+        if kind == "start":
+            prepared.set()
+            assert publish_release.wait(5)
+        return result
+
+    def held_stop(*args, **kwargs):
+        stop_waiting.set()
+        return real_stop(*args, **kwargs)
+
+    monkeypatch.setattr(recorder, "_request", held_request)
+    monkeypatch.setattr(recorder, "stop", held_stop)
+    try:
+        async with TestClient(TestServer(create_app(recorder))) as client:
+
+            async def post(action, data):
+                response = await client.post("/api/" + action, json=data)
+                return response.status, await response.json()
+
+            recording = asyncio.create_task(post("record", {"channels": [3], "bit_depth": 24}))
+            assert await asyncio.to_thread(opening.wait, 5)
+            previous.pop("sequence")
+            for phase in ("opening", "prepared"):
+                if phase == "prepared":
+                    open_release.set()
+                    assert await asyncio.to_thread(prepared.wait, 5)
+                snapshot = await (await client.get("/api/status")).json()
+                snapshot.pop("sequence")
+                assert snapshot == previous
+                async with client.ws_connect("/ws") as socket:
+                    snapshot = await socket.receive_json()
+                    snapshot.pop("sequence")
+                    snapshot.pop("type")
+                    assert snapshot == previous
+            stale_stop = asyncio.create_task(post("stop", {"expected_take": previous["take_id"]}))
+            assert await asyncio.to_thread(stop_waiting.wait, 5)
+            assert not stale_stop.done()
+            publish_release.set()
+            code, published = await asyncio.wait_for(recording, 3)
+            assert code == 200
+            assert published["take_id"] != previous["take_id"]
+            assert published["channels"] == [3] and published["bit_depth"] == 24
+            assert published["frames"] == published["written_frames"] == published["dropouts"] == 0
+            assert published["state"] == "recording" and published["error"] is None
+            assert (await asyncio.wait_for(stale_stop, 3))[0] == 409
+            snapshot = await (await client.get("/api/status")).json()
+            assert snapshot["take_id"] == published["take_id"] and snapshot["state"] == "recording"
+    finally:
+        open_release.set()
+        publish_release.set()
+        recorder.close()
+
+
+@pytest.mark.parametrize("alias", ["segments", "channels", "outside-take"])
+def test_recovery_refuses_aliased_and_hardlinked_wavs_without_mutation(tmp_path, alias):
+    from visualz.recorder.recover import recover
+
+    drive = TestDrive(tmp_path)
+    take = TakeWriter(drive, [1, 3], 44100, 24, segment_bytes=12)
+    take.write(np.arange(21, dtype=np.int32).reshape(7, 3) << 16)
+    take.close()
+    directory = tmp_path / take.name
+    original = directory / "ch-01.wav"
+    target = {
+        "segments": directory / "ch-01-part-0002.wav",
+        "channels": directory / "ch-03.wav",
+        "outside-take": tmp_path / "external-hardlink.wav",
+    }[alias]
+    if target.exists():
+        target.unlink()
+    os.link(original, target)
+    before = {path: path.read_bytes() for path in directory.glob("*.wav")}
+    before[target] = target.read_bytes()
+    try:
+        with pytest.raises(OSError, match="Aliased or hardlinked"):
+            recover(drive, take.name)
+        assert all(path.read_bytes() == data for path, data in before.items())
+    finally:
+        drive.close()
+
+
+def test_recovery_rejects_duplicate_descriptor_identity_with_single_links(tmp_path, monkeypatch):
+    from visualz.recorder.recover import recover
+
+    drive = TestDrive(tmp_path)
+    take = TakeWriter(drive, [1], 44100, 24, segment_bytes=12)
+    take.write(np.zeros((7, 1), np.int32))
+    take.close()
+    directory = tmp_path / take.name
+    before = {path: path.read_bytes() for path in directory.glob("*.wav")}
+    real_open = os.open
+
+    def alias_open(path, flags, *args, **kwargs):
+        if path == "ch-01-part-0002.wav":
+            path = "ch-01.wav"
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", alias_open)
+    try:
+        with pytest.raises(OSError, match="Aliased or hardlinked"):
+            recover(drive, take.name)
+        assert all(path.read_bytes() == data for path, data in before.items())
+    finally:
+        drive.close()

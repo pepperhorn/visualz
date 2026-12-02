@@ -76,11 +76,18 @@ def recover(drive, name):
         files = checkpoint_files(metadata)
         width, frames = metadata["bit_depth"] // 8, metadata["frames"]
         targets = []
+        identities = set()
         # Keep the validated descriptors open so mutation cannot reopen a replacement file.
         for filename, count in files:
             fd = os.open(filename, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
             opened.callback(os.close, fd)
             identity = validate_descriptor(drive, fd)
+            file_identity = (identity.st_dev, identity.st_ino)
+            if file_identity in identities or identity.st_nlink != 1:
+                raise OSError(
+                    "Aliased or hardlinked checkpoint WAV; preserve take for manual recovery"
+                )
+            identities.add(file_identity)
             if identity.st_size < 44 + count * width:
                 raise OSError("Checkpoint audio is truncated; preserve take for manual recovery")
             targets.append((fd, count))

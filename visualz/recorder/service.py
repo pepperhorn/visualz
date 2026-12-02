@@ -37,6 +37,8 @@ class Recorder:
         self.queued = 0
         self.state, self.error, self.take = "idle", None, None
         self.capture_error = None
+        self.failure_revision = 0
+        self.take_id = None
         self.channels = list(range(1, source.channels + 1))
         self.depth, self.frames, self.written, self.dropouts = 24, 0, 0, 0
         self.meters = [dict(peak=0.0, clip=False) for _ in self.channels]
@@ -56,6 +58,7 @@ class Recorder:
                 state=self.state,
                 error=self.error,
                 take=self.take,
+                take_id=self.take_id,
                 rate=self.source.rate,
                 channel_count=self.source.channels,
                 channels=list(self.channels),
@@ -70,11 +73,12 @@ class Recorder:
 
     def _request(self, kind, data):
         event = threading.Event()
-        result = []
+        result = {"error": None, "value": None}
         self.queue.put((kind, data, event, result))
         event.wait()
-        if result:
-            raise ValueError(result[0])
+        if result["error"] is not None:
+            raise ValueError(result["error"])
+        return result["value"]
 
     def record(self, channels=None, bit_depth=24, gig_name=""):
         with self.operation:
@@ -91,24 +95,29 @@ class Recorder:
             if not isinstance(gig_name, str) or len(gig_name) > 200:
                 raise ValueError("gig_name must be a string of at most 200 characters")
             with self.lock:
-                if self.capture_error:
+                if self.capture_error is not None:
                     raise ValueError(self.capture_error + "; restart the recorder service")
                 if self.state not in ("idle", "error"):
                     raise ValueError("Stop the current take first")
-            self._request("start", (sorted(channels), bit_depth, gig_name))
+                revision = self.failure_revision
+            name, take_id = self._request("start", (sorted(channels), bit_depth, gig_name))
             with self.lock:
-                failed = self.capture_error or self.error
+                failed = self.capture_error is not None or self.failure_revision != revision
+                failure = self.capture_error or self.error
                 if not failed:
+                    self.take, self.take_id = name, take_id
                     self.channels, self.depth = sorted(channels), bit_depth
                     self.frames = self.written = self.dropouts = 0
                     self.error, self.state = None, "recording"
             if failed:
                 self._request("stop", None)
-                raise ValueError(failed + "; restart the recorder service")
+                raise ValueError(
+                    (failure or "Recorder failed while arming") + "; restart the recorder service"
+                )
         return self.status()
 
     def _check_take(self, expected_take):
-        if expected_take is not UNSET and expected_take != self.take:
+        if expected_take is not UNSET and expected_take != self.take_id:
             raise TakeMismatch("The take changed; refresh status before controlling it")
 
     def pause(self, expected_take=UNSET):
@@ -153,6 +162,7 @@ class Recorder:
             count = 0 if samples is None else len(samples)
             if self.frames + missing + count - self.written > self.backlog_limit:
                 self.error, self.state = "USB drive too slow: audio backlog exceeded limit", "error"
+                self.failure_revision += 1
                 self.abort_write.set()
                 self.queue.put(("abort", None, None, None))
                 return
@@ -175,11 +185,13 @@ class Recorder:
         except Exception as error:
             with self.lock:
                 self.capture_error = str(error)
+                self.failure_revision += 1
                 self.error, self.state = str(error), "error"
             self.queue.put(("capture_error", None, None, None))
 
     def _fail(self, error):
         with self.lock:
+            self.failure_revision += 1
             self.error, self.state = str(error), "error"
 
     def _write_loop(self):
@@ -210,9 +222,8 @@ class Recorder:
                         drive.close()
                         drive = None
                     with self.lock:
-                        if self.capture_error:
+                        if self.capture_error is not None:
                             raise ValueError(self.capture_error)
-                        self.error = None
                         self.abort_write.clear()
                     channels, depth, gig = data
                     drive = self.drive_factory(self.record_dir)
@@ -220,8 +231,7 @@ class Recorder:
                         drive, channels, self.source.rate, depth, gig, self.segment_bytes
                     )
                     take.abort_event = self.abort_write
-                    with self.lock:
-                        self.take = take.name
+                    result["value"] = (take.name, take.take_id)
                 elif kind == "audio":
                     position, samples = data
                     with self.lock:
@@ -230,7 +240,8 @@ class Recorder:
                         take.gap(position - take.frames, self.source.channels)
                         take.write(samples)
                         with self.lock:
-                            self.written = take.frames
+                            if take.take_id == self.take_id:
+                                self.written = take.frames
                 elif kind in ("capture_error", "abort"):
                     if take:
                         take.close()
@@ -244,7 +255,8 @@ class Recorder:
                             take.gap(max(0, data - take.frames), self.source.channels)
                         take.close()
                         with self.lock:
-                            self.written = take.frames
+                            if take.take_id == self.take_id:
+                                self.written = take.frames
                         take = None
                     if drive:
                         drive.close()
@@ -252,7 +264,7 @@ class Recorder:
             except Exception as error:
                 self._fail(error)
                 if result is not None:
-                    result.append(str(error))
+                    result["error"] = str(error)
                 if take:
                     self._finish_failed_take(take)
                     take = None
@@ -271,7 +283,8 @@ class Recorder:
             # A missing mount or failed checkpoint retains the prior atomic metadata.
             pass
         with self.lock:
-            self.written = take.frames
+            if take.take_id == self.take_id:
+                self.written = take.frames
 
     def close(self):
         if not self.writer.is_alive():

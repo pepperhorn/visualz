@@ -6,6 +6,7 @@ import os
 import re
 import struct
 import time
+from uuid import uuid4
 
 import numpy as np
 
@@ -50,6 +51,7 @@ def write_header(fd, data):
 class TakeWriter:
     def __init__(self, drive, channels, rate, depth, gig_name="", segment_bytes=1_000_000_000):
         self.drive, self.channels, self.rate, self.depth = drive, channels, rate, depth
+        self.take_id = str(uuid4())
         self.width = depth // 8
         self.limit = segment_bytes // self.width
         if self.limit < 1:
@@ -154,6 +156,7 @@ class TakeWriter:
             )
             os.fsync(stream.fileno())
         metadata = dict(
+            take_id=self.take_id,
             start_time=self.started,
             channels=self.channels,
             rate=self.rate,
