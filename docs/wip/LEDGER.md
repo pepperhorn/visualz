@@ -16,7 +16,6 @@ Next ID: 0012
 | 0003 | Stereo and multitrack recording to a USB drive | planned | human: approve spec 0003 and answer its 2 open questions; build starts after 0001 T1, T2, T4, T5 | — | — | — | — | — | [spec](../specs/0003-usb-recording.md) | [plan](../plans/0003-usb-recording.md) | — | 2026-11-14 |
 | 0004 | X32 Rack support (X-USB card, S16 stage box): mixer profile and 32-track recording | specced | human: approve spec 0004 and answer its 3 open questions; plan and build follow 0002 and 0003 | — | — | — | — | — | [spec](../specs/0004-x32-support.md) | — | — | 2026-11-14 |
 
-| 0011 | [quick] One-based audio channel numbers in the web UI | in-review | review PR #13 r2 (run ID below) | codex/gpt-6.1-sol | orch/0011-one-based-audio-channels | — | — | — | — | — | [dispatch](../handoffs/2026-12-02-0011-one-based-audio-channels--lead-to-codex.md) | 2026-12-02 |
 
 ## Done / closed
 
@@ -28,6 +27,7 @@ Next ID: 0012
 | 0007 | [quick] Status coercion outside the runtime lock, with a size bound (F4) | https://github.com/pepperhorn/visualz/pull/5 | 2026-11-14 (eb9302d) | 2 review rounds. Oversized status values rejected in under 0.1 ms; command status is a bounded summary that cannot raise; `status()` holds the lock about 0.0006 ms. Known gap N1 → S12. Worktree /home/t3box/.t3/worktrees/visualz/t3-41a2c306-ab370d26783ea5dc kept until the human agrees to clean up |
 | 0006 | [quick] media.reconvert must not block the store worker (F2) | https://github.com/pepperhorn/visualz/pull/3 | 2026-11-14 (79f7d41) | Blackout lands in 6.9 ms during a real ffmpeg conversion (reviewer measurement); conversions serial; shutdown mid-conversion 0.09 s. T1 contract note updated. Worktree /home/t3box/.t3/worktrees/visualz/t3-b6da7119-c467d96c754936c5 kept until the human agrees to clean up |
 | 0008 | [quick] Make the meaning of auto output size clear (F6) | https://github.com/pepperhorn/visualz/pull/2 (closed, not merged) | — | Withdrawn: with `hardware_profile: high` set, `auto` output already gives 1920×1080 (`tests/schema/test_schema.py:88`); only an undetected `auto` profile falls back to low. Detection is T2's job, so the note goes into the 0001 T2 handoff |
+| 0011 | [quick] One-based audio channel numbers in the web UI | https://github.com/pepperhorn/visualz/pull/13 | 2026-12-02 | Approved at 361e220 and merged as 0d58f26; 273 Chromium/Xvfb tests passed on main; Pi web asset verified by SHA-256 without restart. |
 
 ## Suggestions
 
@@ -54,6 +54,7 @@ Next ID: 0012
 Last health scan: never
 
 ## Log
+2026-12-02 0011 in-review→closed — PR #13 merged and Pi UI updated; audio settings unchanged.
 2026-12-02 0011 — review r1 identified blank field sending index -1. Lead fixed at 361e22086364f4e9b7e52f4a48c07c52dcfc7f00; all 273 tests passed with Chromium. Re-review task 0011-review-r2.
 2026-12-02 0011 dispatched→in-review — PR #13 at aeccc2b7355dc799ff6979172adf28408db4e08a, 273 passing tests; review task node:delegated-task:command%3Amcp%3A04bb3d4a-63e3-4523-95ce-d2a60c073f9c%3Adelegate-task%3A0011-review-r1.
 2026-12-02 0003 — recorder requirements clarified: USB-thumb-drive only, WAV 16/24 bit, original one-based channel numbers, inclusion checkboxes, untouched USB sends, sticky transport and elapsed recorded time.

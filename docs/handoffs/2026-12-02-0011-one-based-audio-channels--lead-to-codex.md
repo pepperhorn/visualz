@@ -6,7 +6,7 @@
 - **Branch:** orch/0011-one-based-audio-channels
 - **Base commit:** a20851b
 - **Port:** 5310
-- **Status:** open
+- **Status:** closed (PR #13 merged)
 
 ## Goal
 

@@ -9,7 +9,7 @@
 - **Base commit:** 305a18a
 - **Implementation commit:** e28c68021ef5eead962f5dbc20e94856d7f03196
 - **Port:** 5310 (no persistent server)
-- **Status:** closed
+- **Status:** closed (PR #13 merged)
 
 ## Goal
 
