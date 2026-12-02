@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/OpenLightingProject/open-fixture-library/master/schemas/fixture.json",
+  "$schema": "../ofl-subset.schema.json",
   "name": "U\u2019King Mini LED Moving Head",
   "categories": [
     "Other"

@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/OpenLightingProject/open-fixture-library/master/schemas/fixture.json",
+  "$schema": "../ofl-subset.schema.json",
   "name": "BeamZ LCB803 150.561",
   "categories": [
     "Other"
@@ -15,12 +15,12 @@
   "comment": "Brand match from manual; confirm model 150.561 on unit. Ships whole-bar 3/6-channel modes only. No numeric strobe calibration or off range documented.",
   "links": {
     "manual": [
-      "https://www.beamzlighting.com/wp-content/uploads/2025/02/150.561-LCB803-LEDColors-80_V1.5.pdf"
+      "https://www.maxiaxi.com/amfile/file/download/file/3892/product/14948/"
     ]
   },
   "source": {
-    "title": "BeamZ LCB803 LED BAR 80x 3-in-1 instruction manual V1.5, DMX chart p27",
-    "url": "https://www.beamzlighting.com/wp-content/uploads/2025/02/150.561-LCB803-LEDColors-80_V1.5.pdf"
+    "title": "BeamZ LCB803 LED BAR 80x 3-in-1 instruction manual V1.4, DMX chart p27",
+    "url": "https://www.maxiaxi.com/amfile/file/download/file/3892/product/14948/"
   },
   "availableChannels": {
     "Red": {

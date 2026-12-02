@@ -1,5 +1,6 @@
 """Profiles are checked against channel charts without connecting any hardware."""
 from copy import deepcopy
+import json
 
 import pytest
 
@@ -181,3 +182,70 @@ def test_lcb803_whole_bar_modes(catalogue):
     simple, extended = catalogue['BeamZ LCB803 150.561'].modes
     assert [c.key for c in simple.channels] == ['Red', 'Green', 'Blue']
     assert [c.key for c in extended.channels] == ['Dimmer', 'Strobe', 'Red', 'Green', 'Blue', 'Auto']
+
+
+@pytest.mark.parametrize('type_', ['Fog', 'FogOutput', 'FogType', 'Haze', 'HazeOutput', 'Smoke'])
+@pytest.mark.parametrize('from_file', [False, True])
+def test_related_fog_capabilities_are_hazards_from_any_source(type_, from_file, tmp_path):
+    data = example()
+    data['availableChannels']['Pan']['capability'] = {
+        'type': type_, 'fogType': 'Haze', 'fogOutputStart': 'off', 'fogOutputEnd': 'strong',
+    }
+    source = data
+    if from_file:
+        source = tmp_path / 'fog.json'
+        source.write_text(json.dumps(data))
+    channel = load_profile(source).modes[0].channels[0]
+    assert channel.hazard == 'fog'
+    assert channel.capabilities[0].kind == 'fog'
+
+
+@pytest.mark.parametrize('color', [[], {}, None, 12, True, ''])
+def test_reject_malformed_colour_field(color):
+    data = example()
+    data['availableChannels']['Pan']['capability'] = {'type': 'ColorIntensity', 'color': color}
+    with pytest.raises(ProfileError):
+        load_profile(data)
+
+
+def test_reject_missing_colour_field():
+    data = example()
+    data['availableChannels']['Pan']['capability'] = {'type': 'ColorIntensity'}
+    with pytest.raises(ProfileError):
+        load_profile(data)
+
+
+@pytest.mark.parametrize('dmx_range', [[128, 255], [0, 255], [0.0, 255.0]])
+def test_reject_singular_capability_range_instead_of_widening(dmx_range):
+    data = example()
+    data['availableChannels']['Pan']['capability']['dmxRange'] = dmx_range
+    with pytest.raises(ProfileError):
+        load_profile(data)
+
+
+def test_integral_json_decimal_endpoints_are_normalized(tmp_path):
+    data = example()
+    caps = data['availableChannels']['Wheel']['capabilities']
+    caps[0]['dmxRange'] = [0.0, 127.0]
+    caps[1]['dmxRange'] = [128.0, 255.0]
+    path = tmp_path / 'decimals.json'
+    path.write_text(json.dumps(data))
+    for source in [data, path]:
+        wheel = load_profile(source).modes[0].channels[2]
+        assert [cap.dmx_range for cap in wheel.capabilities] == [(0, 127), (128, 255)]
+        assert all(type(n) is int for cap in wheel.capabilities for n in cap.dmx_range)
+
+
+@pytest.mark.parametrize('value', [None, [], 1, 'Pan'])
+def test_reject_malformed_channel_definitions(value):
+    data = example()
+    data['availableChannels']['Pan'] = value
+    with pytest.raises(ProfileError):
+        load_profile(data)
+
+
+def test_non_json_mapping_content_raises_profile_error():
+    data = example()
+    data['name'] = object()
+    with pytest.raises(ProfileError):
+        load_profile(data)

@@ -54,9 +54,16 @@ class Profile:
     data: Mapping[str, Any]
 
 
+def is_fog_capability(type_: str) -> bool:
+    """Conservatively classify fog/haze types, including future extensions."""
+    return type_.startswith(('Fog', 'Haze', 'Smoke'))
+
+
 def control_kind(capability: Mapping[str, Any]) -> str:
     """Map known OFL types, retaining unknown capabilities as raw controls."""
     type_ = capability['type']
+    if is_fog_capability(type_):
+        return 'fog'
     if type_ == 'ColorIntensity':
         return 'colour' if capability.get('color') in {
             'Red', 'Green', 'Blue', 'White', 'Warm White', 'Cold White', 'Amber', 'UV'
@@ -65,7 +72,6 @@ def control_kind(capability: Mapping[str, Any]) -> str:
         'Intensity': 'intensity', 'Pan': 'pan', 'Tilt': 'tilt',
         'ShutterStrobe': 'strobe', 'StrobeSpeed': 'strobe',
         'WheelSlot': 'wheel', 'ColorPreset': 'macro', 'Effect': 'program',
-        'Fog': 'fog',
     }.get(type_, 'raw')
 
 
@@ -76,13 +82,13 @@ def load_profile(source: str | Path | Mapping[str, Any]) -> Profile:
     optional ``verified`` and ``hazard`` extensions are not required on imports.
     Fog hazards are derived from capabilities even without an explicit tag.
     """
-    if isinstance(source, Mapping):
-        data = json.loads(json.dumps(source))
-    else:
-        try:
+    try:
+        if isinstance(source, Mapping):
+            data = json.loads(json.dumps(source))
+        else:
             data = json.loads(Path(source).read_text(encoding='utf-8'))
-        except (OSError, ValueError) as exc:
-            raise ProfileError(str(exc)) from exc
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        raise ProfileError(str(exc)) from exc
     schema = json.loads((_ROOT / 'ofl-subset.schema.json').read_text(encoding='utf-8'))
     errors = list(Draft7Validator(schema).iter_errors(data))
     if errors:
@@ -106,7 +112,7 @@ def load_profile(source: str | Path | Mapping[str, Any]) -> Profile:
         previous_end = -1
         parsed = []
         for cap in raw:
-            start, end = cap['dmxRange']
+            start, end = map(int, cap['dmxRange'])
             if start != previous_end + 1 or end < start or end > maximum:
                 raise ProfileError(f'{key}: ranges must cover 0..{maximum} without gaps/overlap')
             previous_end = end
@@ -140,7 +146,7 @@ def load_profile(source: str | Path | Mapping[str, Any]) -> Profile:
             if present != fine[:len(present)]:
                 raise ProfileError(f'{key}: fine aliases must be used in resolution order')
             hazard = definition.get('hazard')
-            if any(cap.type == 'Fog' for cap in capabilities[key]):
+            if any(is_fog_capability(cap.type) for cap in capabilities[key]):
                 hazard = 'fog'
             channels.append(Channel(
                 key, offset, tuple(keys.index(alias) for alias in present),

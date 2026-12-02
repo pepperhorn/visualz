@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/OpenLightingProject/open-fixture-library/master/schemas/fixture.json",
+  "$schema": "../ofl-subset.schema.json",
   "name": "Event Lighting Lite PAR12X12L",
   "categories": [
     "Other"
@@ -213,7 +213,8 @@
       "capability": {
         "type": "Speed",
         "speedStart": "slow",
-        "speedEnd": "fast"
+        "speedEnd": "fast",
+        "comment": "Effective only when channel 9 (Programs) is in 10..139."
       }
     },
     "Fade": {

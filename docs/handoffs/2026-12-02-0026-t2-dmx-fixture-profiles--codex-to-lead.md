@@ -9,7 +9,7 @@
 - Branch: orch/0026-t2-dmx-fixture-profiles
 - Worktree: /home/t3box/.t3/worktrees/visualz/t3-ba58166e-f08c2502821a1707
 - Base commit: ef9d403 (dispatch base); acknowledgement commit 92302e7
-- PR: draft on this branch, linked in the implementation report
+- PR: https://github.com/pepperhorn/visualz/pull/35 (draft)
 - Port: 5462 (unused)
 - Status: closed
 
@@ -25,7 +25,7 @@ Load validated OFL-subset profiles and expose capability-based control descripti
 ## Acceptance criteria
 - [x] Six source-cited profiles load and validate; all remain `verified: false`.
 - [x] Capability mapping covers intensity, colour components, pan/tilt fine channels, strobe, wheel slots, colour macros, programs, fog and raw fallback.
-- [x] Fog channel has explicit `hazard: fog`; imported OFL `Fog` capabilities also infer that hazard.
+- [x] Fog channel has explicit `hazard: fog`; imported OFL fog/haze capability types also infer that hazard.
 - [x] Tests run without hardware.
 - [x] Ruff and full pytest pass.
 
@@ -52,11 +52,11 @@ Lead to record receipt in the ledger.
 - Verification output:
   ```text
   All checks passed!
-  446 passed, 177 skipped
+  474 passed, 177 skipped
   Installed wheel: all 6 profiles load successfully
   ```
-  25 new profile tests pass. Existing optional graphics/browser/process tests skip on this host. No DMX hardware was used.
-- Deslop: reviewed code, fixtures, tests and prose; no cleanup changes were needed. Re-ran the exact verification command after review.
+  53 profile tests pass. Existing optional graphics/browser/process tests skip on this host. No DMX hardware was used.
+- Deslop: reviewed code, fixtures, tests and prose. In the fix round, moved repeated test-local JSON imports to the module imports. Re-ran the exact verification command after cleanup.
 
 ### Interface for T3
 - `load_profile(path_or_mapping) -> Profile`, raising `ProfileError` for invalid profile content.
@@ -76,7 +76,7 @@ Lead to record receipt in the ledger.
 | F2 Rage 1500LED 160.715 | 6 | BeamZ manual V1.1, DMX chart p26, retailer mirror |
 | F3 U’King Mini LED Moving Head | 9, 14 | Manufacturer user sheet mirrored by Manuals+ |
 | F4 MultiRadiant 153.718 | 8 | BeamZ manual ver2, DMX chart p6, Billebro mirror |
-| F5 LCB803 150.561 | 3, 6 | BeamZ manual V1.5, DMX chart p27 |
+| F5 LCB803 150.561 | 3, 6 | BeamZ manual V1.4, DMX chart p27, MaxiAxi mirror |
 | F6 PAR12X12L | 6, 11 | Event Lighting manual V1.0, DMX chart pp4–5 |
 
 Each JSON contains the source title and URL. OFL was checked first: no exact BeamZ/PAR12X12L entries; the U’King gobo redirect has different modes. F5 ships whole-bar modes; segmented 12/24/48-channel modes are not included.
@@ -95,3 +95,10 @@ T3 must enforce fog restrictions and strobe caps using these capability descript
 
 ### For GBrain (lead to promote)
 Fixture identity can differ despite similar budget moving-head names: the OFL U’King gobo fixture uses 9/11 channels, while the titled RGBW manufacturer sheet uses 9/14. Preserve source identity through hardware qualification.
+
+## Review fix round — review 6160873735 at 88e2a04
+- Shared fog classification now covers `Fog`, `FogOutput`, `FogType` and capability types beginning with `Fog`, `Haze` or `Smoke`. Control mapping and physical-channel hazard inference use the same rule. This conservatively protects future related types; file and mapping imports are covered.
+- The subset schema requires a nonempty string colour for `ColorIntensity` and rejects any explicit range on singular `capability`. Accepted integral JSON-decimal endpoints are normalized to Python integers. Invalid JSON mapping values raise `ProfileError`.
+- Updated both F5 manual URLs to the working [MaxiAxi mirror](https://www.maxiaxi.com/amfile/file/download/file/3892/product/14948/) and corrected its revision to V1.4. Reviewer checked both shipped modes against p27; the replacement cover was checked in this fix round.
+- Applied the non-blocking metadata suggestions: all bundled profiles point to the shipped subset schema, and F6's program-speed capability records the channel-9 precondition.
+- Added 28 regression cases, for 53 profile tests. Ruff and the complete suite pass: 474 passed, 177 skipped. No hardware used. Changes remain within T2 ownership.

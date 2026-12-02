@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/OpenLightingProject/open-fixture-library/master/schemas/fixture.json",
+  "$schema": "../ofl-subset.schema.json",
   "name": "BeamZ Rage 1500LED 160.715",
   "categories": [
     "Other"

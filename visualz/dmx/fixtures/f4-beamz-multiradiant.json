@@ -1,5 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/OpenLightingProject/open-fixture-library/master/schemas/fixture.json",
+  "$schema": "../ofl-subset.schema.json",
   "name": "BeamZ LED MultiRadiant 153.718",
   "categories": [
     "Other"

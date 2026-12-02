@@ -79,7 +79,23 @@
           },
           "minItems": 2,
           "maxItems": 2
+        },
+        "color": {
+          "type": "string",
+          "minLength": 1
         }
+      },
+      "if": {
+        "properties": {
+          "type": {
+            "const": "ColorIntensity"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "color"
+        ]
       }
     },
     "channel": {
@@ -108,7 +124,18 @@
           ]
         },
         "capability": {
-          "$ref": "#/definitions/capability"
+          "allOf": [
+            {
+              "$ref": "#/definitions/capability"
+            },
+            {
+              "not": {
+                "required": [
+                  "dmxRange"
+                ]
+              }
+            }
+          ]
         },
         "capabilities": {
           "type": "array",
