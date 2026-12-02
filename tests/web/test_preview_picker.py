@@ -166,7 +166,15 @@ async def test_fonts_assets_filter_and_screenshots(api, picker_page):
             "[...document.querySelectorAll('.picker-option .picker-font')].every(n => n.style.fontFamily && document.fonts.check('18px ' + n.style.fontFamily))"
         )
         await page.screenshot(path=str(screenshots / f"font-{width}.png"))
-        await page.locator(".picker-popup").get_by_role("option", name="VT323", exact=True).click()
+        async with page.expect_response(
+            lambda r: r.request.method == "PATCH" and r.url.endswith("/api/overlays/lower-third")
+        ):
+            await (
+                page.locator(".picker-popup")
+                .get_by_role("option", name="VT323", exact=True)
+                .click()
+            )
+        assert store.get()["overlays"]["lower-third"]["texts"][0]["font"] == "VT323"
         if await dialog.get_by_role("button", name="Add Font asset", exact=True).count():
             await dialog.get_by_role("button", name="Add Font asset", exact=True).first.click()
         await dialog.get_by_label("Font asset", exact=True).first.click()
@@ -231,3 +239,173 @@ async def test_failed_font_preview_is_labelled(api, picker_page):
         page.get_by_role("option", name="Poppins", exact=True).locator(".picker-font")
     ).to_have_text("Font unavailable")
     await page.keyboard.press("Escape")
+
+
+async def open_font_picker(page):
+    await page.get_by_role("button", name="Overlays", exact=True).click()
+    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
+    trigger = page.locator("#editor").get_by_label("Font", exact=True).first
+    await trigger.click()
+    return trigger
+
+
+@pytest.mark.parametrize("change", ["font", "row", "reorder"])
+async def test_remote_font_rebase_preserves_row_guard(api, picker_page, change):
+    from playwright.async_api import expect
+
+    page, store = picker_page, api[1]
+    await open_font_picker(page)
+    texts = store.get()["overlays"]["lower-third"]["texts"]
+    if change == "font":
+        texts[0]["font"] = "Space Mono"
+    elif change == "row":
+        texts[0]["text"] = "Different content on this row"
+    else:
+        texts.reverse()
+    store.patch({"overlays": {"lower-third": {"texts": texts}}})
+    if change == "font":
+        await expect(page.get_by_role("option", name="Space Mono", exact=True)).to_have_attribute(
+            "aria-selected", "true"
+        )
+        async with page.expect_response(
+            lambda r: r.request.method == "PATCH" and r.url.endswith("/api/overlays/lower-third")
+        ):
+            await page.get_by_role("option", name="VT323", exact=True).click()
+        assert store.get()["overlays"]["lower-third"]["texts"] == [
+            {**texts[0], "font": "VT323"},
+            *texts[1:],
+        ]
+    else:
+        # Wait for the remote document to reach the form before choosing from the old popup.
+        await expect(page.locator("#editor").get_by_label("Text", exact=True).first).to_have_value(
+            texts[0]["text"]
+        )
+        requests = []
+        page.on("request", lambda r: requests.append(r) if r.method == "PATCH" else None)
+        await page.get_by_role("option", name="VT323", exact=True).click()
+        await expect(page.locator("#editor-notice")).to_contain_text("array changed")
+        assert store.get()["overlays"]["lower-third"]["texts"] == texts
+        assert not requests
+
+
+async def test_open_popover_reclamps_after_options_and_resize(api, picker_page):
+    from playwright.async_api import expect
+
+    page, store = picker_page, api[1]
+    await page.set_viewport_size({"width": 1280, "height": 740})
+    await page.get_by_role("button", name="Look", exact=True).click()
+    await page.locator('details[data-key="look-modes"] > summary').click()
+    await page.get_by_label("Source asset", exact=True).click()
+    store.patch(
+        {
+            "assets": {
+                f"clip-{i}": dict(
+                    id=f"clip-{i}",
+                    name=f"Clip {i}",
+                    kind="clip",
+                    path=f"assets/clip-{i}/clip.mp4",
+                    original=None,
+                    warnings=[],
+                )
+                for i in range(10)
+            }
+        }
+    )
+    filter_box = page.get_by_role("searchbox", name="Filter choices")
+    await expect(filter_box).to_be_visible()
+    await filter_box.fill("Clip")
+    await expect(page.locator('.picker-popup [role="option"]')).to_have_count(10)
+    store.patch(
+        {
+            "assets": {
+                "extra-clip": dict(
+                    id="extra-clip",
+                    name="Extra Clip",
+                    kind="clip",
+                    path="assets/extra-clip/clip.mp4",
+                    original=None,
+                    warnings=[],
+                )
+            }
+        }
+    )
+    await expect(page.locator('.picker-popup [role="option"]')).to_have_count(11)
+    for viewport in (
+        {"width": 1280, "height": 740},
+        {"width": 700, "height": 480},
+        {"width": 1280, "height": 900},
+    ):
+        await page.set_viewport_size(viewport)
+        await page.wait_for_function("""() => {
+            const r = document.querySelector('.picker-popup').getBoundingClientRect();
+            return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth;
+        }""")
+        await expect(filter_box).to_have_value("Clip")
+        await expect(filter_box).to_be_focused()
+
+
+@pytest.mark.parametrize("action", ["delete", "close"])
+async def test_picker_dismisses_with_parent_and_restores_surviving_focus(api, picker_page, action):
+    from playwright.async_api import expect
+
+    page = picker_page
+    await open_font_picker(page)
+    if action == "delete":
+        response = await api[0].delete("/api/overlays/lower-third")
+        assert response.status == 200
+    else:
+        await page.locator("#editor").evaluate("node => node.close()")
+    await expect(page.locator(".picker-popup")).to_have_count(0)
+    await expect(page.locator("#editor")).not_to_be_visible()
+    await expect(page.get_by_role("button", name="Overlays", exact=True)).to_be_focused()
+    assert not await page.evaluate("document.documentElement.classList.contains('picker-open')")
+
+
+async def test_escape_with_filter_and_accessible_selection(api, picker_page):
+    from playwright.async_api import expect
+
+    page = picker_page
+    palette = page.get_by_label("Palette", exact=True)
+    await expect(palette).to_have_accessible_description("neon")
+    trigger = await open_font_picker(page)
+    await page.get_by_role("searchbox", name="Filter choices").fill("Space")
+    await page.keyboard.press("Escape")
+    await expect(page.locator(".picker-popup")).to_have_count(0)
+    await expect(page.locator("#editor")).to_be_visible()
+    await expect(trigger).to_be_focused()
+    await expect(trigger).to_have_accessible_description("Poppins")
+    await trigger.click()
+    async with page.expect_response(
+        lambda r: r.request.method == "PATCH" and r.url.endswith("/api/overlays/lower-third")
+    ):
+        await page.get_by_role("option", name="VT323", exact=True).click()
+    await expect(trigger).to_have_accessible_description("VT323")
+
+
+async def test_picker_locks_background_scroll_and_contains_list(api, picker_page):
+    from playwright.async_api import expect
+
+    page = picker_page
+    trigger = page.get_by_label("Palette", exact=True)
+    await page.evaluate("scrollTo(0, 200)")
+    await trigger.scroll_into_view_if_needed()
+    original_y = await page.evaluate("scrollY")
+    assert original_y > 0
+    await trigger.click()
+    locked_y = await page.evaluate("scrollY")
+    await page.mouse.move(5, 5)
+    await page.mouse.wheel(0, 400)
+    await page.wait_for_timeout(150)
+    assert await page.evaluate("scrollY") == locked_y
+    options = page.locator(".picker-list")
+    assert await options.evaluate("node => getComputedStyle(node).overscrollBehaviorY") == "contain"
+    await options.evaluate("node => node.scrollTop = node.scrollHeight")
+    box = await options.bounding_box()
+    await page.mouse.move(box["x"] + 10, box["y"] + box["height"] - 10)
+    await page.mouse.wheel(0, 400)
+    await page.wait_for_timeout(150)
+    assert await page.evaluate("scrollY") == locked_y
+    await page.keyboard.press("Escape")
+    await expect(trigger).to_be_focused()
+    assert await page.evaluate("scrollY") == original_y
+    assert not await page.evaluate("document.documentElement.classList.contains('picker-open')")

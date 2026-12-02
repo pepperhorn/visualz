@@ -724,6 +724,15 @@
         overflow-wrap: anywhere;
         min-width: 0;
       }
+      html.picker-open,
+      body.picker-open {
+        overflow: hidden;
+        overscroll-behavior: none;
+      }
+      body.picker-open {
+        position: fixed;
+        width: 100%;
+      }
       .picker-popup {
         position: fixed;
         margin: 0;
@@ -758,6 +767,8 @@
         margin: 0.5rem 0;
       }
       .picker-list {
+        overscroll-behavior: contain;
+        touch-action: pan-y;
         overflow: auto;
         min-height: 0;
         display: grid;
@@ -1175,6 +1186,19 @@
           }
           return null;
         }
+        function matchesAuthored(value, authored) {
+          const current = at(value, authored.path);
+          if (same(current, authored.value)) return true;
+          if (!authored.field || !at(current, authored.field.slice(0, -1)))
+            return false;
+          // A picker may replace its chosen field, but no other row content.
+          return same(
+            updateAt(current, authored.field, () =>
+              at(authored.value, authored.field),
+            ),
+            authored.value,
+          );
+        }
         let saveTail = Promise.resolve(),
           saveFailed = false;
         const at = (value, path) => path.reduce((v, key) => v?.[key], value);
@@ -1312,7 +1336,7 @@
           if (!connected)
             throw Error("Stage disconnected. Changes were not sent.");
           guard?.(state);
-          if (authored && !same(at(state, authored.path), authored.value)) {
+          if (authored && !matchesAuthored(state, authored)) {
             saveFailed = true;
             project();
             queueMicrotask(render);
@@ -1349,7 +1373,7 @@
               guard?.(latest);
               if (
                 job.authored &&
-                !same(at(latest, job.authored.path), job.authored.value)
+                !matchesAuthored(latest, job.authored)
               )
                 throw Error(
                   "The array changed before this edit could save. Review the rows and try again.",
@@ -1789,17 +1813,48 @@
         }
         function closePicker(restore = true) {
           if (!picker) return;
-          const { popup, trigger } = picker;
+          const { popup, trigger, parent, observer, scroll } = picker;
           picker = null;
+          observer.disconnect();
+          document.documentElement.classList.remove("picker-open");
+          document.body.classList.remove("picker-open");
+          document.body.style.top = scroll.top;
+          document.body.style.left = scroll.left;
+          window.scrollTo(scroll.x, scroll.y);
+          if (parent) parent.style.overflow = scroll.parentOverflow;
           popup.close();
           popup.remove();
           trigger.setAttribute("aria-expanded", "false");
-          if (restore && trigger.isConnected) trigger.focus();
+          if (restore) {
+            if (trigger.isConnected && (!parent || parent.open)) trigger.focus();
+            else focusPickerFallback();
+          }
         }
+        function focusPickerFallback() {
+          $("nav").querySelector('button[aria-pressed="true"]')?.focus();
+        }
+        function clampPicker() {
+          if (!picker?.popup.open) return;
+          const { popup, trigger } = picker;
+          const rect = trigger.getBoundingClientRect();
+          const bounds = popup.getBoundingClientRect();
+          popup.style.left =
+            Math.max(12, Math.min(rect.left, innerWidth - bounds.width - 12)) +
+            "px";
+          popup.style.top =
+            Math.max(12, Math.min(rect.bottom + 4, innerHeight - bounds.height - 12)) +
+            "px";
+        }
+        window.addEventListener("resize", clampPicker);
+        window.visualViewport?.addEventListener("resize", clampPicker);
         function refreshPicker() {
           if (!picker) return;
           const { trigger, list, filter } = picker;
-          if (!trigger.isConnected || trigger.disabled) {
+          if (
+            !trigger.isConnected || trigger.disabled ||
+            (picker.parent && !picker.parent.open) ||
+            !documentExists(state, trigger.pickerConfig.path)
+          ) {
             closePicker();
             return;
           }
@@ -1851,6 +1906,7 @@
           ];
           if (!enabled.some((n) => n.tabIndex === 0) && enabled.length)
             enabled[0].tabIndex = 0;
+          clampPicker();
         }
         function openPicker(trigger) {
           closePicker(false);
@@ -1878,16 +1934,35 @@
             label(config.path.at(-1)) + " choices",
           );
           popup.append(header, filter, list);
+          const parent = trigger.closest("dialog");
+          const array = arrayContext(config.path);
+          if (array) array.field = config.path.slice(array.path.length);
+          const scroll = {
+            x: window.scrollX,
+            y: window.scrollY,
+            top: document.body.style.top,
+            left: document.body.style.left,
+            parentOverflow: parent?.style.overflow,
+          };
+          const observer = new ResizeObserver(clampPicker);
           picker = {
             trigger,
+            parent,
+            observer,
+            scroll,
             popup,
             list,
             filter,
             authored: {
               path: [...config.path],
-              array: arrayContext(config.path),
+              array,
             },
           };
+          document.documentElement.classList.add("picker-open");
+          document.body.classList.add("picker-open");
+          document.body.style.top = -scroll.y + "px";
+          document.body.style.left = -scroll.x + "px";
+          if (parent) parent.style.overflow = "hidden";
           document.body.append(popup);
           trigger.setAttribute("aria-expanded", "true");
           filter.oninput = refreshPicker;
@@ -1906,6 +1981,17 @@
             )
               closePicker();
           };
+          popup.addEventListener(
+            "keydown",
+            (event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                closePicker();
+              }
+            },
+            true,
+          );
           popup.onkeydown = (event) => {
             const options = [
               ...list.querySelectorAll('[role="option"]:not(:disabled)'),
@@ -1933,16 +2019,8 @@
           };
           refreshPicker();
           popup.showModal();
-          const rect = trigger.getBoundingClientRect();
-          const bounds = popup.getBoundingClientRect();
-          popup.style.left =
-            Math.max(12, Math.min(rect.left, innerWidth - bounds.width - 12)) +
-            "px";
-          popup.style.top =
-            Math.max(
-              12,
-              Math.min(rect.bottom + 4, innerHeight - bounds.height - 12),
-            ) + "px";
+          observer.observe(popup);
+          clampPicker();
           const selected = list.querySelector('[aria-selected="true"]');
           selected?.scrollIntoView({ block: "nearest" });
           (filter.hidden
@@ -2216,6 +2294,7 @@
               ),
             );
             input.setAttribute("aria-controls", "preview-choice-list");
+            input.setAttribute("aria-description", pickerLabel(path, value));
             const available = input.pickerConfig.options().includes(value);
             input.append(
               pickerPreview(path, value, false),
@@ -3076,8 +3155,11 @@
           const { collection, id } = editing,
             value = state[collection][id];
           if (!value) {
+            const childOpen = picker?.parent === $("editor");
+            if (childOpen) closePicker(false);
             $("editor").close();
             editing = null;
+            if (childOpen) focusPickerFallback();
             return;
           }
           const revision = JSON.stringify([
@@ -3255,6 +3337,7 @@
           );
         $("close-editor").onclick = () => $("editor").close();
         $("editor").onclose = () => {
+          if (picker?.parent === $("editor")) closePicker();
           editing = null;
         };
         window.addEventListener("pagehide", () => {
