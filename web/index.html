@@ -1290,6 +1290,7 @@
             if (actual.maximum !== undefined)
               input.max = actual.maximum + channelOffset;
             input.step = type === "integer" ? "1" : "any";
+            if (channelOffset) input.required = true;
             if (actual.pattern) input.pattern = actual.pattern;
             if (actual.maxLength) input.maxLength = actual.maxLength;
             input.onchange = run((event) => {

@@ -801,6 +801,21 @@ async def test_audio_channels_use_mixer_numbers_and_keep_stored_indexes(api, pho
         assert await field.get_attribute("max") == "256"
         assert await field.get_attribute("step") == "1"
     assert "zero-based" not in await page.locator("body").text_content()
+    patches = []
+
+    def track_patch(request):
+        if request.url.endswith("/api/state") and request.method == "PATCH":
+            patches.append(request)
+
+    page.on("request", track_patch)
+    await left.fill("")
+    await left.press("Tab")
+    await page.wait_for_function(
+        "document.querySelector('input[aria-label=\"Left channel\"]').value === '1'"
+    )
+    assert not patches
+    assert store.get()["settings"]["audio"]["left_channel"] == 0
+    page.remove_listener("request", track_patch)
     # Unrelated audio numbers keep their schema values and limits.
     gain = page.get_by_label("Gain", exact=True)
     assert await gain.get_attribute("min") == "0"
