@@ -1,7 +1,8 @@
 # OptiPlex 7040 setup
 
 This guide takes a Dell OptiPlex 7040 SFF (Core i7, Intel HD 530, 8 GB RAM,
-250 GB SSD) from bare metal to Visualz on the projector. Use Ubuntu Server
+128 GB Toshiba KBG40ZNS128G M.2 2230 NVMe plus a separate SATA recordings
+drive) from bare metal to Visualz on the projector. Use Ubuntu Server
 24.04 LTS **amd64**, without a desktop. The hostname is `videopc`; the Pi
 remains `videopi` and can stay available as a fallback.
 
@@ -12,26 +13,38 @@ qualification is claimed by this guide.
 
 ## 1. Prepare the machine and USB installer
 
-1. Back up files on the SSD before continuing: the storage steps erase it. Unplug
-   recording USB drives and other disks you do not intend to erase. Keep a local
+1. Back up files on both selected drives before continuing: the storage steps erase
+   them. Unplug recording USB drives and other disks you do not intend to erase.
+   Keep a local
    keyboard and monitor available until SSH and the projector work.
-2. On another computer, download the Ubuntu Server 24.04 LTS live-server amd64 ISO
+2. With power disconnected, fit the NVMe in the M.2 slot using a
+   **2230-to-2280 extender or standoff**: the slot is sized for a 2280 card.
+   Secure the short card properly. Fit the separate SATA recordings drive: the
+   250 GB SSD is recommended on stage because it has no moving parts; the
+   500 GB 7200 rpm HDD is the alternative.
+3. On another computer, download the Ubuntu Server 24.04 LTS live-server amd64 ISO
    from [Ubuntu's 24.04 release directory](https://releases.ubuntu.com/24.04/).
    Write it to a spare USB stick using your usual image writer (select the ISO,
    select the USB stick, then write). Writing erases the stick; copying the ISO
    as a normal file does not make an installer.
-3. Connect Ethernet to a trusted router shared with the control phone. Connect
+4. Connect Ethernet to a trusted router shared with the control phone. Connect
    the projector to HDMI or DisplayPort before booting. Connect the XR18 USB
    interface and, for camera checks, the OBSBOT Tiny 1080p and Zoom Q2n HD in
    their UVC/webcam modes. Use USB 3 ports where available.
 
 ## 2. Set the BIOS
 
-1. Turn on the Dell and press **F2** at the Dell logo. Set:
+1. Before installing Ubuntu, update the BIOS using the current OptiPlex 7040
+   SFF firmware from [Dell Support](https://www.dell.com/support/home/). Identify
+   the machine by its service tag, download its BIOS update to a FAT32 USB
+   stick, then use F12 → BIOS Flash Update and follow Dell's prompts. See
+   [Dell's USB BIOS update instructions](https://www.dell.com/support/kbdoc/en-us/000123870/how-to-flash-the-bios-on-a-dell-desktop-or-notebook-with-a-usb-thumb-drive).
+   Keep mains power connected throughout the update.
+2. Turn on the Dell and press **F2** at the Dell logo. Set:
 
    | Menu | Setting |
    | --- | --- |
-   | General → Boot Sequence | UEFI; internal SSD / Ubuntu first after installation |
+   | General → Boot Sequence | UEFI; NVMe / Ubuntu first after installation |
    | System Configuration → SATA Operation | AHCI |
    | Power Management → AC Recovery | Power On |
    | Power Management → Deep Sleep Control | Disabled |
@@ -39,10 +52,10 @@ qualification is claimed by this guide.
 
    Menu wording may vary by firmware. These settings are described in the
    [Dell 7040 SFF owner's manual](https://dl.dell.com/topicspdf/optiplex-7040-desktop_owners-manual3_en-us.pdf).
-2. Apply changes and exit. Press **F12** at the next Dell logo and choose the
+3. Apply changes and exit. Press **F12** at the next Dell logo and choose the
    USB stick's **UEFI** boot entry. Choose **Try or Install Ubuntu Server**.
 
-## 3. Install Ubuntu Server and divide the SSD
+## 3. Install Ubuntu Server on the NVMe
 
 Use the arrow keys, Tab and Enter to move through the text installer. Space
 selects a checkbox. Select Done to advance each screen.
@@ -53,30 +66,25 @@ selects a checkbox. Select Done to advance each screen.
 2. On Storage configuration, select **Custom storage layout**, rather than the
    automatic whole-disk/LVM layout. Use plain partitions, without encryption
    that would require a password at each boot.
-3. Identify the **250 GB SSD by size and model**, select it and reformat it as
-   GPT. Select it as the boot device; the installer creates the EFI System
-   Partition. Confirm it is FAT32 and mounted at `/boot/efi` (keep the proposed
-   size, at least 538 MiB).
-4. Select SSD free space → **Add GPT Partition**. Create a `40G` ext4 partition
-   mounted at `/`. Create another ext4 partition using the remaining free space
-   (leave Size blank), with custom mount point `/srv/visualz-recordings`.
-   The label `VZREC` is applied after installation in step 4 below.
-5. Check the summary before Done → Continue: EFI on the SSD, root about 40 GB,
-   and the remaining roughly 200 GB for recordings. Only then confirm the erase.
-   See Ubuntu's [storage configuration reference](https://canonical-subiquity.readthedocs-hosted.com/en/latest/howto/configure-storage.html)
+3. Identify the **128 GB Toshiba KBG40ZNS128G NVMe by model and size**, select
+   it and reformat it as GPT. Select it as the boot device; the installer creates
+   the EFI System Partition. Confirm it is FAT32 and mounted at `/boot/efi`
+   (keep the proposed size, at least 538 MiB).
+4. Select NVMe free space → **Add GPT Partition**. Create an ext4 partition
+   mounted at `/`, using all remaining space (leave Size blank). The OS uses
+   the whole NVMe: EFI plus root. Do not create a recordings partition on it.
+5. Leave the second SATA SSD/HDD untouched in the Ubuntu installer. Step 4 below
+   prepares that drive separately. Check the storage summary before Done →
+   Continue: all planned formatting must be on the 128 GB NVMe. Only then
+   confirm the erase. See Ubuntu's [storage configuration reference](https://canonical-subiquity.readthedocs-hosted.com/en/latest/howto/configure-storage.html)
    for the custom layout controls.
-6. Optional **500 GB 7200 rpm HDD**: if fitted, use it for the recordings partition
-   instead. Keep EFI and root on the SSD, create one ext4 recordings partition on
-   the HDD at `/srv/visualz-recordings`, and give only that partition the `VZREC`
-   label later. Remaining SSD space can extend root. Do not create two `VZREC`
-   filesystems or two mounts at that path.
-7. In Profile setup, choose your own administrator name and password. Set the
+6. In Profile setup, choose your own administrator name and password. Set the
    server name to **videopc**. Do not call your login user `visualz`: the Visualz
    installer creates that separate service account. Skip Ubuntu Pro if unused.
-8. Select **Install OpenSSH server**. Import your SSH key if available, or keep
+7. Select **Install OpenSSH server**. Import your SSH key if available, or keep
    password login available until you have tested key access. Select no featured
    server snaps. Do not install a desktop or display manager.
-9. Finish installation, select Reboot Now, and remove the installer USB when
+8. Finish installation, select Reboot Now, and remove the installer USB when
    prompted. Log in with your administrator account. Confirm:
 
    ```bash
@@ -91,40 +99,62 @@ selects a checkbox. Select Done to advance each screen.
    `ssh YOUR_LOGIN@IP_ADDRESS` using the login and address you just obtained.
    Keep this connection for maintenance once the stage takes the local console.
 
-## 4. Label and mount the recordings filesystem
+## 4. Format and mount the second SATA drive
 
-1. Inspect the disks and current mounts. Match the recordings partition to its
-   disk model, size and mount point; device names are examples, not fixed names.
-
-   ```bash
-   lsblk -o NAME,MODEL,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINTS
-   findmnt --mountpoint /srv/visualz-recordings
-   ```
-
-   Expect a separate ext4 filesystem at that mount point, not the root filesystem.
-   Stop if it is missing or you cannot identify it. Do not format a disk here.
-2. In the following command replace `/dev/sda3` with the recordings partition
-   identified above (it could be `/dev/nvme0n1p3` or a partition on the HDD).
-   Set the label without reformatting:
-
-   ```bash
-   sudo e2label /dev/sda3 VZREC
-   sudo blkid -L VZREC
-   sudo blkid -s UUID -o value /dev/disk/by-label/VZREC
-   ```
-
-   Save the UUID from the last command. Check `lsblk -f` shows exactly one VZREC.
-3. Back up and edit the filesystem table:
+1. Install the disk tools, then identify both drives by **model and serial**:
 
    ```bash
    sudo apt-get update
-   sudo apt-get install -y nano
+   sudo apt-get install -y parted e2fsprogs nano
+   lsblk -o NAME,MODEL,SERIAL,SIZE
+   lsblk -o NAME,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINTS
+   findmnt -no SOURCE /
+   ls -l /dev/disk/by-id/
+   ```
+
+   The NVMe holds `/` and `/boot/efi`. Choose the other, SATA drive: either the
+   250 GB SSD or 500 GB HDD. Match its serial to the `ata-...` whole-disk entry
+   in `/dev/disk/by-id/` (without a `-partN` suffix).
+2. **The next formatting commands erase the selected SATA disk and all its
+   partitions. Selecting the NVMe or the wrong serial destroys other data.**
+   Set this variable to the actual SATA disk entry you identified, replacing
+   the example `ata-MODEL_SERIAL` text. Inspect it again before continuing:
+
+   ```bash
+   recordings_disk=/dev/disk/by-id/ata-MODEL_SERIAL
+   readlink -f "$recordings_disk"
+   lsblk -o NAME,MODEL,SERIAL,SIZE,FSTYPE,MOUNTPOINTS "$recordings_disk"
+   ```
+
+   Stop if it resolves to the NVMe, includes `/` or `/boot/efi`, has any mounted
+   partitions, or does not match the chosen SATA drive. Unmount any old data
+   partitions explicitly, after backing them up. Do not copy a `/dev/sda` name
+   from another machine; device letters can change.
+3. Create a GPT table and **one partition spanning the SATA disk**, then format
+   that partition as ext4 with label VZREC:
+
+   ```bash
+   sudo parted --script "$recordings_disk" mklabel gpt
+   sudo parted --script "$recordings_disk" mkpart primary ext4 1MiB 100%
+   sudo partprobe "$recordings_disk"
+   sudo udevadm settle
+   sudo mkfs.ext4 -L VZREC "${recordings_disk}-part1"
+   sudo blkid -s UUID -o value "${recordings_disk}-part1"
+   lsblk -f
+   ```
+
+   Save the UUID printed by blkid. Exactly one filesystem should be labelled
+   VZREC. Use either SATA drive, not both with the same label.
+4. Create the mount point, back up and edit the filesystem table:
+
+   ```bash
+   sudo mkdir -p /srv/visualz-recordings
    sudo cp -a /etc/fstab /etc/fstab.before-visualz
    sudo nano /etc/fstab
    ```
 
-   Find the installer's existing `/srv/visualz-recordings` line and **replace**
-   it, rather than adding a duplicate. Use the UUID you just read:
+   Add this line with the UUID you just read. If an entry already uses
+   `/srv/visualz-recordings`, replace it rather than creating a duplicate:
 
    ```text
    UUID=YOUR_RECORDINGS_UUID /srv/visualz-recordings ext4 defaults,nofail 0 2
@@ -133,18 +163,18 @@ selects a checkbox. Select Done to advance each screen.
    Leave root and EFI entries alone. In nano, Ctrl+O then Enter saves; Ctrl+X exits.
    `nofail` lets the stage boot even if this filesystem is missing. It does not
    allow the recorder to write into an unmounted directory.
-4. Validate the table, then remount from it so its source is checked now:
+5. Validate the table and mount the new filesystem:
 
    ```bash
    sudo findmnt --verify --verbose
    sudo systemctl daemon-reload
-   sudo umount /srv/visualz-recordings
    sudo mount /srv/visualz-recordings
    findmnt --mountpoint /srv/visualz-recordings -o SOURCE,TARGET,FSTYPE,OPTIONS,UUID
    ```
 
-   Resolve errors before proceeding. The source UUID must match VZREC, with ext4
-   and `rw` in the options. Ownership is set after installing the service account.
+   Resolve errors before proceeding. The source must be the SATA partition's
+   UUID, with ext4 and `rw` in the options. Ownership is set after installing
+   the service account.
 
 ## 5. Enable packages and run the hardware smoke test
 
