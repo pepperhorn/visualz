@@ -92,6 +92,10 @@ for the operator on the chosen target, not instructions to deploy automatically.
 
 ## Ubuntu Server
 
+For the OptiPlex 7040 show machine (`videopc`), follow the step-by-step
+[x86 setup guide](x86-setup.md), including BIOS, Ubuntu installation, recordings
+partitioning and hardware qualification.
+
 Use x86-64 Ubuntu Server 24.04+ with a Mesa-supported GPU. Run the same smoke test
 and installer. Pi boot files are never edited on Ubuntu. Enable the `universe`
 repository if apt cannot find the Python packages. Do not run a desktop display

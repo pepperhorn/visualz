@@ -1,0 +1,291 @@
+# OptiPlex 7040 setup
+
+This guide takes a Dell OptiPlex 7040 SFF (Core i7, Intel HD 530, 8 GB RAM,
+250 GB SSD) from bare metal to Visualz on the projector. Use Ubuntu Server
+24.04 LTS **amd64**, without a desktop. The hostname is `videopc`; the Pi
+remains `videopi` and can stay available as a fallback.
+
+These are operator instructions for the chosen target. An agent performing an
+installation must first identify dev or prod and follow the shared-env skill.
+A live show deployment needs authorization and a passing smoke test. No hardware
+qualification is claimed by this guide.
+
+## 1. Prepare the machine and USB installer
+
+1. Back up files on the SSD before continuing: the storage steps erase it. Unplug
+   recording USB drives and other disks you do not intend to erase. Keep a local
+   keyboard and monitor available until SSH and the projector work.
+2. On another computer, download the Ubuntu Server 24.04 LTS live-server amd64 ISO
+   from [Ubuntu's 24.04 release directory](https://releases.ubuntu.com/24.04/).
+   Write it to a spare USB stick using your usual image writer (select the ISO,
+   select the USB stick, then write). Writing erases the stick; copying the ISO
+   as a normal file does not make an installer.
+3. Connect Ethernet to a trusted router shared with the control phone. Connect
+   the projector to HDMI or DisplayPort before booting. Connect the XR18 USB
+   interface and, for camera checks, the OBSBOT Tiny 1080p and Zoom Q2n HD in
+   their UVC/webcam modes. Use USB 3 ports where available.
+
+## 2. Set the BIOS
+
+1. Turn on the Dell and press **F2** at the Dell logo. Set:
+
+   | Menu | Setting |
+   | --- | --- |
+   | General → Boot Sequence | UEFI; internal SSD / Ubuntu first after installation |
+   | System Configuration → SATA Operation | AHCI |
+   | Power Management → AC Recovery | Power On |
+   | Power Management → Deep Sleep Control | Disabled |
+   | Power Management → Block Sleep | Enable to block S3 sleep |
+
+   Menu wording may vary by firmware. These settings are described in the
+   [Dell 7040 SFF owner's manual](https://dl.dell.com/topicspdf/optiplex-7040-desktop_owners-manual3_en-us.pdf).
+2. Apply changes and exit. Press **F12** at the next Dell logo and choose the
+   USB stick's **UEFI** boot entry. Choose **Try or Install Ubuntu Server**.
+
+## 3. Install Ubuntu Server and divide the SSD
+
+Use the arrow keys, Tab and Enter to move through the text installer. Space
+selects a checkbox. Select Done to advance each screen.
+
+1. Choose your language and keyboard layout. Select **Ubuntu Server (minimized)**
+   when offered. Configure Ethernet with DHCP; confirm it has an address. Leave
+   proxy blank unless your network requires one, and accept a working mirror.
+2. On Storage configuration, select **Custom storage layout**, rather than the
+   automatic whole-disk/LVM layout. Use plain partitions, without encryption
+   that would require a password at each boot.
+3. Identify the **250 GB SSD by size and model**, select it and reformat it as
+   GPT. Select it as the boot device; the installer creates the EFI System
+   Partition. Confirm it is FAT32 and mounted at `/boot/efi` (keep the proposed
+   size, at least 538 MiB).
+4. Select SSD free space → **Add GPT Partition**. Create a `40G` ext4 partition
+   mounted at `/`. Create another ext4 partition using the remaining free space
+   (leave Size blank), with custom mount point `/srv/visualz-recordings`.
+   The label `VZREC` is applied after installation in step 4 below.
+5. Check the summary before Done → Continue: EFI on the SSD, root about 40 GB,
+   and the remaining roughly 200 GB for recordings. Only then confirm the erase.
+   See Ubuntu's [storage configuration reference](https://canonical-subiquity.readthedocs-hosted.com/en/latest/howto/configure-storage.html)
+   for the custom layout controls.
+6. Optional **500 GB 7200 rpm HDD**: if fitted, use it for the recordings partition
+   instead. Keep EFI and root on the SSD, create one ext4 recordings partition on
+   the HDD at `/srv/visualz-recordings`, and give only that partition the `VZREC`
+   label later. Remaining SSD space can extend root. Do not create two `VZREC`
+   filesystems or two mounts at that path.
+7. In Profile setup, choose your own administrator name and password. Set the
+   server name to **videopc**. Do not call your login user `visualz`: the Visualz
+   installer creates that separate service account. Skip Ubuntu Pro if unused.
+8. Select **Install OpenSSH server**. Import your SSH key if available, or keep
+   password login available until you have tested key access. Select no featured
+   server snaps. Do not install a desktop or display manager.
+9. Finish installation, select Reboot Now, and remove the installer USB when
+   prompted. Log in with your administrator account. Confirm:
+
+   ```bash
+   hostnamectl
+   cat /etc/os-release
+   dpkg --print-architecture
+   test -d /sys/firmware/efi && echo 'UEFI boot confirmed'
+   hostname -I
+   ```
+
+   Expect `videopc`, Ubuntu 24.04, `amd64` and UEFI. From another computer, test
+   `ssh YOUR_LOGIN@IP_ADDRESS` using the login and address you just obtained.
+   Keep this connection for maintenance once the stage takes the local console.
+
+## 4. Label and mount the recordings filesystem
+
+1. Inspect the disks and current mounts. Match the recordings partition to its
+   disk model, size and mount point; device names are examples, not fixed names.
+
+   ```bash
+   lsblk -o NAME,MODEL,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINTS
+   findmnt --mountpoint /srv/visualz-recordings
+   ```
+
+   Expect a separate ext4 filesystem at that mount point, not the root filesystem.
+   Stop if it is missing or you cannot identify it. Do not format a disk here.
+2. In the following command replace `/dev/sda3` with the recordings partition
+   identified above (it could be `/dev/nvme0n1p3` or a partition on the HDD).
+   Set the label without reformatting:
+
+   ```bash
+   sudo e2label /dev/sda3 VZREC
+   sudo blkid -L VZREC
+   sudo blkid -s UUID -o value /dev/disk/by-label/VZREC
+   ```
+
+   Save the UUID from the last command. Check `lsblk -f` shows exactly one VZREC.
+3. Back up and edit the filesystem table:
+
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y nano
+   sudo cp -a /etc/fstab /etc/fstab.before-visualz
+   sudo nano /etc/fstab
+   ```
+
+   Find the installer's existing `/srv/visualz-recordings` line and **replace**
+   it, rather than adding a duplicate. Use the UUID you just read:
+
+   ```text
+   UUID=YOUR_RECORDINGS_UUID /srv/visualz-recordings ext4 defaults,nofail 0 2
+   ```
+
+   Leave root and EFI entries alone. In nano, Ctrl+O then Enter saves; Ctrl+X exits.
+   `nofail` lets the stage boot even if this filesystem is missing. It does not
+   allow the recorder to write into an unmounted directory.
+4. Validate the table, then remount from it so its source is checked now:
+
+   ```bash
+   sudo findmnt --verify --verbose
+   sudo systemctl daemon-reload
+   sudo umount /srv/visualz-recordings
+   sudo mount /srv/visualz-recordings
+   findmnt --mountpoint /srv/visualz-recordings -o SOURCE,TARGET,FSTYPE,OPTIONS,UUID
+   ```
+
+   Resolve errors before proceeding. The source UUID must match VZREC, with ext4
+   and `rw` in the options. Ownership is set after installing the service account.
+
+## 5. Enable packages and run the hardware smoke test
+
+1. Install prerequisites and enable Ubuntu's `universe` repository:
+
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y software-properties-common
+   sudo add-apt-repository -y universe
+   sudo apt-get update
+   sudo apt-get install -y git curl nano
+   git clone https://github.com/pepperhorn/visualz.git
+   cd visualz
+   ```
+
+   For a qualified release use the revision supplied by the lead. For an existing
+   checkout, enter that checkout instead of cloning over it.
+2. Follow [Install on the target, step 2](pi-setup.md#install-on-the-target) for
+   the apt smoke dependencies and `sudo python3 tools/smoke.py`. Run on the local
+   console with the projector attached, before enabling Visualz. Require a moving
+   shader and a Mesa Intel HD 530 renderer. `llvmpipe` or `softpipe` is software
+   rendering: stop and report the output if either appears. This smoke test uses
+   a small internal framebuffer; it does not prove 1080p stage performance.
+
+## 6. Install Visualz and boot to the stage
+
+1. From the checkout used for the smoke test, run the existing installer:
+
+   ```bash
+   sudo bash deploy/install.sh
+   ```
+
+   It installs apt packages, creates `visualz`, copies code to `/opt/visualz`, and
+   enables `visualz.service` for the next boot. Ubuntu uses Python 3.12; do not
+   install target dependencies with pip. Keep the existing Ethernet/netplan
+   configuration. For Wi-Fi see [Ubuntu Server networking](pi-setup.md#ubuntu-server).
+2. Set recordings ownership **only after confirming the real mount is present**:
+
+   ```bash
+   mountpoint -q /srv/visualz-recordings && sudo chown visualz:visualz /srv/visualz-recordings
+   mountpoint -q /srv/visualz-recordings && sudo chmod 0750 /srv/visualz-recordings
+   stat -c '%U:%G %a %n' /srv/visualz-recordings
+   ```
+
+   Expect `visualz:visualz 750`. If `mountpoint` fails, return to step 4; do not
+   change ownership of the bare directory on root as a substitute.
+3. Reboot with `sudo reboot`. The stage owns tty1 through SDL2 KMS/DRM on i915/Mesa.
+   Maintain it over SSH or switch to tty2 with Ctrl+Alt+F2. Follow
+   [Verify after reboot](pi-setup.md#verify-after-reboot) for service, journal,
+   group and audio checks. Confirm `systemctl show visualz.service -p User -p TTYPath`
+   reports `visualz` and `/dev/tty1`.
+4. Open `http://videopc.local:5211/control` on the phone on the same trusted LAN;
+   use `http://IP_ADDRESS:5211/control` if mDNS is unavailable. The UI has no
+   authentication. Confirm the Live status reports **high**, and settings use
+   automatic hardware profile in System. Set the stage output dimensions to
+   1920×1080 for qualification when the projector supports it, then run
+   `sudo systemctl restart visualz` over SSH to apply output changes.
+
+## 7. Check DisplayPort or HDMI mode
+
+1. Inspect actual connector names and the advertised modes:
+
+   ```bash
+   for status in /sys/class/drm/card*-*/status; do
+       printf '%s: ' "$status"
+       cat "$status"
+   done
+   ```
+
+   The projector connector should say `connected`. Names can include `DP-1`,
+   `DP-2` or `HDMI-A-1`; use the suffix after `cardN-`, not the whole directory
+   name. Read its modes, for example `cat /sys/class/drm/card0-DP-1/modes`.
+   Check the projector's information screen for the actual incoming resolution
+   and refresh rate; the modes file lists choices, not the active mode.
+2. Keep EDID's choice if it is correct. If it picks the wrong mode, edit
+   `sudo nano /etc/default/grub`. Append a video argument inside the existing
+   quotes of `GRUB_CMDLINE_LINUX_DEFAULT`, preserving all other arguments.
+   Example for a connected DP-1 and a projector supporting 1080p60:
+
+   ```text
+   GRUB_CMDLINE_LINUX_DEFAULT="video=DP-1:1920x1080@60D"
+   ```
+
+   Substitute `HDMI-A-1` for HDMI, or use `1280x720@60D` if that is the supported
+   projector mode. Then run `sudo update-grub` and `sudo reboot`. Confirm the
+   argument with `cat /proc/cmdline` and recheck the projector's input mode.
+
+## 8. Check both UVC cameras
+
+1. With both cameras connected and in webcam mode, run:
+
+   ```bash
+   v4l2-ctl --list-devices
+   ls -l /dev/v4l/by-id/
+   ```
+
+   Expect separate entries for OBSBOT Tiny and Zoom Q2n. A camera may expose
+   several `/dev/video*` nodes; that does not mean several physical cameras.
+   Inspect each capture node, substituting the actual node from the list:
+   `v4l2-ctl -d /dev/video0 --list-formats-ext`.
+2. In a picture set's camera settings, choose each camera by name and use the
+   capture button to take a fresh photo. Verify the photo updates from the chosen
+   camera, then switch and capture from the other while the stage stays running.
+   Visualz uses UVC stills, rather than a continuous video preview. Record any
+   USB disconnect or capture errors from `journalctl -k -b` and the service
+   journal. Enumeration alone does not qualify capture or simultaneous attachment.
+
+## 9. Recorder configuration — pending T2
+
+**Placeholder owned by task 0025 T2.** The VZREC partition is prepared, but the
+current recorder installer accepts USB storage only. Do not pass the internal
+mount to it until T2 adds internal filesystem support and UUID pinning. T2 will
+fill this section with the install command and internal/USB selection steps.
+See [Recording](recording.md) for the existing USB workflow. Recorder performance
+qualification waits for T2 and the item 0003 fixes to merge.
+
+## 10. Record hardware qualification
+
+Complete [the shared reboot checklist](pi-setup.md#verify-after-reboot) and commit
+results as `docs/guides/x86-qualification.md` through the lead (task 0025 T3).
+Record measured results, not just pass/fail:
+
+- OS release, CPU (`lscpu`), RAM (`free -h`), disks (`lsblk -f`), revision installed.
+- Smoke output and GL renderer: Mesa Intel HD 530, without software rendering.
+- Projector connector, actual output mode, detected high profile, and internal
+  render resolution from `curl http://localhost:5211/api/stage/status`.
+- At 1920×1080, sample stage status during 60 seconds in **each visual mode**.
+  Record fps per mode; each must hold at least 55 fps (60 fps target).
+- Time from power-on to visible stage: at most 60 s. After saving settings,
+  reboot and verify restore, phone control, XR18 level response and idle animation
+  when audio is unplugged. Restart the service and verify recovery as well.
+- Verify VZREC is still a real mount after reboot, with the expected UUID,
+  `visualz:visualz` owner and 0750 mode.
+- After stopping recording and saving state, test a controlled loss/restoration
+  of mains power. The BIOS must power on and the stage return without intervention.
+- Both named cameras listed at once; fresh still capture from each, switching without
+  restarting the stage.
+- After T2: a 30-minute XR18 18-track take at its native rate to internal storage,
+  then a second to USB 3 storage. Record dropped frames (require zero) and Stop
+  finalisation time (within the recorder timeout). X32 qualification follows in
+  item 0004. Leave these results pending until actually tested.
+
+For blank output, audio, mDNS, state backup and recovery, use
+[State, upgrades and recovery](pi-setup.md#state-upgrades-and-recovery).
