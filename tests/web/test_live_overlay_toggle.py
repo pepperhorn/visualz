@@ -172,3 +172,160 @@ async def test_existing_fade_fields_save_and_preserve_other_choices(api, operato
     await expect(dialog.get_by_label("Enter", exact=True)).to_have_value('"fade"')
     await expect(dialog.get_by_label("Leave", exact=True)).to_have_value('"fade"')
     await expect(dialog.get_by_label("Duration", exact=True)).to_have_value("1.25")
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="Needs an ES 2 display")
+async def test_delayed_off_preserves_other_operator_and_outgoing_fade(api, operators):
+    import asyncio
+
+    import numpy as np
+    from playwright.async_api import expect
+
+    from visualz.gl import Context, api as gl_api
+    from visualz.overlay import Overlay
+
+    _, store = api
+    first, second = operators
+    store.patch(
+        {
+            "overlays": {
+                "title-card": {"animation": {"duration": 1.25}},
+                "lower-third": {"animation": {"enter": "cut", "duration": 0}},
+            }
+        }
+    )
+    title = first.get_by_role("button", name="Title card", exact=True)
+    lower = second.get_by_role("button", name="Lower third", exact=True)
+    await title.click()
+    await expect(title).to_have_attribute("aria-disabled", "false")
+    context = Context((320, 180), window=True)
+    stage = Overlay(context, store.data_dir)
+    arrived, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_clear(route):
+        assert route.request.post_data_json == {"expected_overlay": "title-card"}
+        arrived.set()
+        await release.wait()
+        await route.continue_()
+
+    await first.route("**/api/overlays/clear", hold_clear)
+    try:
+        stage.draw(store.get(), 0)
+        stage.draw(store.get(), 2)
+        await title.click()
+        await asyncio.wait_for(arrived.wait(), 5)
+        await lower.click()
+        await expect(lower).to_have_attribute("aria-disabled", "false")
+        await expect(first.get_by_role("button", name="Lower third", exact=True)).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        stage.draw(store.get(), 3)
+        assert stage.active["id"] == "lower-third"
+        assert stage.outgoing[0]["id"] == "title-card"
+        assert stage.outgoing[0]["animation"]["duration"] == 1.25
+        release.set()
+        await expect(title).to_have_attribute("aria-disabled", "false")
+        assert store.get()["active_overlay"] == "lower-third"
+        gl = gl_api()
+        gl.glClearColor(0, 0, 0, 0)
+        gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+        stage.draw(store.get(), 5)
+        assert stage.active["id"] == "lower-third"
+        pixels = np.empty((180, 320, 4), dtype=np.uint8)
+        gl.glReadPixels(0, 0, 320, 180, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, pixels)
+        assert pixels[:, :, :3].max() > 0
+        assert stage.outgoing is None
+        await expect(title).to_be_focused()
+        await first.unroute("**/api/overlays/clear", hold_clear)
+        await title.click()
+        await expect(title).to_have_attribute("aria-disabled", "false")
+        stage.draw(store.get(), 6)
+        stage.draw(store.get(), 8)
+        await (
+            first.locator("footer").get_by_role("button", name="Clear overlay", exact=True).click()
+        )
+        await expect(title).to_have_attribute("aria-pressed", "false")
+        fade_pixels = []
+        for now in (9, 9.625, 10.25):
+            gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+            stage.draw(store.get(), now)
+            gl.glReadPixels(0, 0, 320, 180, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, pixels)
+            fade_pixels.append(int(pixels[:, :, :3].sum()))
+        assert fade_pixels[0] > fade_pixels[1] > fade_pixels[2] == 0
+        assert gl.glGetError() == 0
+    finally:
+        release.set()
+        stage.close()
+        context.close()
+
+
+async def test_pending_tiles_gate_rapid_taps_and_wait_for_current_state(api, operators):
+    import asyncio
+
+    from playwright.async_api import expect
+
+    _, store = api
+    first, second = operators
+    title = first.get_by_role("button", name="Title card", exact=True)
+    lower = first.get_by_role("button", name="Lower third", exact=True)
+    arrived, release = asyncio.Event(), asyncio.Event()
+    refreshing, refresh_release = asyncio.Event(), asyncio.Event()
+    posts = []
+
+    async def hold_live(route):
+        posts.append(route.request.url)
+        arrived.set()
+        await release.wait()
+        await route.continue_()
+
+    async def hold_snapshot(route):
+        response = await route.fetch()
+        refreshing.set()
+        await refresh_release.wait()
+        await route.fulfill(response=response)
+
+    await first.route("**/api/overlays/*/live", hold_live)
+    await first.route("**/api/state", hold_snapshot)
+    try:
+        await title.focus()
+        await title.press("Enter")
+        await asyncio.wait_for(arrived.wait(), 5)
+        await expect(title).to_have_text("Title card · Off · Updating…")
+        await expect(title).to_have_attribute("aria-busy", "true")
+        await title.press("Space")
+        await title.press("Enter")
+        await title.click(force=True)
+        await title.click(force=True)
+        await lower.click(force=True)
+        assert len(posts) == 1
+        assert store.get()["active_overlay"] is None
+        await title.focus()
+        release.set()
+        await asyncio.wait_for(refreshing.wait(), 5)
+        await expect(title).to_have_attribute("aria-disabled", "true")
+        # A broadcast newer than the held GET must not be overwritten by its old snapshot.
+        await second.get_by_role("button", name="Lower third", exact=True).click()
+        await expect(lower).to_have_attribute("aria-pressed", "true")
+        refresh_release.set()
+        await expect(title).to_have_attribute("aria-disabled", "false")
+        await expect(title).to_be_focused()
+        await expect(lower).to_have_attribute("aria-pressed", "true")
+        await first.unroute("**/api/overlays/*/live", hold_live)
+        await first.unroute("**/api/state", hold_snapshot)
+        await title.press("Enter")
+        await expect(title).to_have_attribute("aria-disabled", "false")
+        await expect(title).to_have_attribute("aria-pressed", "true")
+        await title.press("Space")
+        await expect(title).to_have_attribute("aria-disabled", "false")
+        await expect(title).to_have_attribute("aria-pressed", "false")
+        await lower.click()
+        await expect(lower).to_have_attribute("aria-disabled", "false")
+        await expect(lower).to_have_attribute("aria-pressed", "true")
+        await (
+            first.locator("footer").get_by_role("button", name="Clear overlay", exact=True).click()
+        )
+        await expect(lower).to_have_attribute("aria-pressed", "false")
+        assert store.get()["active_overlay"] is None
+    finally:
+        release.set()
+        refresh_release.set()

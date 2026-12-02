@@ -537,6 +537,7 @@
           connected = false,
           previewEpoch = 0,
           editing = null,
+          overlayPending = false,
           noticeTimer,
           invalidationGeneration = 0,
           mutationGeneration = 0;
@@ -1558,6 +1559,32 @@
             hash = Math.imul(hash ^ content.charCodeAt(i), 16777619);
           return `/api/overlays/${overlay.id}/preview?t=${(hash >>> 0).toString(16)}-${previewEpoch}`;
         }
+        async function toggleOverlay(id) {
+          if (overlayPending) return;
+          if (!connected) throw Error("Stage disconnected. Reconnect before toggling.");
+          const active = state.active_overlay === id;
+          overlayPending = true;
+          render();
+          try {
+            await client.request(
+              active ? "/api/overlays/clear" : `/api/overlays/${id}/live`,
+              "POST",
+              active ? { expected_overlay: id } : undefined,
+            );
+          } finally {
+            try {
+              let generation, latest;
+              do {
+                generation = invalidationGeneration;
+                latest = await client.request("/api/state");
+              } while (generation !== invalidationGeneration);
+              receive(latest);
+            } finally {
+              overlayPending = false;
+              render();
+            }
+          }
+        }
         function slides(parent) {
           const list = el("div", undefined, "grid");
           for (const overlay of ordered(state.overlays)) {
@@ -1567,19 +1594,17 @@
             img.alt = overlay.name + " preview";
             img.loading = "lazy";
             const active = state.active_overlay === overlay.id,
-              toggle = button("", () =>
-                client.request(
-                  state.active_overlay === overlay.id
-                    ? "/api/overlays/clear"
-                    : `/api/overlays/${overlay.id}/live`,
-                  "POST",
-                ),
-              );
+              toggle = button("", () => toggleOverlay(overlay.id));
             toggle.setAttribute("aria-pressed", String(active));
+            toggle.setAttribute("aria-disabled", String(overlayPending));
+            toggle.setAttribute("aria-busy", String(overlayPending));
             toggle.setAttribute("aria-label", overlay.name);
             toggle.append(
               img,
-              el("span", `${overlay.name} · ${active ? "On" : "Off"}`),
+              el(
+                "span",
+                `${overlay.name} · ${active ? "On" : "Off"}${overlayPending ? " · Updating…" : ""}`,
+              ),
             );
             c.append(toggle);
             list.append(c);

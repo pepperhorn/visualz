@@ -17,8 +17,9 @@ Live overlay thumbnails toggle on/off using the existing endpoints. Existing tem
 
 ## Scope
 
-- **Owned and changed:** `web/index.html`, `tests/web/test_live_overlay_toggle.py`, the dispatch acknowledgment and this return handoff.
-- **Out:** other UI work, APIs, schema, stage implementation, font picker, Pi access and deployment. No ledger changes.
+- **Owned and changed:** `web/index.html`, `tests/web/test_live_overlay_toggle.py`, `slides()` in `visualz/server/__init__.py`, `tests/server/test_overlay_toggle.py`, the dispatch acknowledgments and this return handoff.
+- **Out:** other UI work, other server routes, schema, stage implementation, font picker, Pi access and deployment. No ledger changes.
+- **Scope approval:** [review addendum](2026-12-02-0013-live-overlay-toggle-review1--lead-to-codex.md) permits an optional expected_overlay on the existing clear route and focused server tests.
 
 ## Acceptance criteria and changes
 
@@ -38,10 +39,10 @@ PYTHONPATH=/tmp/visualz-t6-playwright xvfb-run -a .venv/bin/python -m pytest
 
 ```text
 All checks passed!
-281 passed, 1 warning in 70.07s (0:01:10)
+294 passed, 1 warning in 66.49s (0:01:06)
 ```
 
-The warning is pygame's existing pkg_resources deprecation. All tests ran, including Chromium and GL tests; no skips. Orch-deslop reviewed code and prose: no cleanup edits needed. Full verification passed before and after review; the output above is the final run.
+The warning is pygame's existing pkg_resources deprecation. All tests ran, including Chromium and GL tests; no skips. Orch-deslop replaced a dynamic test import with a normal import; final code and prose review required no further cleanup. Full verification passed before and after review; the output above is the final run.
 
 ## Decisions made
 
@@ -58,3 +59,17 @@ Default overlay order is Logo bug, Lower third, Title card. Logo bug starts empt
 ## Open questions and follow-ups
 
 None. Lead should review the exact PR head and route it through the normal review/merge process. No merge, watch, deployment or new child was started.
+
+## Review round 1 fixes
+
+Both findings in [review 6146163502](https://github.com/pepperhorn/visualz/pull/19#pullrequestreview-6146163502) are addressed:
+
+- Tile Off sends `expected_overlay`. The existing clear route validates it against the overlay ID schema and compares it inside the Store transaction. A mismatch returns the current snapshot without clearing the other operator's overlay. Footer Clear still sends no body and remains unconditional.
+- Tiles show Updating… with `aria-busy` and `aria-disabled` while a tile command is pending. Further tile activations are ignored. Native buttons retain focus. The gate stays closed until the command completes and a GET of current state reconciles; a GET overtaken by a shared-state broadcast is discarded and retried.
+- Focused server tests cover a stage change immediately before transaction commit, matching and stale IDs, no-body clear and invalid input. Chromium tests hold the first operator's Off request until the second operator takes Lower third live, then confirm it remains visible in the real GL renderer.
+- Rapid pointer and Enter/Space activations issue only one pending tile command. Another delayed GET is overtaken by the second operator's selection; that newer selection survives reconciliation. Once the gate opens, keyboard toggles and switching work from the reconciled state.
+- The GL regression checks Title card's own 1.25-second Leave on switch to a Cut template and checks decreasing RGB output through its Leave fade after footer Clear.
+
+No new endpoint, persisted field or dependency. Only slides() changed in the server; other routes are untouched. The validator import is local to slides() to honor the approved server edit scope.
+
+Verification note: the first full revision run passed 294 tests in 67.85 seconds. One post-cleanup rerun had 293 passes and an existing renderer regression failed with `OpenGL.error.Error: Attempt to retrieve context when no valid context` at `glVertexAttribPointer`, alongside EGL device permission warnings. The unchanged `test_queued_skip_keeps_clip_if_same_decode_request_recovers` passed alone on immediate rerun (0.47 seconds). No renderer changes were made. The full suite was then rerun; see final verification above.
