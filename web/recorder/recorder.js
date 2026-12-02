@@ -7,27 +7,37 @@ let connected = false;
 let pending = false;
 let socket = null;
 let generation = 0;
-let revision = 0;
+let sequence = 0;
+let stopConfirmation = null;
 let lastMessage = 0;
 const active = () => snapshot && ['recording', 'paused', 'stopping'].includes(snapshot.state);
 const editable = () => connected && !pending && snapshot && !active();
 
+function setText(node, text) {
+  const value = String(text);
+  if (node.textContent !== value) node.textContent = value;
+}
+
 function message(id, text) {
-  $(id).textContent = text || '';
-  $(id).hidden = !text;
+  setText($(id), text || '');
+  if ($(id).hidden !== !text) $(id).hidden = !text;
 }
 
 function controls() {
   const ready = connected && !pending && snapshot;
+  if (stopConfirmation && (!ready || stopConfirmation.generation !== generation ||
+      stopConfirmation.take !== snapshot.take || !['recording', 'paused', 'error'].includes(snapshot.state))) {
+    cancelStop();
+  }
   $('record').disabled = !ready || !['idle', 'error'].includes(snapshot.state) || !selected.size;
   $('pause').disabled = !ready || !['recording', 'paused'].includes(snapshot.state);
-  $('pause').textContent = snapshot?.state === 'paused' ? 'Resume' : 'Pause';
+  setText($('pause'), snapshot?.state === 'paused' ? 'Resume' : 'Pause');
   $('stop').disabled = !ready || !['recording', 'paused', 'error'].includes(snapshot.state);
   $('setup').disabled = !editable();
   $('all').disabled = $('none').disabled = !editable();
   rows.forEach(row => { row.input.disabled = !editable(); });
-  $('selected').textContent = `${selected.size} selected`;
-  $('connection').textContent = !connected ? 'Disconnected · reconnecting…' : pending ? 'Applying command…' : 'Connected';
+  setText($('selected'), `${selected.size} selected`);
+  setText($('connection'), !connected ? 'Disconnected · reconnecting…' : pending ? 'Applying command…' : 'Connected');
 }
 
 function buildChannels(count) {
@@ -55,7 +65,9 @@ function buildChannels(count) {
   });
 }
 
-function render(data) {
+function render(data, epoch = generation) {
+  if (epoch !== generation || !Number.isSafeInteger(data.sequence) || data.sequence <= sequence) return false;
+  sequence = data.sequence;
   const first = !snapshot;
   const wasActive = active();
   snapshot = data;
@@ -74,35 +86,33 @@ function render(data) {
     const row = rows[level.channel - 1];
     if (!row) continue;
     row.meter.value = level.peak;
-    row.clip.textContent = level.clip ? 'CLIP' : '—';
+    setText(row.clip, level.clip ? 'CLIP' : '—');
     row.clip.classList.toggle('active', level.clip);
     row.clip.setAttribute('aria-label', `USB ${level.channel} ${level.clip ? 'clipping' : 'not clipping'}`);
   }
-  $('state').textContent = {idle: 'Ready', recording: 'Recording', paused: 'Paused', stopping: 'Stopping…', error: 'Recorder error'}[data.state] || data.state;
+  setText($('state'), {idle: 'Ready', recording: 'Recording', paused: 'Paused', stopping: 'Stopping…', error: 'Recorder error'}[data.state] || data.state);
   const seconds = Math.max(0, Math.floor(data.elapsed));
-  $('elapsed').textContent = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
-  $('take').textContent = data.take || '—';
-  $('dropouts').textContent = data.dropouts;
-  $('format').textContent = `${data.channel_count} USB channels · ${data.rate} Hz · ${data.bit_depth}-bit`;
+  setText($('elapsed'), [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(n => String(n).padStart(2, '0')).join(':'));
+  setText($('take'), data.take || '—');
+  setText($('dropouts'), data.dropouts);
+  setText($('format'), `${data.channel_count} USB channels · ${data.rate} Hz · ${data.bit_depth}-bit`);
   message('backend-error', data.error);
   controls();
+  return true;
 }
 
-async function command(action) {
+async function command(action, expectedTake = snapshot?.take) {
   if (!connected || pending) return;
-  if (action === 'stop' && !window.confirm('Stop this take and finish its WAV files?')) return;
   pending = true;
-  const version = revision;
   const epoch = generation;
-  const payload = action === 'record' ? {channels: [...selected].sort((a, b) => a - b), bit_depth: Number($('bit-depth').value), gig_name: $('gig-name').value} : {};
+  const payload = action === 'record' ? {channels: [...selected].sort((a, b) => a - b), bit_depth: Number($('bit-depth').value), gig_name: $('gig-name').value} : {expected_take: expectedTake};
   message('request-error', '');
   controls();
   try {
     const response = await fetch(`/api/${action}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload), signal: AbortSignal.timeout(15000)});
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `Recorder returned HTTP ${response.status}`);
-    // A newer socket snapshot can arrive before this HTTP response.
-    if (epoch === generation && version === revision) render(data);
+    render(data, epoch);
   } catch (error) {
     message('request-error', `${error.message}. Check the shared recorder status before retrying.`);
     if (error.name !== 'Error') socket?.close();
@@ -115,6 +125,7 @@ async function command(action) {
 async function connect() {
   const epoch = ++generation;
   connected = false;
+  sequence = 0;
   controls();
   try {
     const response = await fetch('/api/status', {cache: 'no-store', signal: AbortSignal.timeout(5000)});
@@ -128,10 +139,11 @@ async function connect() {
       try {
         const state = JSON.parse(event.data);
         if (state.type !== 'status') return;
-        revision++;
-        lastMessage = Date.now();
-        connected = true;
-        render(state);
+        if (render(state, epoch)) {
+          lastMessage = Date.now();
+          connected = true;
+          controls();
+        }
       } catch {
         message('request-error', 'Invalid recorder status. Reconnecting…');
         socket.close();
@@ -153,7 +165,27 @@ async function connect() {
 
 $('record').onclick = () => command('record');
 $('pause').onclick = () => command(snapshot.state === 'paused' ? 'resume' : 'pause');
-$('stop').onclick = () => command('stop');
+function cancelStop() {
+  stopConfirmation = null;
+  $('stop-confirmation').close();
+}
+
+$('stop').onclick = () => {
+  if (!connected || pending) return;
+  stopConfirmation = {take: snapshot.take, generation};
+  setText($('stop-take'), snapshot.take || 'Current take');
+  $('stop-confirmation').showModal();
+};
+$('cancel-stop').onclick = cancelStop;
+$('stop-confirmation').addEventListener('cancel', cancelStop);
+$('confirm-stop').onclick = () => {
+  const confirmation = stopConfirmation;
+  if (!confirmation) return;
+  const fresh = connected && !pending && Date.now() - lastMessage <= 4000 &&
+    confirmation.generation === generation && confirmation.take === snapshot.take;
+  cancelStop();
+  if (fresh) command('stop', confirmation.take);
+};
 for (const [id, include] of [['all', true], ['none', false]]) {
   $(id).onclick = () => {
     if (!editable()) return;

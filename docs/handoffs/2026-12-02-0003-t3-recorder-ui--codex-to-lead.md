@@ -7,7 +7,7 @@
 - **Branch:** `orch/0003-t3-recorder-ui`
 - **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-52b819d9-b547fc814f702da2`
 - **Base commit:** `a5efe6c`
-- **Implementation commit:** `cd697d1706f399c3350cb1d5e5f3c8ff3e13676d`; subsequent commit records the PR URL
+- **Initial implementation commit:** `cd697d1706f399c3350cb1d5e5f3c8ff3e13676d`; later commits record the PR and fix-round changes
 - **PR:** https://github.com/pepperhorn/visualz/pull/18 (draft against main)
 - **Port:** development 5233; recorder deployment 5212; test fixtures use ephemeral ports
 - **Status:** closed
@@ -37,17 +37,17 @@ PYTHONPATH=/tmp/visualz-t6-playwright xvfb-run -a .venv/bin/python -m pytest
 
 ```text
 All checks passed!
-276 passed, 1 warning
+280 passed, 1 warning
 ```
 
-All three new Chromium tests executed, with mobile/touch emulation at 390 × 844. The warning is the existing pygame/pkg_resources deprecation. orch-deslop reviewed the staged code and prose, replaced the fake's deprecated bare route handler and formatted its tests; whole-suite verification was repeated.
+All seven recorder Chromium tests executed, with mobile/touch emulation at 390 × 844. The warning is the existing pygame/pkg_resources deprecation. orch-deslop reviewed the staged code and prose, replaced the fake's deprecated bare route handler and formatted its tests; whole-suite verification was repeated.
 
 ## Decisions made
 
 - Local idle selections are drafts, retained through meter updates; active take settings come from shared snapshots. Error permits a new draft/Record retry, matching T1's error-to-record transition.
-- Every command uses same-origin HTTP; the read-only socket supplies shared state. An HTTP snapshot is applied only if no newer WS snapshot or connection generation has arrived since the request began, preventing delayed replies from rewinding the UI.
+- Every command uses same-origin HTTP; the read-only socket supplies shared state. HTTP and WS snapshots are compared by their server sequence within the current connection generation. Lower or equal sequences and responses from old generations are ignored; reconnect resets the sequence baseline.
 - The timer uses recorded elapsed directly, so pause excludes time by construction and disconnect never invents progress. Clip is the latest block indicator, matching T1, without a latch.
-- Request errors remain visible until the next command. Backend errors use their own alert and persist exactly as provided by the recorder.
+- Request errors remain visible until the next command. Backend errors use their own sticky alert and persist exactly as provided by the recorder. Alert and status text changes only when its value changes; elapsed/dropout telemetry has no live announcement role.
 
 ## Known gotchas and packaging follow-up
 
@@ -60,3 +60,13 @@ Physical X32/XR18 capture, USB removal, shared capture and audio integrity remai
 ## For GBrain (lead to promote)
 
 The recorder UI uses a separate origin and transport contract from the visualizer controls. Its elapsed timer must use shared pause-excluded recorded time; delayed HTTP responses must not replace newer WebSocket snapshots.
+
+## Review fix round
+
+Read the review at `aa42e17` and the lead addendum at [fa88b5e](https://github.com/pepperhorn/visualz/blob/fa88b5ea243983044fe1e808042297fd2e5bb2d5/docs/handoffs/2026-12-02-0003-t1-t3-transport-and-recovery--lead-to-codex.md). All three UI findings are addressed:
+
+1. Stop now opens a native HTML dialog without blocking status processing. It captures the take and connection generation, cancels on take replacement, invalid state, disconnect or stale feed, and rechecks freshness before sending. Pause, Resume and Stop send expected_take; the fake checks it before transitioning and returns a visible HTTP 409 on mismatch. Tests cover replacement during confirmation, stale-feed cancellation, a replacement after confirmation but before the request reaches the server, and normal confirmed Stop.
+2. Snapshot sequence replaces arrival-count ordering. Tests cover an idle tick after Record begins, a successful HTTP Record while new WS frames are deferred, an old idle frame arriving after HTTP success, delayed HTTP after WS Pause, and reconnect to a lower sequence baseline.
+3. Both error alerts are in the sticky transport. A phone scrolled to USB 32 sees the USB-removal reason. A MutationObserver verifies repeated snapshots and changing telemetry do not reinsert unchanged status or alert text. The timer and dropout counters are outside live regions.
+
+The phone test module is now `tests/web/recorder/test_recorder_phone.py`, avoiding default pytest import-name collisions with T1. Only the original T3-owned files changed. The UI now requires the sequence/expected_take backend additions from the shared addendum; combined real-service verification belongs to the lead. No T1, installer, main UI or Pi edits occurred. orch-deslop reviewed the final diff and prose and removed redundant alert visibility writes. Full Ruff/Xvfb/Chromium verification was repeated.

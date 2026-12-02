@@ -10,22 +10,27 @@
 </head>
 <body>
   <header class="transport">
-    <div class="status-line"><strong id="state" role="status">Connecting</strong><output id="elapsed" aria-label="Recorded time">00:00:00</output></div>
+    <div class="status-line"><strong id="state" role="status">Connecting</strong><span aria-live="off" id="elapsed" aria-label="Recorded time">00:00:00</span></div>
     <div class="buttons">
       <button id="record" disabled>Record</button>
       <button id="pause" disabled>Pause</button>
       <button id="stop" disabled>Stop</button>
     </div>
     <small id="connection" role="status">Connecting to recorder…</small>
+    <p id="request-error" role="alert" hidden></p>
+    <p id="backend-error" role="alert" hidden></p>
   </header>
+  <dialog id="stop-confirmation" aria-labelledby="stop-title" aria-describedby="stop-description">
+    <h2 id="stop-title">Stop this take?</h2>
+    <p id="stop-description">Finish the WAV files for <strong id="stop-take"></strong>?</p>
+    <div class="buttons"><button id="cancel-stop" autofocus>Cancel</button><button id="confirm-stop">Stop take</button></div>
+  </dialog>
   <main>
     <h1>USB recorder</h1>
     <p>Record the mixer's USB sends directly to the configured USB drive.</p>
-    <p id="request-error" role="alert" hidden></p>
-    <p id="backend-error" role="alert" hidden></p>
     <section aria-label="Take details" class="panel">
       <div>Take: <strong id="take">—</strong></div>
-      <div>Dropouts: <output id="dropouts">0</output></div>
+      <div>Dropouts: <span aria-live="off" id="dropouts">0</span></div>
       <small id="format">Waiting for capture details</small>
     </section>
     <fieldset id="setup" disabled class="panel">
@@ -38,7 +43,7 @@
     <section class="panel" aria-labelledby="tracks-heading">
       <h2 id="tracks-heading">USB channels</h2>
       <p>Include channels in the take. Channel numbers match the original USB slots.</p>
-      <div class="selection"><button id="all" disabled>All</button><button id="none" disabled>None</button><output id="selected">0 selected</output></div>
+      <div class="selection"><button id="all" disabled>All</button><button id="none" disabled>None</button><span aria-live="off" id="selected">0 selected</span></div>
       <div id="channels"></div>
     </section>
   </main>
