@@ -8,7 +8,7 @@
 - **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-481e7482-ca9fdbbadac35a06`
 - **Base commit:** `8080b4e` (includes renderer `359abe7` and palette `5721263`)
 - **Port:** 5432 (no server started)
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/29
 - **Status:** closed · **Outcome:** done; independent exact-head review remains with lead
 
 ## Goal and outcome
@@ -66,3 +66,7 @@ Read `projects/visualz-stage-engine-pr-12` and `projects/visualz-phone-layout-pr
 ## Open questions and follow-ups
 
 No implementation questions. Lead: arrange independent review of the exact PR head, then perform the planned Pi benchmark and rollout. No child, merge or watch work was started. No out-of-scope issues found. No additional GBrain write-back suggested.
+
+## Commits and exact-head return
+
+`f638d63` acknowledges the dispatch; `90f98fd` contains the verified implementation and return. This final documentation commit records the draft PR URL. Code and tests match the final verification above; the T3 task return reports the exact pushed head. Review and host checks remain for the lead; no watch was started.
