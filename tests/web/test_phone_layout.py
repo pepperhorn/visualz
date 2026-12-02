@@ -54,10 +54,11 @@ async def test_live_order_controls_and_disclosures(api, screen):
 
     page, width = screen
     modes = page.locator(".mode-grid button")
-    assert await modes.count() == 8
+    assert await modes.count() == 13
     boxes = [await item.bounding_box() for item in await modes.all()]
     assert all(box["height"] >= 44 and box["width"] >= 44 for box in boxes)
-    assert len({box["y"] for box in boxes}) == 2
+    assert len({box["y"] for box in boxes}) == 4
+    assert boxes[-1]["y"] + boxes[-1]["height"] - boxes[0]["y"] <= 280
     slides = await page.locator("#live-slides").bounding_box()
     tiles = [await tile.bounding_box() for tile in await page.locator("#live-slides .slide").all()]
     assert len({box["y"] for box in tiles}) == 1
@@ -715,3 +716,54 @@ async def test_compact_look_rows_disclosures_and_keyboard(api, screen):
             const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
             return n.closest('.compact-look') && (n === hit || n.contains(hit));
         }""")
+
+
+@pytest.mark.parametrize("screen", [320, 360, 412], indirect=True)
+async def test_thirteen_mode_tiles_cycle_and_scene_cue(api, screen):
+    from playwright.async_api import expect
+
+    page, width = screen
+    original_cycle = api[1].get()["settings"]["auto_cycle"]
+    buttons = page.locator(".mode-grid button")
+    assert await buttons.count() == 13
+    backgrounds = []
+    for tile in await buttons.all():
+        mode = await tile.get_attribute("data-mode")
+        async with page.expect_response(
+            lambda r: r.request.method == "PATCH" and r.url.endswith("/api/state")
+        ):
+            await tile.click()
+        await expect(tile).to_have_attribute("aria-pressed", "true")
+        assert api[1].get()["settings"]["mode"] == mode
+        assert await tile.evaluate("n => n.scrollWidth <= n.clientWidth")
+        backgrounds.append(await tile.evaluate("n => getComputedStyle(n).backgroundImage"))
+    assert len(set(backgrounds)) == 13
+    assert api[1].get()["settings"]["auto_cycle"] == original_cycle
+    await fits(page)
+    await page.reload()
+    await page.get_by_text("● Connected", exact=True).wait_for()
+    await expect(page.locator('[data-mode="beat-mosaic"]')).to_have_attribute("aria-pressed", "true")
+    await page.get_by_role("button", name="Scenes", exact=True).click()
+    page.once("dialog", lambda d: d.accept("Mosaic cue"))
+    await page.get_by_role("button", name="Save current scene", exact=True).click()
+    await page.get_by_role("dialog").get_by_role("button", name="Close", exact=True).click()
+    await page.get_by_role("button", name="Live", exact=True).click()
+    await page.get_by_role("button", name="plasma", exact=True).click()
+    await page.get_by_role("button", name="Scenes", exact=True).click()
+    await page.get_by_role("button", name="Take live", exact=True).click()
+    await page.get_by_role("button", name="Live", exact=True).click()
+    await expect(page.locator('[data-mode="beat-mosaic"]')).to_have_attribute("aria-pressed", "true")
+    auto = page.locator('details[data-key="auto-cycle"]')
+    if not await auto.evaluate("n => n.open"):
+        await auto.locator("summary").click()
+    first = auto.get_by_label("Mode 1", exact=True)
+    assert await first.locator("option").count() == 13
+    for mode in ("spectrum-grid", "oscilloscope", "star-tunnel", "ribbons", "beat-mosaic"):
+        async with page.expect_response(
+            lambda r: r.request.method == "PATCH" and r.url.endswith("/api/state")
+        ):
+            await first.select_option(f'"{mode}"')
+        assert api[1].get()["settings"]["auto_cycle"]["modes"] == [mode, "kaleido"]
+        assert api[1].get()["settings"]["mode"] == "beat-mosaic"
+    await fits(page)
+    await shot(page, width, "thirteen-modes")
