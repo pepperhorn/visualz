@@ -15,3 +15,7 @@ Own `web/index.html`, a focused phone layout regression in `tests/web/test_phone
 ## Verify and return
 
 Ruff, full Chromium/Xvfb and diff checks, then orch-deslop and re-verify. Keep original main checkout untouched. Open a draft PR and return its exact head, evidence, tradeoffs and any open questions. No Pi access, merge, watch or child work.
+
+## Receiver ack
+
+I will flatten only Live Auto-cycle into one surface, with compact one-line mode rows and exact numeric entry. Existing save, unit/race guards and sequence operations will remain in place. I own web/index.html, the focused phone regression and 0018 handoffs; I will verify Chromium at phone/short-phone/desktop sizes and committed control actions, then return a draft PR. No open questions.

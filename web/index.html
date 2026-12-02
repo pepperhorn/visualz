@@ -310,6 +310,59 @@
       #live-slides .slide span {
         overflow-wrap: anywhere;
       }
+      .compact-cycle > fieldset {
+        border: 0;
+        border-radius: 0;
+        padding: 12px 0 0;
+        margin: 0;
+      }
+      .compact-cycle > fieldset > legend {
+        padding: 0;
+      }
+      .compact-cycle .fractional-control {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 110px;
+        gap: 6px 12px;
+        margin-bottom: 12px;
+      }
+      .compact-cycle .fractional-control > label:first-child {
+        display: contents;
+      }
+      .compact-cycle .fractional-control > label:first-child > span {
+        align-self: center;
+      }
+      .compact-cycle .fractional-control > label:last-child {
+        grid-column: 1 / -1;
+        margin: 0;
+      }
+      .compact-cycle label.check {
+        min-height: 44px;
+      }
+      .compact-cycle output {
+        display: none;
+      }
+      .compact-cycle .cycle-mode {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 44px 44px;
+        align-items: end;
+        gap: 6px;
+        padding-block: 8px;
+        border-top: 1px solid var(--line);
+      }
+      .compact-cycle .cycle-mode label {
+        grid-template-columns: 18px minmax(0, 1fr);
+        align-items: center;
+        margin: 0;
+      }
+      .compact-cycle .cycle-mode select {
+        padding-inline: 6px;
+      }
+      .compact-cycle .item-actions {
+        display: contents;
+      }
+      .compact-cycle .cycle-mode button {
+        padding: 8px;
+      }
       .toolbar .row {
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1936,7 +1989,38 @@
               "auto-cycle",
               `Auto-cycle · ${cycle.enabled ? `${cycle.interval} ${cycle.trigger}` : "Off"}`,
             );
-            settingsForm(auto, ["fade_seconds", "auto_cycle"]);
+            const controls = el("div", undefined, "compact-cycle");
+            for (const key of ["enabled", "trigger", "interval", "shuffle"])
+              controls.append(
+                inputField(
+                  schemas.settings.properties.auto_cycle.properties[key],
+                  cycle[key],
+                  ["settings", "auto_cycle", key],
+                ),
+              );
+            settingsForm(controls, ["fade_seconds"]);
+            const modesField = inputField(
+              schemas.settings.properties.auto_cycle.properties.modes,
+              cycle.modes,
+              ["settings", "auto_cycle", "modes"],
+            );
+            const sequence = modesField.querySelector("fieldset");
+            const rows = sequence.querySelectorAll(":scope > div");
+            for (const [i, row] of [...rows].entries()) {
+              const number = i + 1;
+              row.classList.add("cycle-mode");
+              row.querySelector("label span").textContent = number;
+              row
+                .querySelector("select")
+                .setAttribute("aria-label", `Mode ${number}`);
+              const [remove, up] = row.querySelectorAll("button");
+              remove.textContent = "×";
+              remove.setAttribute("aria-label", `Remove mode ${number}`);
+              up.setAttribute("aria-label", `Move mode ${number} up`);
+            }
+            sequence.lastChild.textContent = "Add mode";
+            controls.append(sequence);
+            auto.append(controls);
             const gallery = card("Gallery cue", root);
             gallery.append(
               button("Previous picture", () =>
