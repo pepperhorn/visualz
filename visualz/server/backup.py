@@ -103,13 +103,16 @@ class ReservedWriter:
         return getattr(self.file, name)
 
     def write(self, data):
-        if self.stopped.is_set():
-            raise CancelledError()
-        require_space(self.file.fileno(), len(data))
-        written = spool_io(self.file.write, data)
-        if written != len(data):
-            raise OSError("Incomplete backup spool write")
-        return written
+        remaining = memoryview(data)
+        while remaining:
+            if self.stopped.is_set():
+                raise CancelledError()
+            require_space(self.file.fileno(), len(remaining))
+            written = spool_io(self.file.write, remaining)
+            if not written:
+                raise OSError("Backup spool write made no progress")
+            remaining = remaining[written:]
+        return len(data)
 
 
 def media_names(snapshot):

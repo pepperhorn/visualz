@@ -99,3 +99,7 @@ None.
 ## Review round 2 fix
 
 Spool directory creation, temporary file creation, and actual writes now report capacity errors as HTTP 507 even when the free-space check passed. Other I/O errors still return HTTP 500. Endpoint regressions cover disk full, quota exhaustion and generic I/O during temporary file creation and writes, including cleanup and retry.
+
+## Review round 3 fix
+
+The spool writer retries the unwritten tail after a positive short write and rechecks the reserve and cancellation before each attempt. A later ENOSPC still returns HTTP 507. Zero progress remains HTTP 500. Endpoint regressions cover recovery to a CRC-valid ZIP, disk exhaustion after a partial write, no progress, cleanup and retry.

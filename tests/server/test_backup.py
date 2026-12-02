@@ -589,6 +589,71 @@ async def test_spool_allocation_failure_returns_matching_error(api, monkeypatch,
     await response.read()
 
 
+@pytest.mark.parametrize("outcome, status", [("finish", 200), ("full", 507), ("zero", 500)])
+async def test_spool_retries_remaining_bytes_after_short_write(api, monkeypatch, outcome, status):
+    client, store = api
+    original = backup.TemporaryFile
+    files = []
+    loop = asyncio.get_running_loop()
+    closed = asyncio.Event()
+    tail = None
+    attempts = 0
+
+    class ShortSpool:
+        def __init__(self, file):
+            self.file = file
+
+        def __getattr__(self, name):
+            return getattr(self.file, name)
+
+        def close(self):
+            self.file.close()
+            loop.call_soon_threadsafe(closed.set)
+
+        def write(self, data):
+            nonlocal tail, attempts
+            if tail is not None:
+                assert bytes(data) == tail
+                tail = None
+                attempts += 1
+                if outcome == "full":
+                    raise OSError(ENOSPC, os.strerror(ENOSPC))
+                if outcome == "zero":
+                    return 0
+            elif bytes(data[:4]) == b"PK\x05\x06":
+                tail = bytes(data[5:])
+                return self.file.write(data[:5])
+            return self.file.write(data)
+
+    def temporary(**kwargs):
+        file = original(**kwargs)
+        files.append(file)
+        return ShortSpool(file)
+
+    monkeypatch.setattr(
+        backup.os,
+        "fstatvfs",
+        lambda _: SimpleNamespace(f_frsize=4096, f_bavail=2 * backup.RESERVE_BYTES // 4096),
+    )
+    monkeypatch.setattr(backup, "TemporaryFile", temporary)
+    response = await client.get("/control/backup.zip")
+    assert response.status == status
+    assert attempts == 1
+    if status == 200:
+        with ZipFile(BytesIO(await response.read())) as archive:
+            assert archive.testzip() is None
+    else:
+        assert "Content-Disposition" not in response.headers
+        await response.json()
+        monkeypatch.setattr(backup, "TemporaryFile", original)
+        response = await client.get("/control/backup.zip")
+        assert response.status == 200
+        await response.read()
+    await asyncio.wait_for(closed.wait(), timeout=3)
+    assert files[0].closed
+    assert not list((store.data_dir / ".backup-spool").iterdir())
+
+
 async def test_spool_uses_data_filesystem_not_default_temp(api, monkeypatch):
     client, store = api
     original = backup.TemporaryFile
