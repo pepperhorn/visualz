@@ -24,7 +24,7 @@ async def chromium():
 async def screen(api, chromium, request):
     width, height = request.param if isinstance(request.param, tuple) else (request.param, 915)
     context = await chromium.new_context(
-        viewport={"width": width, "height": height}, accept_downloads=True
+        viewport={"width": width, "height": height}, accept_downloads=True, has_touch=width < 601
     )
     page = await context.new_page()
     page.set_default_timeout(5000)
@@ -469,3 +469,84 @@ async def test_real_error_notice_keeps_sticky_more_touch_accessible(
         await fits(page)
     assert not errors
     await context.close()
+
+
+@pytest.mark.parametrize("screen", [360, 412, 1280, (360, 568), (412, 640)], indirect=True)
+async def test_compact_auto_cycle_layout_and_committed_actions(api, screen):
+    from playwright.async_api import expect
+
+    page, width = screen
+    auto = page.locator('details[data-key="auto-cycle"]')
+    await expect(auto.locator("summary")).to_be_visible()
+    assert await auto.evaluate("n => n.open")
+    assert await auto.locator("fieldset fieldset").count() == 0
+    assert await auto.locator("fieldset").evaluate(
+        "n => getComputedStyle(n).borderTopWidth"
+    ) == "0px"
+
+    async def saved(action):
+        async with page.expect_response(
+            lambda r: r.request.method == "PATCH" and r.url.endswith("/api/state")
+        ) as response:
+            await action()
+        assert (await response.value).status == 200
+        await expect(page.locator("#save-status")).to_have_text("Changes saved")
+
+    await saved(lambda: auto.get_by_label("Enabled", exact=True).check())
+    assert api[1].get()["settings"]["auto_cycle"]["enabled"]
+    await saved(lambda: auto.get_by_label("Trigger", exact=True).select_option('"seconds"'))
+    interval = auto.get_by_label("Interval", exact=True)
+    await interval.fill("7.125")
+    await saved(lambda: interval.press("Tab"))
+    cycle = api[1].get()["settings"]["auto_cycle"]
+    assert cycle["trigger"] == "seconds" and cycle["interval"] == 7.125
+    await saved(lambda: auto.get_by_label("Trigger", exact=True).select_option('"beats"'))
+    await interval.fill("8")
+    await saved(lambda: interval.press("Tab"))
+    cycle = api[1].get()["settings"]["auto_cycle"]
+    assert cycle["trigger"] == "beats" and cycle["interval"] == 8
+    fade = auto.get_by_label("Fade seconds", exact=True)
+    await fade.fill("1.23456")
+    await saved(lambda: fade.press("Tab"))
+    assert api[1].get()["settings"]["fade_seconds"] == 1.23456
+    slider = auto.get_by_label("Fade seconds slider", exact=True)
+    await slider.focus()
+    await saved(lambda: slider.press("ArrowRight"))
+    assert api[1].get()["settings"]["fade_seconds"] == float(await fade.input_value())
+    assert api[1].get()["settings"]["fade_seconds"] != 1.23456
+
+    await saved(lambda: auto.get_by_label("Shuffle", exact=True).check())
+    assert api[1].get()["settings"]["auto_cycle"]["shuffle"]
+
+    before = api[1].get()["settings"]["auto_cycle"]["modes"]
+    await saved(lambda: auto.get_by_role("button", name="Remove mode 2", exact=True).click())
+    assert api[1].get()["settings"]["auto_cycle"]["modes"] == before[:1] + before[2:]
+    add = auto.get_by_role("button", name="Add mode", exact=True)
+    await saved(add.tap if width < 601 else add.click)
+    added = api[1].get()["settings"]["auto_cycle"]["modes"]
+    assert added[:-1] == before[:1] + before[2:]
+    assert added[-1] not in added[:-1]
+    await saved(lambda: auto.get_by_role("button", name="Move mode 2 up", exact=True).click())
+    assert api[1].get()["settings"]["auto_cycle"]["modes"] == [added[1], added[0]] + added[2:]
+    await saved(lambda: auto.get_by_label("Mode 1", exact=True).select_option('"gallery"'))
+    assert api[1].get()["settings"]["auto_cycle"]["modes"][0] == "gallery"
+
+    for row in await auto.locator(".cycle-mode").all():
+        controls = [await n.bounding_box() for n in await row.locator("select, button").all()]
+        assert len({r["y"] for r in controls}) == 1
+        assert all(r["height"] >= 44 and r["width"] >= 44 for r in controls)
+    await fits(page)
+    await shot(page, width, "compact-auto-cycle")
+
+    # Tab through the whole disclosure and check its controls clear sticky navigation/footer.
+    await auto.locator("summary").focus()
+    count = await auto.locator("input, select, button").count()
+    for _ in range(count):
+        await page.keyboard.press("Tab")
+        assert await page.evaluate("""() => {
+            const n = document.activeElement, r = n.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+            return n.closest('.compact-cycle') && (n === hit || n.contains(hit));
+        }""")
+    await saved(lambda: auto.get_by_label("Enabled", exact=True).uncheck())
+    assert not api[1].get()["settings"]["auto_cycle"]["enabled"]
