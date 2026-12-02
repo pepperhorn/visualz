@@ -17,17 +17,17 @@ Next ID: 0018
 | 0004 | X32 Rack support (X-USB card, S16 stage box): mixer profile and 32-track recording | specced | human: approve spec 0004 and answer its 3 open questions; plan and build follow 0002 and 0003 | — | — | — | — | — | [spec](../specs/0004-x32-support.md) | — | — | 2026-11-14 |
 
 
-| 0012 | [quick] Sliders for bounded fractional controls | in-review | review 0012-review-r4 (run ID below) | impl: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0012-fractional-control-sliders | https://github.com/pepperhorn/visualz/pull/14 | /home/t3box/.t3/worktrees/visualz/t3-0e4dc859-fcdd8a5c5320810b | 0012-impl-r1; 0012-review-r1; 0012-review-r2; 0012-review-r3; 0012-review-r4 | — | — | [dispatch](../handoffs/2026-12-02-0012-fractional-control-sliders--lead-to-codex.md) · [return](https://github.com/pepperhorn/visualz/blob/42fc97ab3036e41978b5d9994e49dfba73b300bd/docs/handoffs/2026-12-02-0012-fractional-control-sliders--codex-to-lead.md) | 2026-12-02 |
+| 0012 | [quick] Sliders for bounded fractional controls | merged | lead: verify and deploy approved web-only change | impl: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0012-fractional-control-sliders | https://github.com/pepperhorn/visualz/pull/14 | /home/t3box/.t3/worktrees/visualz/t3-0e4dc859-fcdd8a5c5320810b | 0012-impl-r1; 0012-review-r1; 0012-review-r2; 0012-review-r3; 0012-review-r4 | — | — | [dispatch](../handoffs/2026-12-02-0012-fractional-control-sliders--lead-to-codex.md) · [return](https://github.com/pepperhorn/visualz/blob/42fc97ab3036e41978b5d9994e49dfba73b300bd/docs/handoffs/2026-12-02-0012-fractional-control-sliders--codex-to-lead.md) | 2026-12-02 |
 
-| 0013 | [quick] Live overlay on/off toggle and clearer fade settings | proposed | child 0012: wait for shared web UI file before dispatch | — | — | — | — | — | — | — | — | 2026-12-02 |
+| 0013 | [quick] Live overlay on/off toggle and clearer fade settings | dispatched | lead: delegate | codex/gpt-6.1-sol | orch/0013-live-overlay-toggle | — | — | — | — | — | [dispatch](../handoffs/2026-12-02-0013-live-overlay-toggle--lead-to-codex.md) | 2026-12-02 |
 
-| 0014 | Overlay font popup with live type samples | proposed | child 0012 and queued 0013: shared web UI file | — | — | — | — | — | — | — | 2026-12-02 |
+| 0014 | Overlay font popup with live type samples | proposed | child 0013 and planned 0017: shared web UI file | — | — | — | — | — | — | — | 2026-12-02 |
 
 | 0015 | Full Visualz backup ZIP in System | in-review | review 0015-t1-review-r2; T2 waits for shared UI work | T1: codex/gpt-6.1-sol | T1: orch/0015-t1-system-backup | https://github.com/pepperhorn/visualz/pull/15 | /home/t3box/.t3/worktrees/visualz/t3-a3a85ab8-02b328ba47b02b47 | 0015-t1-impl-r1 · 0015-t1-review-r1 · 0015-t1-fix-review-1 · 0015-t1-review-r2 | [spec](../specs/0015-system-backup.md) | [plan](../plans/0015-system-backup.md) | [T1 dispatch](../handoffs/2026-12-02-0015-t1-system-backup--lead-to-codex.md) · [T1 return](https://github.com/pepperhorn/visualz/blob/879fec0d54c774a00299bd8e9c1fea4245a60392/docs/handoffs/2026-12-02-0015-t1-system-backup--codex-to-lead.md) | 2026-12-02 |
 
 | 0016 | Optional transparency for animated video logos | proposed | child 0015-t1 and shared web UI work; then spec codec and reconversion path | — | — | — | — | — | — | — | — | 2026-12-02 |
 
-| 0017 | Align the phone UI with the Visualz mockups | planned | child 0012 and queued 0013: T1 waits for shared web UI file; T2 also waits for font picker | — | — | — | — | — | [spec and audit](../specs/0017-phone-ui-mockup-alignment.md) | [plan](../plans/0017-phone-ui-mockup-alignment.md) | — | 2026-12-02 |
+| 0017 | Align the phone UI with the Visualz mockups | planned | child 0013: T1 waits for shared web UI file; T2 also waits for font picker | — | — | — | — | — | [spec and audit](../specs/0017-phone-ui-mockup-alignment.md) | [plan](../plans/0017-phone-ui-mockup-alignment.md) | — | 2026-12-02 |
 
 ## Done / closed
 
@@ -67,6 +67,7 @@ Last health scan: never
 
 ## Log
 2026-12-02 0003-t3 dispatched — recorder frontend from pinned T1 contract, isolated from existing web/index.html. Task node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0003-t3-impl-r1; thread thread:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0003-t3-impl-r1.
+2026-12-02 0012 merged — PR #14 at 00f1105. R4 approved exact head 42fc97a and verified all 279 tests. No hosted checks, no conflicts, and reviewed web/test contents match the merge. Main verification and videopi rollout pending.
 2026-12-02 0012 in-review — r3 confirmed prior fixes but found mid-drag interval trigger change saved in the wrong unit. Guarded projected state and the save queue's latest HTTP read at 42fc97a. Ruff and 279 Xvfb/Chromium tests passed. Reviewer node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0012-review-r4.
 2026-12-02 0003-t2 changes-requested — reject stacked/replacement mount and sandbox-masked destinations. Ensure the service pins expected UUID on each take and deployed tree includes T3 web assets. Task node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Athread-send%3A0003-t2-fix-review-1.
 2026-12-02 0015-t1 in-review — fixed prior four findings and docs conflict at 879fec0. Ruff/diff and 304 full tests passed. Reviewer node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0015-t1-review-r2.
@@ -86,6 +87,7 @@ Last health scan: never
 2026-12-02 0015-t1 dispatched — codex/gpt-6.1-sol; task node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0015-t1-impl-r1; thread thread:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0015-t1-impl-r1.
 2026-12-02 0015 dispatched — user requested a System ZIP of current Visualz config and assets. T1 builds the archive, T2 adds the System download control after the changes to the same web UI file. No OS or recordings, and no restore UI.
 2026-12-02 0014 proposed — overlay font selector should be a phone-friendly popup with current text (or a sample) shown in the actual font, clear System versus bundled/uploaded choices, keyboard selection and cancel without saving. Preview from actual local fonts without a CDN, and do not display a fallback as though it is the real face. Preserve saved font names and uploaded font associations. Sequence after the existing edits to web/index.html.
+2026-12-02 0013 dispatched — slider work merged; dedicated web UI task may begin.
 2026-12-02 0013 proposed — user requested Live overlay on/off. Tapping an inactive overlay activates it; tapping the current one clears it; tapping another switches to it. Show On/Off and aria-pressed from shared stage state. Expose existing per-overlay Enter, Leave and shared duration clearly (fade recommended; no global setting or API change). Verify both transition directions and two-client sync in Chromium. Wait for 0012 because both edit web/index.html.
 2026-12-02 0012 in-review — PR #14 at 9d45d8f; Ruff clean, 276 Chromium/Xvfb tests passed. Independent review codex/gpt-6.2-sol: node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0012-review-r1.
 2026-12-02 0012 dispatched — fractional control sliders; task node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0012-impl-r1; thread thread:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0012-impl-r1.
