@@ -47,3 +47,5 @@ None for the first hardware test. Return any later acceptance that remains open.
 
 ---
 ## Receiver ack
+
+I will build the separate recorder process in visualz/recorder and deterministic tests in tests/recorder. I will preserve native full-width capture, sparse channel numbering, 16/24-bit samples, pause-aware time, bounded buffering and USB-only writes. No web, deploy or Pi changes. The return will pin the frontend API. No questions.
