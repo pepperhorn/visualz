@@ -1,0 +1,83 @@
+# Plan 0026 — DMX lighting
+
+- **Spec:** ../specs/0026-dmx-lighting.md
+- **Base:** main @ (see each handoff)
+- **Verification (whole item):** `.venv/bin/ruff check . && .venv/bin/pytest`, plus a hardware check with real fixtures
+
+## Approach
+A new package, `visualz/dmx/`, built in layers. Each layer is testable without hardware.
+1. **Output** (`output.py`): a 512-byte frame buffer, a fixed-rate sender thread, and two backends (Enttec Pro, Open DMX) chosen by auto-detection. A fake backend is used for tests.
+2. **Profiles** (`profiles.py`, `fixtures/*.json`): an OFL-subset loader validated with jsonschema, plus shipped profiles for F1–F6.
+3. **Engine** (`engine.py`, `safety.py`): converts patched fixtures, control values, groups, looks, audio routes and palette follow into a frame. The safety layer (grand master, blackout, strobe cap, smoke limits) is applied last and can't be bypassed.
+4. **Persistence:** a schema version bump with migrations, plus backup inclusion.
+5. **API and Lights UI.**
+
+Layers 4 and 5 touch `visualz/schema/**` and `web/index.html`, which 0024 (scene layers, schema v4) and 0014 are still changing. They're planned now but dispatched only after those merge.
+
+## Tasks
+
+### T1 — DMX output layer and device setup
+- **Depends on:** —
+- **Route:** implement (default)
+- **Owns:** `visualz/dmx/__init__.py`, `visualz/dmx/output.py`, `tests/dmx/test_output.py`, `deploy/udev/99-visualz-dmx.rules` (new), `deploy/install.sh` (udev rule install only), `deploy/test_install_dmx.py` (new)
+- **Acceptance:**
+  - The parts of spec AC1 that can be tested off-device.
+  - Pro and Open DMX backends produce byte-exact output against a fake serial port: Pro label-6 framing; Open DMX break + start code + 512 slots at 250000 8N2.
+  - Auto-detection picks Pro when a widget-parameters reply arrives, and Open DMX otherwise. A manual override is supported.
+  - The sender keeps 30–40 fps while the caller stalls.
+  - Unplug and replug recovers.
+  - The udev rule creates `/dev/visualz-dmx` for FTDI-based dongles, and grants the `visualz` user access through the `dialout` group.
+- **Verify:** `.venv/bin/ruff check . && .venv/bin/pytest`
+- **Notes:**
+  - `python3-serial` is an apt package; add it to `install.sh`'s package list.
+  - Don't import anything from `visualz/server` or `web`.
+  - Output starts all zeros.
+  - Expose a small interface (`set_frame(bytes)`, `status()`, `close()`) that T3 will consume.
+
+### T2 — Fixture profiles F1–F6 and the profile loader
+- **Depends on:** — (parallel with T1)
+- **Route:** implement (default)
+- **Owns:** `visualz/dmx/profiles.py`, `visualz/dmx/fixtures/**`, `visualz/dmx/ofl-subset.schema.json`, `tests/dmx/test_profiles.py`
+- **Acceptance:**
+  - Spec AC2.
+  - The loader validates the OFL subset (modes, channels, capabilities with DMX ranges) and maps capability types to control kinds (intensity, colour components, pan/tilt with fine channels, strobe, wheel/macro/program slots, fog output, raw). Unknown types degrade to raw.
+  - Each shipped profile cites its source (the OFL fixture URL, or the manufacturer manual title and URL) and is marked `verified: false` until hardware-checked.
+  - The smoke machine's fog-output channel is tagged as hazard type `fog`.
+- **Verify:** `.venv/bin/ruff check . && .venv/bin/pytest`
+- **Notes:**
+  - F1 is the BeamZ Magic1 UV Derby Strobe.
+  - F2 is the BeamZ 1500 W smoke machine with RGB LEDs, stock 160.715.
+  - F3 is the U'King Mini LED Moving Head. Ship its common 9-channel and 14-channel modes if the manual has both.
+  - F4 is the BeamZ LED MultiRadiant 5×3 W RGBAW, ref 153.718.
+  - F5 is an "LCB 803" LED bar. Its brand is unconfirmed, probably BeamZ; find a matching manual.
+  - F6 is the Event Lighting Lite PAR12X12L.
+  - Look for each in the Open Fixture Library first, then the manufacturer manual.
+  - If no trustworthy channel chart exists, don't guess. Ship what you can, and list the missing fixture with the exact info needed (the channel chart from the unit's manual or menu) under the return handoff's Open questions.
+  - Don't edit `visualz/dmx/__init__.py` (T1 owns it).
+
+### T3 — Engine and safety
+- **Depends on:** T1, T2
+- **Owns:** `visualz/dmx/engine.py`, `visualz/dmx/safety.py`, `tests/dmx/test_engine.py`, `tests/dmx/test_safety.py`
+- **Acceptance:** spec AC4–AC8 at the engine level. It takes the audio features dict produced by `visualz/audio/analysis.py`, and the live palette.
+
+### T4 — Persistence and backup
+- **Depends on:** T3, and 0024 merged (schema v4)
+- **Owns:** `visualz/schema/**` (DMX additions and the migration), backup inclusion in `visualz/server/backup.py`, and their tests
+- **Acceptance:** spec AC9.
+
+### T5 — API and Lights UI
+- **Depends on:** T4, and 0014 and 0024-T3 merged (or suggestion S19, the `web/index.html` split, accepted and done)
+- **Owns:** DMX routes in `visualz/server/__init__.py`, the Lights section in `web/**`, and their tests
+- **Acceptance:** spec AC3–AC6 end to end, plus the user-visible behaviour section.
+
+### T6 — Hardware check
+- **Depends on:** T5, and the 0025 7040 install
+- **Route:** the human and the lead
+- **Acceptance:** spec AC10. Flip profiles to `verified: true` per fixture.
+
+## Merge order
+T1 ∥ T2 → T3 → (0024) T4 → (0014, 0024-T3) T5 → T6
+
+## Risks
+- The dongle protocol is unknown. Open DMX timing from Python may flicker under load. Mitigations: auto-detection, a dedicated sender thread, and a recommendation to buy a Pro-type interface if flicker shows up during T6.
+- Budget fixture manuals may be missing or wrong. T2 flags them rather than guessing, and T6 verifies on the units.
