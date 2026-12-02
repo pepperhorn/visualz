@@ -26,7 +26,7 @@ Next ID: 0018
 
 | 0019 | Live palette picker and twelve new presets | merged | human: confirm videopi restart window for palette upgrade | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0019-live-palettes | https://github.com/pepperhorn/visualz/pull/25 | /home/t3box/.t3/worktrees/visualz/t3-9540d0ec-5169689bf2b81e18 | 0019-impl-r1 · 0019-review-r1 | [spec](../specs/0019-live-palettes.md) | [plan](../plans/0019-live-palettes.md) | [dispatch](../handoffs/2026-12-02-0019-live-palettes--lead-to-codex.md) · [return](https://github.com/pepperhorn/visualz/blob/a0646564d831fa7aa7c4fa4fece71c1abb4c2c20/docs/handoffs/2026-12-02-0019-live-palettes--codex-to-lead.md) | 2026-12-02 |
 
-| 0020 | [quick] One-based Audio channel dropdowns | dispatched | lead: dispatch 0020 | codex/gpt-6.1-sol | orch/0020-audio-channel-dropdowns | — | — | — | — | — | [brief](../handoffs/2026-12-02-0020-audio-channel-dropdowns--lead-to-codex.md) | 2026-12-02 |
+| 0020 | [quick] One-based Audio channel dropdowns | dispatched | child 0020-impl-r1 | codex/gpt-6.1-sol | orch/0020-audio-channel-dropdowns | — | — | 0020-impl-r1 | — | — | [brief](../handoffs/2026-12-02-0020-audio-channel-dropdowns--lead-to-codex.md) | 2026-12-02 |
 
 | 0021 | Assets image thumbnails and editable display names | specced | dependency 0020: shared web UI file | codex/gpt-6.1-sol | orch/0021-asset-thumbnails-and-names | — | — | — | [spec](../specs/0021-asset-thumbnails-and-names.md) | — | — | 2026-12-02 |
 
@@ -74,6 +74,7 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+2026-12-02 0020 dispatched — Audio USB slot dropdowns. Codex/gpt-6.1-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0020-impl-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0020-impl-r1.
 2026-12-02 0019 merged — exact-head approval at a064656, squash 5721263. 459 tests at the reviewed head, identical merged code and Ruff clean. Palette rollout needs full pre-upgrade data backup and a Visualz restart; no Pi change. 0020 unblocked on main.
 2026-12-02 0023-t1 in-review — #24 b0bdf49 fixes R1 findings and reduces idle GPU work. 492 browser/Xvfb and 67 forced GLES 2.0 tests passed. Reviewer codex/gpt-6.2-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0023-t1-review-r2; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0023-t1-review-r2.
 2026-12-02 0019 in-review — #25 at a064656, 459 tests. Palette install uses schema v2; rollout needs restart and separate pre-upgrade state for rollback. Reviewer codex/gpt-6.2-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0019-review-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0019-review-r1.
