@@ -2,6 +2,7 @@
 
 - Date: 2026-12-02 · Type: return · Ledger: 0024-t2
 - [Spec](../specs/0024-scene-layers.md) · [Plan T2](../plans/0024-scene-layers.md) · [Dispatch](2026-12-02-0024-t2-scene-rendering--lead-to-codex.md) · [T1 exact contract](2026-12-02-0024-t1-scene-cue-contract--codex-to-lead.md)
+- PR: https://github.com/pepperhorn/visualz/pull/32 (draft)
 - Branch: `orch/0024-t2-scene-rendering`
 - Worktree: `/home/t3box/.t3/worktrees/visualz/t3-a1518276-c517de10ce03fa43`
 - Status: complete; awaiting lead independent review.
