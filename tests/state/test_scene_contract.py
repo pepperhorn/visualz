@@ -295,3 +295,33 @@ def test_valid_type_only_hand_edit_is_adopted(tmp_path, operation):
         assert not reopened.runtime.status()["stage"]["state_recovered"]
     finally:
         reopened.close()
+
+def test_v3_deep_mode_params_survive_projection_and_flush(tmp_path):
+    state = defaults()
+    state["schema_version"] = 3
+    del state["live_scene"]
+    params = {"leaf": True}
+    for _ in range(340):
+        params = {"child": params}
+    state["settings"]["modes"]["plasma"]["params"] = params
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    (tmp_path / "scenes").mkdir()
+    (tmp_path / "scenes/act.json").write_text(json.dumps(scene()))
+
+    store = Store(tmp_path, debounce=3600)
+    try:
+        assert "act" in store.get()["scenes"]
+        assert not store.runtime.status()["stage"]["state_recovered"]
+        store.patch({"settings": {"blackout": {"enabled": True}}})
+    finally:
+        store.close()
+
+    reopened = Store(tmp_path)
+    try:
+        saved = reopened.get()
+        assert saved["settings"]["modes"]["plasma"]["params"] == params
+        assert saved["settings"]["blackout"]["enabled"]
+        assert "act" in saved["scenes"]
+        assert not reopened.runtime.status()["stage"]["state_recovered"]
+    finally:
+        reopened.close()

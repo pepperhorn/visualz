@@ -228,3 +228,7 @@ passed
 No skipped tests. Focused state/server/schema: 256 passed, 1 display-dependent skip outside Xvfb. The full run exercises that test under Xvfb. Only T1-owned files changed.
 
 Fix-round orch-deslop: reviewed code, tests and prose; kept a single type-sensitive comparison for all durable change guards and scoped background replacement to scene/live paths. No casts or extra exception paths were introduced.
+
+## Lead follow-up — deep v3 settings
+
+Addressed review 6159563780 with an iterative type-sensitive JSON comparison. A projected v3 show with 340 nested mode-parameter objects failed on the prior head. It now loads, saves an unrelated Blackout edit, and reopens without recovery or data loss. Ruff, diff checks, and all 258 state/server/schema tests passed under Xvfb. The focused diff needed no additional cleanup. Full Chromium verification is part of the fresh independent review.
