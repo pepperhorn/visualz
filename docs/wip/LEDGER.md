@@ -24,7 +24,7 @@ Next ID: 0018
 
 | 0017 | Align the phone UI with the Visualz mockups | merged | dependency 0014: font picker before T2 overlay editor | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0017-t1-phone-live-look | https://github.com/pepperhorn/visualz/pull/22 (T1 merged 804c646 and deployed) | /home/t3box/.t3/worktrees/visualz/t3-815b2c39-0dfe225b1e48d347 | 0017-t1-impl-r1 · 0017-t1-review-r1 · 0017-t1-fix-review-1 · 0017-t1-review-r2 · 0017-t1-fix-review-2 · 0017-t1-review-r3 · 0017-t1-layout-split · 0017-t1-review-layout-split · 0017-t1-fix-layout-review · 0017-t1-review-layout-r2 | [spec and audit](../specs/0017-phone-ui-mockup-alignment.md) | [plan](../plans/0017-phone-ui-mockup-alignment.md) | [T1](../handoffs/2026-12-02-0017-t1-phone-live-look--lead-to-codex.md) · [Layout split](../handoffs/2026-12-02-0017-t1-layout-only--lead-to-codex.md) · [T1 return](https://github.com/pepperhorn/visualz/blob/d8df6f4a80fc00dfcfe22d08002e323eb14e9d71/docs/handoffs/2026-12-02-0017-t1-phone-live-look--codex-to-lead.md) | 2026-12-02 |
 
-| 0018 | [quick] Flatten the Live Auto-cycle panel | dispatched | child 0018-impl-r1 | codex/gpt-6.1-sol | orch/0018-compact-auto-cycle | — | — | 0018-impl-r1 | — | — | [dispatch](../handoffs/2026-12-02-0018-compact-auto-cycle--lead-to-codex.md) | 2026-12-02 |
+| 0018 | [quick] Flatten the Live Auto-cycle panel | in-review | review 0018-review-r1 | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0018-compact-auto-cycle | https://github.com/pepperhorn/visualz/pull/23 | /home/t3box/.t3/worktrees/visualz/t3-4cf8545e-1de551fe9ad85a50 | 0018-impl-r1 · 0018-review-r1 | — | — | [dispatch](../handoffs/2026-12-02-0018-compact-auto-cycle--lead-to-codex.md) · [return](https://github.com/pepperhorn/visualz/blob/31f08f35a607702592230bb17485c115984e5f8b/docs/handoffs/2026-12-02-0018-compact-auto-cycle--codex-to-lead.md) | 2026-12-02 |
 
 | 0019 | Live palette picker and twelve new presets | planned | dependency 0018: shared Live template | codex/gpt-6.1-sol | orch/0019-live-palettes | — | — | — | [spec](../specs/0019-live-palettes.md) | [plan](../plans/0019-live-palettes.md) | — | 2026-12-02 |
 
@@ -75,6 +75,7 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+2026-12-02 0018 in-review — #23 at 31f08f3 passed 453 tests. Reviewer codex/gpt-6.2-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0018-review-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0018-review-r1.
 2026-12-02 0023-t1 dispatched — renderer-only batch for all five new modes. Codex/gpt-6.1-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0023-t1-impl-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0023-t1-impl-r1. Catalog and Live integration follow T2.
 2026-12-02 0022 queued — user asked to flatten Look on phones like Auto-cycle. Reuse compact controls and keep advanced options reachable after the Live palette move.
 2026-12-02 0021 queued — user requested Assets thumbnails and editable picture names. Reconversion uses the original name; do not repurpose it as display metadata.
