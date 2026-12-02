@@ -15,6 +15,7 @@ from visualz.overlay.layout import (
     text_image,
 )
 from visualz.overlay.composite import Compositor
+from visualz.overlay.scene import Timelines, elements
 from visualz.schema import validate
 from visualz.schema.profiles import profile_defaults, resolve_profile
 
@@ -73,6 +74,8 @@ class Overlay:
     def __init__(self, context, data_dir, *, runtime=None):
         self.context, self.data_dir, self.runtime = context, Path(data_dir), runtime
         self.compositor = Compositor(context.size)
+        self.timelines = Timelines()
+        self.scene_elapsed = {}
         self.active = None
         self.started = None
         self.changed = 0
@@ -92,6 +95,15 @@ class Overlay:
         if key not in self.cache:
             image = make_image()
             self.cache[key] = Texture(image.size, image)
+            # Keep persistent element textures within 32 MiB, regardless of stack depth.
+            total = sum(t.size[0] * t.size[1] * 4 for t in self.cache.values())
+            for old in list(self.cache):
+                if total <= 32 * 1024 * 1024:
+                    break
+                if old != key:
+                    texture = self.cache.pop(old)
+                    total -= texture.size[0] * texture.size[1] * 4
+                    texture.close()
         return self.cache[key]
 
     def _draw(self, texture, point, opacity, shift=0, size=None):
@@ -115,16 +127,14 @@ class Overlay:
                 self.loop_cache[key] = (manifest["duration"], selected)
             duration, frames = self.loop_cache[key]
             index = int((elapsed % duration) / duration * len(frames))
-            current = None
-            for offset in (0, 1):
+            # Acquire the current frame last so prefetch cannot evict it before draw.
+            for offset in (1, 0):
                 frame = path.parent / frames[(index + offset) % len(frames)]
                 tex = self._texture(
                     ("logo", str(frame), logo["size"], cap["logo_size"]),
                     lambda: logo_image(frame, logo, cap["logo_size"]),
                 )
-                if offset == 0:
-                    current = tex
-            return current
+            return tex
         return self._texture(
             ("logo", str(path), logo["size"], cap["logo_size"]),
             lambda: logo_image(path, logo, cap["logo_size"]),
@@ -216,6 +226,18 @@ class Overlay:
                 )
 
     def _frame(self, state, now, profile, stage):
+        cue = state.get("live_scene", {})
+        for texture, point, opacity, size in elements(
+            cue.get("layers"),
+            self.scene_elapsed,
+            self.context.size,
+            state["now_playing"],
+            state["settings"]["theme"],
+            self.data_dir,
+            profile,
+            self._texture,
+        ):
+            self._draw(texture, point, opacity, size=size)
         self._layers(state, now, profile)
         if now - self.started < 20 and stage.get("control_urls"):
             block = dict(
@@ -237,6 +259,15 @@ class Overlay:
         dt = max(0, now - self.last) if not first_frame else 0
         self.last = now
         self.used = set()
+        if self.compositor.size != self.context.size:
+            self.compositor.close()
+            self.compositor = Compositor(self.context.size)
+            if self.frozen:
+                self.frozen[0].close()
+                self.frozen = None
+        self.scene_elapsed = self.timelines.update(
+            state.get("live_scene", {"generation": 0, "layers": None}), now
+        )
         settings = state["settings"]
         black = settings["blackout"]
         target = 0.0 if black["enabled"] and black["overlay"] else 1.0

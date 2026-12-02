@@ -102,11 +102,12 @@ def expand_text(source, variables):
     return "".join(parts)
 
 
-def text_image(block, variables, theme, data_dir):
+def text_layout(block, variables, data_dir, font=None):
+    """Measure the same bounded rows used by text_image, without rasterizing."""
     text = expand_text(block["text"], variables)
     if block.get("uppercase"):
         text = text.upper()[:MAX_TEXT_CHARS]
-    font = load_font(block, data_dir)
+    font = load_font(block, data_dir) if font is None else font
     spacing = block.get("letter_spacing", 0)
     stroke = round(block.get("outline_width", 1)) if block.get("outline") else 0
     padding = round(block.get("padding", 0))
@@ -166,7 +167,7 @@ def text_image(block, variables, theme, data_dir):
             run = [(0, line)]
         rows.append((y, run, bounds))
     if not rows:
-        return Image.new("RGBA", (1, 1))
+        return font, rows, 0, (1, 1), stroke, padding, sx, sy, 0
     content_width = max(math.ceil(b[2] - b[0]) for _, _, b in rows)
     top = math.floor(min(y + b[1] for y, _, b in rows)) + min(0, sy)
     bottom = math.ceil(max(y + b[3] for y, _, b in rows)) + max(0, sy)
@@ -174,6 +175,15 @@ def text_image(block, variables, theme, data_dir):
         min(MAX_TEXT_EDGE, max(1, content_width + 2 * padding + abs(sx))),
         min(MAX_TEXT_EDGE, max(1, bottom - top + 2 * padding)),
     )
+    return font, rows, top, size, stroke, padding, sx, sy, content_width
+
+
+def text_image(block, variables, theme, data_dir):
+    font, rows, top, size, stroke, padding, sx, sy, content_width = text_layout(
+        block, variables, data_dir
+    )
+    if not rows:
+        return Image.new("RGBA", (1, 1))
     image = Image.new(
         "RGBA",
         size,

@@ -10,6 +10,7 @@ from visualz.render.shaders import BODIES, fragment, POST
 from visualz.render.control import Cycle, successor
 from visualz.render.motion import Motion
 from visualz.render.sources import Sources, ClipClock
+from visualz.overlay.layout import colour as rgba
 
 
 # Kept for the scaffold's GL lifecycle probe.
@@ -66,6 +67,7 @@ class Engine:
         self.blank = Texture((1, 1), b"\0\0\0\xff")
         self.media = Sources(store, camera)
         self.textures = {}
+        self.source_key = None
         self.cycle, self.gallery_cycle = Cycle(), Cycle()
         self.mode = self.old_mode = None
         self.changed = self.last = None
@@ -114,6 +116,7 @@ class Engine:
                 api().glClearColor(0, 0, 0, 1)
                 api().glClear(api().GL_COLOR_BUFFER_BIT)
             self.size = size
+            self.gallery_has_frame = False
         self.store.runtime.publish_status(
             "stage",
             dict(
@@ -121,10 +124,7 @@ class Engine:
             ),
         )
 
-    def _gallery(self, state, audio, now, media_mode="gallery"):
-        if media_mode is None:
-            self._release_sources()
-            return self.blank, self.blank, 1.0, 0.0, False
+    def _source_items(self, state, media_mode):
         settings = state["settings"]
         ps = state["picture_sets"].get(settings["picture_set"])
         items = list(ps["items"]) if ps else []
@@ -136,6 +136,38 @@ class Engine:
         if media_mode == "kaleido" and settings["source_asset"]:
             path = settings["source_asset"]
             items = [dict(asset=path, type="clip" if path.endswith(".mp4") else "picture")]
+        return ps, items
+
+    def _gallery(self, state, audio, now, media_mode="gallery"):
+        settings = state["settings"]
+        background = state.get("live_scene", {}).get("background") or {}
+        if background.get("type") == "image":
+            self.gallery_key = None
+            self.gallery_waiting = self.gallery_has_frame = False
+            self.clip_clock.reset()
+            item = dict(asset=background["asset"], type="picture")
+            self.clip_positions = {}
+            self._source_variant("fill", fixed=True)
+            self.media.request([item], self.size, "fill", {})
+            keep = item["asset"]
+            for key in list(self.textures):
+                if key != keep:
+                    self.textures.pop(key)[1].close()
+            ready = self.media.ready_for([item], self.size, "fill").get(keep)
+            if ready and (keep not in self.textures or self.textures[keep][0] != ready[0]):
+                if keep in self.textures:
+                    self.textures.pop(keep)[1].close()
+                self.textures[keep] = (ready[0], Texture(ready[1].size, ready[1]))
+            texture = self.textures.get(keep, (0, self.blank))[1]
+            return texture, texture, 1.0, 0.0, texture is not self.blank
+        if media_mode is None or background.get("type") == "solid":
+            self._release_sources()
+            return self.blank, self.blank, 1.0, 0.0, False
+        ps, items = self._source_items(state, media_mode)
+        if self._source_variant(ps["fit"] if ps else "fill"):
+            self.gallery_waiting = True
+            self.gallery_changed = now
+            self.recovery = None
         keys = tuple(i["asset"] for i in items)
         if not items:
             self._release_sources()
@@ -210,14 +242,17 @@ class Engine:
             self.clip_clock.reset()
         if upcoming["type"] == "clip" and upcoming["asset"] != current["asset"]:
             self.clip_positions[upcoming["asset"]] = 0.0
+        fit = ps["fit"] if ps else "fill"
         generation = self.media.request(
-            [current, upcoming], self.size, ps["fit"] if ps else "fill", self.clip_positions.copy()
+            [current, upcoming], self.size, fit, self.clip_positions.copy()
         )
         keep = {current["asset"], upcoming["asset"]}
         for key in list(self.textures):
             if key not in keep:
                 self.textures.pop(key)[1].close()
-        for key, (stamp, image) in self.media.ready.items():
+        for key, (stamp, image) in self.media.ready_for(
+            [current, upcoming], self.size, fit
+        ).items():
             if key not in keep:
                 continue
             previous = self.textures.get(key)
@@ -257,6 +292,16 @@ class Engine:
             progress = 1.0
         return texture, old, progress, ps["amount"] if ps else 0.5, texture is not self.blank
 
+    def _source_variant(self, fit, *, fixed=False):
+        key = (self.size, fit, fixed)
+        if key != self.source_key:
+            for _, texture in self.textures.values():
+                texture.close()
+            self.textures.clear()
+            self.source_key = key
+            return True
+        return False
+
     def _release_sources(self):
         self.media.request([], self.size, "fill", {})
         for _, texture in self.textures.values():
@@ -281,11 +326,29 @@ class Engine:
             gl.glClear(gl.GL_COLOR_BUFFER_BIT)
         target.bind()
         gl.glDisable(gl.GL_BLEND)
-        if name == "gallery" and self.gallery_waiting and self.gallery_has_frame:
+        if (
+            name == "gallery"
+            and self.gallery_waiting
+            and self.gallery_has_frame
+            and (state.get("live_scene", {}).get("background") or {}).get("type", "generator")
+            == "generator"
+        ):
             self.copy.use()
             self.gallery_history[0].texture.bind()
             gl.glUniform1i(gl.glGetUniformLocation(self.copy.id, "image"), 0)
             self.flipped.draw(self.copy)
+            return
+        background = state.get("live_scene", {}).get("background") or {}
+        if background.get("type") == "solid":
+            c = rgba(background["colour"], state["settings"]["theme"])
+            gl.glClearColor(*(v / 255 for v in c[:3]), 1)
+            gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+            return
+        if background.get("type") == "image":
+            self.copy.use()
+            source.bind()
+            gl.glUniform1i(gl.glGetUniformLocation(self.copy.id, "image"), 0)
+            self.quad.draw(self.copy)
             return
         program = self.programs.get(name, self.programs["plasma"])
         look = state["settings"]["look"]

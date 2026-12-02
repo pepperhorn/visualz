@@ -62,6 +62,7 @@ class Sources:
         self._wanted = None
         self._loading_generation = 0
         self.ready = {}
+        self._ready_key = None
         self.failed = (-1, {})
         self._cache = {}
         self.durations = {}
@@ -83,6 +84,12 @@ class Sources:
             size,
             fit,
         )
+
+    def ready_for(self, items, size, fit):
+        """Return only frames published for this complete decoder request."""
+        with self._condition:
+            key = self.request_key(items, size, fit)
+            return self.ready if self._ready_key == self._wanted == key else {}
 
     def request_failed(self, generation, items, size, fit):
         with self._condition:
@@ -218,6 +225,8 @@ class Sources:
                 items, size, fit, positions, generation = self._request
                 self._loading_generation = generation
                 self._request = None
+            cache_keys = {(item["asset"], size, fit) for item in items}
+            self._cache = {k: v for k, v in self._cache.items() if k in cache_keys}
             clip = next((item for item in items if item["type"] == "clip"), None)
             if clip is None or self._decode_key != (clip["asset"], size, fit):
                 self._close_decoder()
@@ -242,10 +251,11 @@ class Sources:
                 if generation != self._generation:
                     continue
                 keys = {item["asset"] for item in items}
-                self._cache = {k: v for k, v in self._cache.items() if k[0] in keys}
+                self._cache = {k: v for k, v in self._cache.items() if k in cache_keys}
                 self.durations = {k: v for k, v in self.durations.items() if k in keys}
                 self.dimensions = {k: v for k, v in self.dimensions.items() if k in keys}
                 self.ready = ready
+                self._ready_key = self.request_key(items, size, fit)
                 self.failed = (generation, failures)
                 self._condition.notify_all()
                 self._condition.wait_for(
