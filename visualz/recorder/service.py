@@ -195,33 +195,6 @@ class Recorder:
             self.failure_revision += 1
             self.error, self.state = str(error), "error"
 
-    def _audio_batch(self, data):
-        position, samples = data
-        blocks = [samples]
-        count, tasks, pending = len(samples), 1, None
-        limit = min(4096, max(1, self.capacity // 2))
-        deadline = time.monotonic() + 0.05
-        while count < limit and not self.abort_write.is_set():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            try:
-                item = self.queue.get(timeout=remaining)
-            except queue.Empty:
-                break
-            kind, following, _, _ = item
-            if (
-                kind != "audio"
-                or following[0] != position + count
-                or count + len(following[1]) > limit
-            ):
-                pending = item
-                break
-            blocks.append(following[1])
-            count += len(following[1])
-            tasks += 1
-        return (position, blocks), tasks, pending
-
     def _write_loop(self):
         take, drive, pending = None, None, None
         while True:
@@ -242,9 +215,8 @@ class Recorder:
                     drive = None
                 continue
             tasks = 1
+            audio_frames = len(data[1]) if kind == "audio" else 0
             try:
-                if kind == "audio":
-                    data, tasks, pending = self._audio_batch(data)
                 if kind == "quit":
                     return
                 if kind == "start":
@@ -266,10 +238,39 @@ class Recorder:
                     take.abort_event = self.abort_write
                     result["value"] = (take.name, take.take_id)
                 elif kind == "audio":
-                    position, blocks = data
-                    with self.lock:
-                        self.queued -= sum(len(block) for block in blocks)
+                    position, samples = data
+                    blocks = [samples]
+                    count = len(samples)
+                    deadline = time.monotonic() + 0.05
+                    while count < 4096 and not self.abort_write.is_set():
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        try:
+                            # Reserve a full source read in addition to the entire batch.
+                            if self.capacity < 4096 + getattr(self.source, "period", self.capacity):
+                                pending = self.queue.get_nowait()
+                            else:
+                                pending = self.queue.get(timeout=remaining)
+                        except queue.Empty:
+                            break
+                        following_kind, following, _, _ = pending
+                        if (
+                            following_kind != "audio"
+                            or following[0] != position + count
+                            or count + len(following[1]) > min(4096, self.capacity)
+                        ):
+                            break
+                        # Keep pending owned by this loop if append fails.
+                        blocks.append(following[1])
+                        tasks += 1
+                        audio_frames += len(following[1])
+                        count += len(following[1])
+                        pending = None
                     samples = np.concatenate(blocks) if tasks > 1 else blocks[0]
+                    with self.lock:
+                        self.queued -= audio_frames
+                    audio_frames = 0
                     if take and not self.abort_write.is_set():
                         take.gap(position - take.frames, self.source.channels)
                         take.write(samples)
@@ -306,10 +307,13 @@ class Recorder:
                     drive.close()
                     drive = None
             finally:
-                if event:
-                    event.set()
+                if audio_frames:
+                    with self.lock:
+                        self.queued -= audio_frames
                 for _ in range(tasks):
                     self.queue.task_done()
+                if event:
+                    event.set()
 
     def _finish_failed_take(self, take):
         try:

@@ -1273,20 +1273,53 @@ def test_segment_rotation_checks_space_before_creating_next_files(tmp_path):
         drive.close()
 
 
-def test_batch_allocation_failure_keeps_prefetched_stop_and_accounting(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fault", ["assembly", "append", "completion"])
+def test_batch_allocation_failure_keeps_prefetched_stop_and_accounting(tmp_path, monkeypatch, fault):
+    import inspect
     import threading
 
-    recorder = Recorder(SimCapture(channels=3, rate=44100), tmp_path, TestDrive)
+    failures = 0
     entered, release, stop_queued = threading.Event(), threading.Event(), threading.Event()
-    original_batch, original_put = recorder._audio_batch, recorder.queue.put
+    lines, first_line = inspect.getsourcelines(Recorder._write_loop)
+    start_line = next(
+        first_line + index for index, line in enumerate(lines) if "blocks = [samples]" in line
+    )
+    fault_line = next(
+        first_line + index for index, line in enumerate(lines)
+        if ("blocks.append(" if fault == "append" else "samples = np.concatenate(") in line
+    )
+
+    def trace(frame, event, arg):
+        nonlocal failures
+        if (
+            frame.f_code is Recorder._write_loop.__code__
+            and event == "line"
+            and frame.f_lineno == start_line
+            and not entered.is_set()
+        ):
+            entered.set()
+            assert release.wait(5)
+        if (
+            fault != "assembly"
+            and not failures
+            and frame.f_code is Recorder._write_loop.__code__
+            and event == "line"
+            and frame.f_lineno == fault_line
+            and len(frame.f_locals["blocks"]) >= 2
+        ):
+            pending = frame.f_locals["pending"]
+            assert pending[0] == ("audio" if fault == "append" else "stop")
+            failures += 1
+            raise MemoryError("injected batch allocation failure")
+        return trace
+
+    old_trace = threading.gettrace()
+    threading.settrace(trace)
+    recorder = Recorder(SimCapture(channels=3, rate=44100), tmp_path, TestDrive)
+    threading.settrace(old_trace)
+    original_put = recorder.queue.put
     original_concatenate = np.concatenate
     stopped, stop_items = [], []
-    failures = 0
-
-    def held_batch(data):
-        entered.set()
-        assert release.wait(5)
-        return original_batch(data)
 
     def put(item, *args, **kwargs):
         original_put(item, *args, **kwargs)
@@ -1296,13 +1329,12 @@ def test_batch_allocation_failure_keeps_prefetched_stop_and_accounting(tmp_path,
 
     def fail_once(blocks):
         nonlocal failures
-        if not failures:
+        if fault == "assembly" and not failures:
             failures += 1
             assert len(blocks) >= 2 and stop_queued.is_set()
             raise MemoryError("injected batch allocation failure")
         return original_concatenate(blocks)
 
-    monkeypatch.setattr(recorder, "_audio_batch", held_batch)
     monkeypatch.setattr(recorder.queue, "put", put)
     monkeypatch.setattr(np, "concatenate", fail_once)
     stopper = threading.Thread(target=lambda: stopped.append(recorder.stop()), daemon=True)
@@ -1310,6 +1342,7 @@ def test_batch_allocation_failure_keeps_prefetched_stop_and_accounting(tmp_path,
         recorder.record(channels=[1, 3])
         recorder.submit(np.ones((64, 3), np.int32))
         assert entered.wait(5)
+        recorder.submit(np.ones((64, 3), np.int32))
         recorder.submit(np.ones((64, 3), np.int32))
         stopper.start()
         assert stop_queued.wait(5)
@@ -1334,20 +1367,31 @@ def test_batch_allocation_failure_keeps_prefetched_stop_and_accounting(tmp_path,
         recorder.close()
 
 
-def test_paced_1024_frame_reads_fit_1500_frame_buffer(tmp_path):
+@pytest.mark.parametrize("partial", [None, 476, 477, 512, 750])
+@pytest.mark.parametrize("check_delay", [0, 1 / 234])
+def test_paced_reads_fit_1500_frame_buffer(tmp_path, partial, check_delay):
     import time
 
+    class PacedDrive(TestDrive):
+        def check_space(self, required_bytes=0):
+            if check_delay:
+                time.sleep(check_delay)
+            return super().check_space(required_bytes)
+
     recorder = Recorder(
-        SimCapture(channels=32, rate=44100), tmp_path, TestDrive, buffer_seconds=1500 / 44100
+        SimCapture(channels=32, rate=44100), tmp_path, PacedDrive, buffer_seconds=1500 / 44100
     )
-    signal = np.arange(24 * 1024 * 32, dtype=np.int32).reshape(-1, 32) << 8
+    counts = [1024] * 24 if partial is None else [partial, 1024] * 12
+    signal = np.arange(sum(counts) * 32, dtype=np.int32).reshape(-1, 32) << 8
     try:
         recorder.record(channels=[1, 3], bit_depth=24)
         assert recorder.capacity == 1500
         started = time.monotonic()
-        for index in range(24):
-            time.sleep(max(0, started + index * 1024 / 44100 - time.monotonic()))
-            recorder.submit(signal[index * 1024 : (index + 1) * 1024])
+        offset = 0
+        for count in counts:
+            time.sleep(max(0, started + offset / 44100 - time.monotonic()))
+            recorder.submit(signal[offset : offset + count])
+            offset += count
         before_stop = time.monotonic()
         status = recorder.stop()
         assert time.monotonic() - before_stop < 1

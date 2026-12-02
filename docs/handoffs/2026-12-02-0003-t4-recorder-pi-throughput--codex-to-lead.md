@@ -17,7 +17,7 @@ Reduce fragmented capture's writer overhead enough to keep a sparse take moving 
 
 ## What changed
 
-`Recorder` gathers adjacent queued audio for at most 50 ms and 4,096 frames (or half the configured buffer capacity when smaller). Gaps and commands end a batch. A deferred queue item retains its original order and task accounting. Capture continues independently; queued frames remain charged to the existing capacity while gathering. The temporary concatenation is limited to one 4,096-frame full-width block, about 512 KiB at 32 channels/S32. Existing overflow, backlog abort and take-ID guards remain in effect.
+`Recorder` gathers adjacent queued audio for at most 50 ms and 4,096 frames. A buffer too small for a complete batch plus the source's maximum read drains only already queued data. Unknown source bounds disable timed gathering. Gaps and commands end a batch. A deferred queue item retains its original order and task accounting. Capture continues independently; queued frames remain charged to the existing capacity while gathering. The temporary concatenation is limited to one 4,096-frame full-width block, about 512 KiB at 32 channels/S32. Existing overflow, backlog abort and take-ID guards remain in effect.
 
 `TakeWriter` limits each write iteration to 4,096 frames and checks identity/free space for that block's complete selected-channel byte count. The redundant initial check is removed on ordinary iterations. Segment rotation retains its space check before checkpointing and creating new files. Descriptor validation, UUID/mount checks, pinned FDs, periodic durable checkpoints and recovery are unchanged.
 
@@ -98,3 +98,30 @@ Orch-deslop: reviewed the R1 diff, test cleanup and handoff prose. No unrelated 
 ## R2 receiver ack
 
 Read `2094a1c:docs/handoffs/2026-12-02-0003-t4-recorder-throughput-review2--lead-to-codex.md` and R2 review. Replace hidden gather ownership with writer-loop ownership, cover append/completion faults as well as assembly failure, and remove timed waiting for small-buffer mixed partial/full reads. Preserve default throughput, storage gates and hardware boundaries. No changes outside recorder code/tests and this return.
+
+
+## R2 return
+
+Addressed [R2](https://github.com/pepperhorn/visualz/pull/20#pullrequestreview-6146750593) from reviewed head `565634d63c9eac43decf4707907130b906552e95`. R2 acknowledgement: `fa0a69f`. This section supersedes the R1 helper and half-capacity design above.
+
+Gathering now runs inside the writer loop. No helper owns dequeued audio or commands or must return ownership through an allocation. The loop retains `pending` immediately after each dequeue and through append. Only successful append and accounting commit that item to the batch. If append fails, the prefetched audio remains pending for the next iteration. Consumed frame charges and unfinished tasks are released in `finally` on any gather or assembly exception. A prefetched Stop remains available to the loop. Request events are signalled after task accounting completes.
+
+Three allocation regressions queue three 64-frame blocks and Stop. They inject a one-shot failure at list append after multiple dequeues, at batch completion with prefetched Stop (before array assembly), or inside NumPy concatenation. The gather-time faults use a writer-thread line trace with a barrier, so the queue ordering and fault location are deterministic. Each requires Stop to finish with the injected error, zero charged frames/unfinished tasks, a live writer and a successful later take. The obsolete helper-return allocation no longer exists.
+
+Timed gathering requires enough capacity for a complete 4,096-frame batch plus the source's maximum read. `NativeCapture.period` exposes the actual negotiated PCM read bound, matching the simulator's existing period attribute. An unknown source bound disables timed gathering. Smaller buffers use nonblocking queue draining, so a partial read never waits while occupying room needed for a full read. Default-buffer batching and all storage gates remain intact.
+
+The paced suite now covers 24 uniform 1,024-frame reads and 12 repetitions of 476/1,024, 477/1,024, 512/1,024 and 750/1,024 at 44.1 kHz, all with 1,500-frame capacity, both immediate and measured-class `1/234`-second checks. All ten cases require zero dropouts, exact selected-channel PCM and Stop under one second. Re-running the 512/1,024 cases against `565634d` reproduced 12 dropouts with both timings; the fix writes all 18,432 frames exactly.
+
+R2 final verification with the actual Bookworm binding (same commands above):
+
+```text
+ruff: All checks passed!
+fragmented 16-bit: 908 fragments, 13 checks, Stop 0.069s
+fragmented 24-bit: 908 fragments, 13 checks, Stop 0.074s
+recorder: 90 passed in 6.83s
+full Xvfb/Chromium: 418 passed, 1 warning in 88.33s (0:01:28)
+```
+
+No tests skipped. The warning remains the existing pygame `pkg_resources` deprecation. `git diff --check` passed.
+
+Orch-deslop: reviewed the owned code/test diff and return prose; removed the gather helper and its allocation-based ownership transfer, retained the two comments explaining pending ownership and read headroom, and added no unrelated cleanup. Re-ran Ruff, real Bookworm recorder tests and full Xvfb/Chromium after reviewing the final source-bound change. No hardware access or qualification. Next action remains independent review, then lead-operated hardware retest.
