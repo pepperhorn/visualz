@@ -18,11 +18,13 @@ Next ID: 0018
 | 0004 | X32 Rack support (X-USB card, S16 stage box): mixer profile and 32-track recording | specced | human: approve spec 0004 and answer its 3 open questions; plan and build follow 0002 and 0003 | — | — | — | — | — | [spec](../specs/0004-x32-support.md) | — | — | 2026-11-14 |
 
 
-| 0014 | Overlay font popup with live type samples | proposed | lead: spec font picker; shared web UI file now free | — | — | — | — | — | — | — | 2026-12-02 |
+| 0014 | Overlay font popup with live type samples | proposed | dependency 0018: shared web UI file | — | — | — | — | — | — | — | 2026-12-02 |
 
 | 0016 | Optional transparency for animated video logos | proposed | shared web UI work; then spec codec and reconversion path | — | — | — | — | — | — | — | — | 2026-12-02 |
 
 | 0017 | Align the phone UI with the Visualz mockups | merged | dependency 0014: font picker before T2 overlay editor | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0017-t1-phone-live-look | https://github.com/pepperhorn/visualz/pull/22 (T1 merged 804c646 and deployed) | /home/t3box/.t3/worktrees/visualz/t3-815b2c39-0dfe225b1e48d347 | 0017-t1-impl-r1 · 0017-t1-review-r1 · 0017-t1-fix-review-1 · 0017-t1-review-r2 · 0017-t1-fix-review-2 · 0017-t1-review-r3 · 0017-t1-layout-split · 0017-t1-review-layout-split · 0017-t1-fix-layout-review · 0017-t1-review-layout-r2 | [spec and audit](../specs/0017-phone-ui-mockup-alignment.md) | [plan](../plans/0017-phone-ui-mockup-alignment.md) | [T1](../handoffs/2026-12-02-0017-t1-phone-live-look--lead-to-codex.md) · [Layout split](../handoffs/2026-12-02-0017-t1-layout-only--lead-to-codex.md) · [T1 return](https://github.com/pepperhorn/visualz/blob/d8df6f4a80fc00dfcfe22d08002e323eb14e9d71/docs/handoffs/2026-12-02-0017-t1-phone-live-look--codex-to-lead.md) | 2026-12-02 |
+
+| 0018 | [quick] Flatten the Live Auto-cycle panel | dispatched | lead: dispatch 0018 | codex/gpt-6.1-sol | orch/0018-compact-auto-cycle | — | — | — | — | — | [dispatch](../handoffs/2026-12-02-0018-compact-auto-cycle--lead-to-codex.md) | 2026-12-02 |
 
 ## Done / closed
 
