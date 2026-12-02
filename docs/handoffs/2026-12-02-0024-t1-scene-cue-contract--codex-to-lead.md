@@ -6,7 +6,7 @@
 - Branch: `orch/0024-t1-scene-cue-contract`
 - Worktree: `/home/t3box/.t3/worktrees/visualz/t3-1a226212-8a732e14d31881b4`
 - Base: `15fe065` (includes approved dispatch); port 5441, no server left running.
-- PR: pending creation; final PR body records delivery head.
+- PR: https://github.com/pepperhorn/visualz/pull/30; final PR body records delivery head.
 - Implementation head: 7c68034746be79c04d4b0039c91b0de313ef6475
 
 ## Goal, scope and ownership
