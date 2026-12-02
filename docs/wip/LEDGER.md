@@ -19,11 +19,8 @@ Next ID: 0018
 
 
 | 0014 | Preview picker for styled choices (palette, font, assets, position) | dispatched | child 0014-impl-r1 | codex/gpt-6.1-sol | orch/0014-preview-picker | — | — | 0014-impl-r1 | [spec](../specs/0014-preview-picker.md) | [plan](../plans/0014-preview-picker.md) | [dispatch](../handoffs/2026-12-02-0014-preview-picker--lead-to-codex.md) | 2026-12-02 |
-
 | 0016 | Optional transparency for animated video logos | proposed | shared web UI work; then spec codec and reconversion path | — | — | — | — | — | — | — | — | 2026-12-02 |
-
 | 0017 | Align the phone UI with the Visualz mockups | merged | dependency 0014: font picker before T2 overlay editor | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0017-t1-phone-live-look | https://github.com/pepperhorn/visualz/pull/22 (T1 merged 804c646 and deployed) | /home/t3box/.t3/worktrees/visualz/t3-815b2c39-0dfe225b1e48d347 | 0017-t1-impl-r1 · 0017-t1-review-r1 · 0017-t1-fix-review-1 · 0017-t1-review-r2 · 0017-t1-fix-review-2 · 0017-t1-review-r3 · 0017-t1-layout-split · 0017-t1-review-layout-split · 0017-t1-fix-layout-review · 0017-t1-review-layout-r2 | [spec and audit](../specs/0017-phone-ui-mockup-alignment.md) | [plan](../plans/0017-phone-ui-mockup-alignment.md) | [T1](../handoffs/2026-12-02-0017-t1-phone-live-look--lead-to-codex.md) · [Layout split](../handoffs/2026-12-02-0017-t1-layout-only--lead-to-codex.md) · [T1 return](https://github.com/pepperhorn/visualz/blob/d8df6f4a80fc00dfcfe22d08002e323eb14e9d71/docs/handoffs/2026-12-02-0017-t1-phone-live-look--codex-to-lead.md) | 2026-12-02 |
-
 | 0024 | Scene builder and composable overlay layers | in-review | review 0024-t1-review-r1 | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0024-t1-scene-cue-contract | https://github.com/pepperhorn/visualz/pull/30 | /home/t3box/.t3/worktrees/visualz/t3-1a226212-8a732e14d31881b4 | 0024-t1-impl-r1 · 0024-t1-review-r1 | [spec](../specs/0024-scene-layers.md) | [plan](../plans/0024-scene-layers.md) | [T1](../handoffs/2026-12-02-0024-t1-scene-cue-contract--lead-to-codex.md) · [T1 return](https://github.com/pepperhorn/visualz/blob/ffbed3791ef3293bb3f13d3ab125c4ddd0fc93a7/docs/handoffs/2026-12-02-0024-t1-scene-cue-contract--codex-to-lead.md) | 2026-12-02 |
 
 ## Done / closed
