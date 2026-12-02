@@ -20,7 +20,7 @@ async def phone(api):
             browser = await p.chromium.launch()
         except playwright.Error:
             pytest.skip("Optional Playwright Chromium is not installed")
-        page = await browser.new_page(viewport={"width": 390, "height": 844})
+        page = await browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True)
         await page.add_init_script("""
             window.testSockets=[];
             const Original=WebSocket;
@@ -853,3 +853,264 @@ async def test_audio_channels_use_mixer_numbers_and_keep_stored_indexes(api, pho
     assert await right.input_value() == "32"
     assert store.get()["settings"]["audio"]["left_channel"] == 0
     assert store.get()["settings"]["audio"]["right_channel"] == 31
+
+
+async def test_fractional_gain_keyboard_precision_and_remote_sync(api, phone):
+    _, store = api
+    page = phone
+    await page.get_by_role("button", name="Audio", exact=True).click()
+    gain = page.get_by_role("slider", name="Gain slider", exact=True)
+    exact = page.get_by_label("Gain", exact=True)
+    output = exact.locator("xpath=../..").locator("output")
+    assert await output.text_content() == "1× (unity)"
+    assert await gain.get_attribute("aria-valuemax") == "32"
+    async with page.expect_response(
+        lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH"
+    ):
+        await gain.focus()
+        await gain.press("ArrowRight")
+    await saved(page)
+    assert store.get()["settings"]["audio"]["gain"] == 1.01
+    assert await exact.input_value() == "1.01"
+    assert await output.text_content() == "1.01×"
+    await gain.press("Tab")
+
+    # Exact entry keeps precision that is finer than the slider step.
+    await exact.fill("1.23456789")
+    await exact.press("Tab")
+    await saved(page)
+    assert store.get()["settings"]["audio"]["gain"] == 1.23456789
+    await page.reload()
+    await page.get_by_role("button", name="Audio", exact=True).click()
+    assert await exact.input_value() == "1.23456789"
+    assert await output.text_content() == "1.23456789×"
+    store.patch({"settings": {"audio": {"gain": 32}}})
+    await page.wait_for_function("document.querySelector('[aria-label=Gain]').value === '32'")
+    assert await gain.input_value() == "500"
+    assert await output.text_content() == "32×"
+    await exact.fill("1.3456789")
+    store.patch({"settings": {"audio": {"gain": 0, "smoothing": 0.7}}})
+    await page.wait_for_function("document.querySelector('[aria-label=Smoothing]').value === '0.7'")
+    assert await exact.input_value() == "1.3456789"
+    assert await output.text_content() == "1.3456789×"
+    await exact.press("Tab")
+    await saved(page)
+    assert store.get()["settings"]["audio"]["gain"] == 1.3456789
+    assert await page.get_by_label("Left channel", exact=True).get_attribute("type") == "number"
+    assert await page.get_by_role("slider", name="Left channel slider").count() == 0
+
+
+async def touch_slider(page, slider):
+    await slider.evaluate("n => n.scrollIntoView({block: 'center'})")
+    box = await slider.bounding_box()
+    cdp = await page.context.new_cdp_session(page)
+
+    async def touch(kind, fraction):
+        await cdp.send("Input.dispatchTouchEvent", {
+            "type": kind,
+            "touchPoints": [] if kind in ("touchEnd", "touchCancel") else [{
+                "x": box["x"] + 21 + (box["width"] - 42) * fraction,
+                "y": box["y"] + box["height"] / 2,
+            }],
+        })
+
+    return touch
+
+
+async def test_fractional_touch_drag_commits_once_and_preserves_draft(api, phone):
+    _, store = api
+    page = phone
+    await page.get_by_role("button", name="Audio", exact=True).click()
+    slider = page.get_by_role("slider", name="Gain slider", exact=True)
+    writes = []
+    page.on("request", lambda r: writes.append(r.post_data_json)
+            if r.method == "PATCH" and r.url.endswith("/api/state") else None)
+    touch = await touch_slider(page, slider)
+    await touch("touchStart", 0.2)
+    for fraction in (0.22, 0.24, 0.26):
+        await touch("touchMove", fraction)
+    await page.wait_for_function("document.querySelector('[aria-label=Gain]').value !== '1'")
+    draft = await page.get_by_label("Gain", exact=True).input_value()
+    assert float(draft) > 1
+    assert writes == []
+    store.patch({"settings": {"audio": {"gain": 7, "smoothing": 0.8}}})
+    await page.wait_for_function("document.querySelector('[aria-label=Smoothing]').value === '0.8'")
+    assert await page.get_by_label("Gain", exact=True).input_value() == draft
+    assert await slider.get_attribute("aria-valuetext") == draft + "×"
+    await touch("touchEnd", 0)
+    await saved(page)
+    assert writes == [{"settings": {"audio": {"gain": float(draft)}}}]
+    assert store.get()["settings"]["audio"]["gain"] == float(draft)
+    store.patch({"settings": {"audio": {"gain": 2}}})
+    await page.wait_for_function("document.querySelector('[aria-label=Gain]').value === '2'")
+    assert await slider.get_attribute("aria-valuetext") == "2×"
+
+    await touch("touchStart", 0.4)
+    await touch("touchMove", 0.65)
+    await page.wait_for_function("Number(document.querySelector('[aria-label=Gain]').value) > 2")
+    await touch("touchCancel", 0)
+    store.patch({"settings": {"audio": {"gain": 9, "smoothing": 0.9}}})
+    await page.wait_for_function("document.querySelector('[aria-label=Smoothing]').value === '0.9'")
+    assert await slider.get_attribute("aria-valuetext") == "9×"
+    await slider.press("Tab")
+    assert await slider.get_attribute("aria-valuetext") == "9×"
+    assert len(writes) == 1
+    assert store.get()["settings"]["audio"]["gain"] == 9
+    assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+async def test_fractional_collection_and_camera_controls(api, phone):
+    _, store = api
+    page = phone
+    await page.get_by_role("button", name="Overlays", exact=True).click()
+    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
+    dialog = page.get_by_role("dialog")
+    slider = dialog.get_by_role("slider", name="Duration slider", exact=True)
+    duration = dialog.get_by_label("Duration", exact=True)
+    await duration.fill("0.7")
+    assert await slider.get_attribute("aria-valuetext") == "0.7 s"
+    await duration.fill("31")
+    await duration.press("Tab")
+    assert await duration.input_value() == "0.4"
+    assert await slider.get_attribute("aria-valuetext") == "0.4 s"
+    assert store.get()["overlays"]["lower-third"]["animation"]["duration"] == 0.4
+    await slider.focus()
+    await slider.press("ArrowRight")
+    await slider.press("Tab")
+    await saved(page)
+    assert store.get()["overlays"]["lower-third"]["animation"]["duration"] == 0.5
+    await dialog.get_by_label("Size", exact=True).first.fill("12.345")
+    await dialog.get_by_label("Size", exact=True).first.press("Tab")
+    await saved(page)
+    assert store.get()["overlays"]["lower-third"]["texts"][0]["size"] == 12.345
+    await dialog.get_by_role("button", name="Close", exact=True).click()
+    await page.get_by_role("button", name="Scenes", exact=True).click()
+    page.once("dialog", lambda d: d.accept("Fractional scene"))
+    await page.get_by_role("button", name="Save current scene", exact=True).click()
+    await dialog.get_by_role("slider", name="Contrast slider", exact=True).focus()
+    await dialog.get_by_role("slider", name="Contrast slider", exact=True).press("ArrowRight")
+    await dialog.get_by_role("slider", name="Contrast slider", exact=True).press("Tab")
+    await saved(page)
+    assert next(iter(store.get()["scenes"].values()))["look"]["contrast"] == 1.01
+    await dialog.get_by_role("button", name="Close", exact=True).click()
+    await page.get_by_role("button", name="Assets", exact=True).click()
+    page.once("dialog", lambda d: d.accept("Fractional gallery"))
+    await page.get_by_role("button", name="New picture set", exact=True).click()
+    await dialog.get_by_role("slider", name="Amount slider", exact=True).wait_for()
+    trigger = dialog.get_by_label("Trigger", exact=True)
+    interval = dialog.get_by_role("slider", name="Interval slider", exact=True).first
+    await trigger.select_option('"beats"')
+    await saved(page)
+    assert await interval.get_attribute("aria-valuetext") == "30 beats"
+    ident = next(iter(store.get()["picture_sets"]))
+    touch = await touch_slider(page, interval)
+    await touch("touchStart", 0.3)
+    await touch("touchMove", 0.65)
+    assert await interval.get_attribute("aria-valuetext") != "30 beats"
+    store.patch({"picture_sets": {ident: {"trigger": "manual", "interval": 45}}})
+    await page.wait_for_function(
+        "JSON.parse(document.querySelector('#editor-fields [aria-label=Trigger]').value) === 'manual'"
+    )
+    await touch("touchCancel", 0)
+    await interval.press("Tab")
+    assert await interval.get_attribute("aria-valuetext") == "45"
+    assert store.get()["picture_sets"][ident]["interval"] == 45
+    store.runtime.publish_status("camera", {"present": True, "devices": []})
+    await page.locator("#camera-controls").wait_for(state="visible")
+    camera = dialog.locator("#camera-controls")
+    brightness = camera.get_by_role("slider", name="Brightness slider", exact=True)
+    await brightness.focus()
+    await brightness.press("ArrowLeft")
+    await brightness.press("Tab")
+    await saved(page)
+    assert next(iter(store.get()["picture_sets"].values()))["camera"]["brightness"] == -0.01
+    second = dict(
+        store.get()["picture_sets"][ident], id="camera", name="Camera ID gallery", trigger="beats"
+    )
+    store.patch({"picture_sets": {"camera": second}})
+    await dialog.get_by_role("button", name="Close", exact=True).click()
+    await page.get_by_role("heading", name="Camera ID gallery").locator("..").get_by_role(
+        "button", name="Edit", exact=True
+    ).click()
+    assert await interval.get_attribute("aria-valuetext") == "45 beats"
+    assert await camera.get_by_role("slider", name="Interval slider").get_attribute(
+        "aria-valuetext"
+    ) == "30 s"
+
+
+async def test_fractional_draft_reconciles_when_remote_reorder_rejects_it(api, phone):
+    _, store = api
+    page = phone
+    await page.get_by_role("button", name="Overlays", exact=True).click()
+    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
+    dialog = page.get_by_role("dialog")
+    exact = dialog.get_by_label("Size", exact=True).first
+    slider = dialog.get_by_role("slider", name="Size slider", exact=True).first
+    rows = list(reversed(store.get()["overlays"]["lower-third"]["texts"]))
+    writes = []
+    page.on("request", lambda r: writes.append(r.post_data_json)
+            if r.method == "PATCH" and r.url.endswith("/api/overlays/lower-third") else None)
+
+    await exact.fill("100.5")
+    store.patch({"overlays": {"lower-third": {"texts": rows}}})
+    await page.wait_for_function(
+        "document.querySelector('#editor-fields input[aria-label=Text]').value === '{{song}}'"
+    )
+    assert await exact.input_value() == "100.5"
+    await exact.press("Tab")
+    await dialog.locator("#editor-notice").get_by_text("The array changed", exact=False).wait_for()
+    assert await exact.input_value() == str(rows[0]["size"])
+    assert await slider.get_attribute("aria-valuetext") == f"{rows[0]['size']} px"
+    assert not writes
+    assert store.get()["overlays"]["lower-third"]["texts"] == rows
+
+
+@pytest.mark.parametrize("auto_cycle", [False, True], ids=["picture-set", "auto-cycle"])
+async def test_fractional_interval_release_rejects_remote_unit_change(api, phone, auto_cycle):
+    _, store = api
+    page = phone
+    if auto_cycle:
+        editor = page.locator("main")
+        endpoint = "/api/state"
+        location = ("settings", "auto_cycle")
+    else:
+        await page.get_by_role("button", name="Assets", exact=True).click()
+        page.once("dialog", lambda d: d.accept("Interval test"))
+        await page.get_by_role("button", name="New picture set", exact=True).click()
+        editor = page.get_by_role("dialog")
+        await editor.get_by_role("slider", name="Interval slider", exact=True).wait_for()
+        ident = next(iter(store.get()["picture_sets"]))
+        endpoint = f"/api/picture_sets/{ident}"
+        location = ("picture_sets", ident)
+
+    collection, key = location
+    trigger = editor.get_by_label("Trigger", exact=True)
+    slider = editor.get_by_role("slider", name="Interval slider", exact=True)
+    await trigger.select_option('"beats"')
+    await saved(page)
+    assert (await slider.get_attribute("aria-valuetext")).endswith(" beats")
+    if auto_cycle:
+        await hold_states(page)
+    touch = await touch_slider(page, slider)
+    writes = []
+    page.on("request", lambda r: writes.append(r.post_data_json)
+            if r.method == "PATCH" and r.url.endswith(endpoint) else None)
+    await touch("touchStart", 0.3)
+    await touch("touchMove", 0.65)
+    store.patch({collection: {key: {"trigger": "seconds", "interval": 75}}})
+    if not auto_cycle:
+        await page.wait_for_function(
+            "JSON.parse(document.querySelector('#editor-fields [aria-label=Trigger]').value) === 'seconds'"
+        )
+    assert (await slider.get_attribute("aria-valuetext")).endswith(" beats")
+    await touch("touchEnd", 0)
+    await page.get_by_text(
+        "Interval units changed while you were editing. Try again.", exact=True
+    ).and_(page.locator("#notice" if auto_cycle else "#editor-notice")).wait_for()
+    if auto_cycle:
+        await page.evaluate("window.releaseStates()")
+    await page.wait_for_function(
+        "document.querySelector('[aria-label=\"Interval slider\"]').getAttribute('aria-valuetext') === '75 s'"
+    )
+    assert not writes
+    assert store.get()[collection][key]["interval"] == 75
