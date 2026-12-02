@@ -1,5 +1,6 @@
 """Chromium layout and interaction checks for phone Live, Look and navigation."""
 
+import asyncio
 import os
 from pathlib import Path
 from zipfile import ZipFile
@@ -160,8 +161,6 @@ async def test_more_keyboard_pages_and_native_backup(api, screen, tmp_path):
 
 @pytest.mark.parametrize("delay", [0, 0.7])
 async def test_scene_cue_orders_dirty_input_and_later_edits(api, screen, delay):
-    import asyncio
-
     from playwright.async_api import expect
 
     page, _ = screen
@@ -257,3 +256,236 @@ async def test_selected_mode_has_distinct_keyboard_focus(screen):
     await page.keyboard.press("Tab")
     assert focused != await mode.evaluate(ring)
     await expect(mode).to_have_attribute("aria-pressed", "true")
+
+
+async def save_scene(page, name):
+    from playwright.async_api import expect
+
+    page.once("dialog", lambda d: d.accept(name))
+    await page.get_by_role("button", name="Save current scene", exact=True).click()
+    dialog = page.get_by_role("dialog")
+    await expect(dialog).to_be_visible()
+    await dialog.get_by_role("button", name="Close", exact=True).click()
+
+
+@pytest.mark.parametrize("destination", ["Live", "Scenes", "Assets", "Gallery"])
+async def test_cross_page_intent_order_and_independent_blackout(api, screen, destination):
+    from io import BytesIO
+
+    from PIL import Image
+    from playwright.async_api import expect
+
+    page, _ = screen
+    await page.get_by_role("button", name="Look", exact=True).click()
+    await save_scene(page, "Plasma cue")
+    plasma_id = next(iter(api[1].get()["scenes"]))
+    await page.get_by_role("button", name="Live", exact=True).click()
+    await page.get_by_role("button", name="prism", exact=True).click()
+    await expect(page.get_by_role("button", name="prism", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    await page.get_by_role("button", name="Look", exact=True).click()
+    await save_scene(page, "Prism cue")
+    prism_id = next(s["id"] for s in api[1].get()["scenes"].values() if s["name"] == "Prism cue")
+    if destination in ["Assets", "Gallery"]:
+        await page.get_by_role("button", name="Assets", exact=True).click()
+        if destination == "Assets":
+            image = BytesIO()
+            Image.new("RGB", (16, 16), "red").save(image, "PNG")
+            await page.get_by_label("Upload image", exact=True).set_input_files(
+                {"name": "order.png", "mimeType": "image/png", "buffer": image.getvalue()}
+            )
+            await page.get_by_role("heading", name="order.png", exact=True).wait_for()
+        else:
+            page.once("dialog", lambda d: d.accept("Ordered gallery"))
+            await page.get_by_role("button", name="New picture set", exact=True).click()
+            await page.get_by_role("dialog").get_by_role("button", name="Close", exact=True).click()
+        await page.get_by_role("button", name="Look", exact=True).click()
+    entered, release = asyncio.Event(), asyncio.Event()
+    recalled, selected = asyncio.Event(), asyncio.Event()
+    expected = {"Live": "prism", "Scenes": "prism", "Assets": "kaleido", "Gallery": "gallery"}[
+        destination
+    ]
+
+    def response_seen(response):
+        request = response.request
+        if request.method == "POST" and request.url.endswith(f"/api/scenes/{plasma_id}/live"):
+            recalled.set()
+        if destination == "Scenes":
+            if request.method == "POST" and request.url.endswith(f"/api/scenes/{prism_id}/live"):
+                selected.set()
+        elif request.method == "PATCH" and request.url.endswith("/api/state"):
+            if request.post_data_json.get("settings", {}).get("mode") == expected:
+                selected.set()
+
+    async def held_read(route):
+        if route.request.method == "GET":
+            entered.set()
+            await release.wait()
+        await route.continue_()
+
+    page.on("response", response_seen)
+    await page.route("**/api/state", held_read)
+    await page.locator("main").get_by_label("Brightness", exact=True).fill("1.77")
+    await page.get_by_role("button", name="Plasma cue", exact=True).click()
+    await asyncio.wait_for(entered.wait(), 5)
+    await page.get_by_role(
+        "button", name="Assets" if destination == "Gallery" else destination, exact=True
+    ).click()
+    if destination == "Live":
+        await page.get_by_role("button", name="prism", exact=True).click()
+    elif destination == "Scenes":
+        await (
+            page.locator(".card")
+            .filter(has=page.get_by_role("heading", name="Prism cue", exact=True))
+            .get_by_role("button", name="Take live", exact=True)
+            .click()
+        )
+    else:
+        await page.get_by_role(
+            "button",
+            name="Use as kaleido source" if destination == "Assets" else "Use in gallery",
+            exact=True,
+        ).click()
+    async with page.expect_response(
+        lambda r: (
+            r.request.method == "PATCH"
+            and r.url.endswith("/api/state")
+            and "blackout" in r.request.post_data_json.get("settings", {})
+        )
+    ):
+        await page.get_by_role("button", name="Blackout", exact=True).click()
+    assert api[1].get()["settings"]["blackout"]["enabled"]
+    release.set()
+    await asyncio.wait_for(asyncio.gather(recalled.wait(), selected.wait()), 5)
+    assert api[1].get()["settings"]["mode"] == expected
+    if destination == "Assets":
+        assert (
+            api[1].get()["settings"]["source_asset"]
+            == next(iter(api[1].get()["assets"].values()))["path"]
+        )
+    if destination == "Gallery":
+        assert api[1].get()["settings"]["picture_set"] == next(iter(api[1].get()["picture_sets"]))
+    await page.unroute("**/api/state", held_read)
+    await page.get_by_role("button", name="Live", exact=True).click()
+    await expect(page.get_by_role("button", name=expected, exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    assert api[1].get()["settings"]["blackout"]["enabled"]
+
+
+@pytest.mark.parametrize("capture", ["Look", "Scenes", "System"])
+async def test_capture_waits_for_held_recall_committed_payload(api, screen, capture, tmp_path):
+    import json
+
+    from playwright.async_api import expect
+
+    page, _ = screen
+    await page.get_by_role("button", name="Look", exact=True).click()
+    await save_scene(page, "Pixel cue")
+    await page.get_by_role("button", name="Off", exact=True).click()
+    await expect(page.get_by_role("button", name="Off", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    scene_id = next(iter(api[1].get()["scenes"]))
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def held_cue(route):
+        entered.set()
+        await release.wait()
+        await route.continue_()
+
+    await page.route(f"**/api/scenes/{scene_id}/live", held_cue)
+    await page.get_by_role("button", name="Pixel cue", exact=True).click()
+    await asyncio.wait_for(entered.wait(), 5)
+    await page.get_by_role("button", name=capture, exact=True).click()
+    if capture == "System":
+        async with page.expect_download() as pending:
+            await page.get_by_role("button", name="Download backup ZIP", exact=True).click()
+            await page.get_by_role("button", name="Blackout", exact=True).click()
+            await expect(
+                page.get_by_role("button", name="Restore stage", exact=True)
+            ).to_be_visible()
+            release.set()
+        download = await pending.value
+        target = tmp_path / "ordered.zip"
+        await download.save_as(target)
+        with ZipFile(target) as archive:
+            captured = json.loads(archive.read("state.json"))["settings"]
+    else:
+        page.once("dialog", lambda d: d.accept("Captured after cue"))
+        await page.get_by_role("button", name="Save current scene", exact=True).click()
+        release.set()
+        await expect(page.get_by_role("dialog")).to_be_visible()
+        captured = next(
+            s for s in api[1].get()["scenes"].values() if s["name"] == "Captured after cue"
+        )
+    for key in ["mode", "modes", "look", "picture_set", "source_asset"]:
+        assert captured[key] == api[1].get()["scenes"][scene_id][key]
+    assert captured["look"]["style"] == "pixel"
+
+
+@pytest.mark.parametrize("collection", ["scenes", "picture_sets"])
+async def test_recall_precedes_later_resource_delete(api, screen, collection):
+    from playwright.async_api import expect
+
+    page, _ = screen
+    if collection == "picture_sets":
+        await page.get_by_role("button", name="Assets", exact=True).click()
+        page.once("dialog", lambda d: d.accept("Delete after cue"))
+        await page.get_by_role("button", name="New picture set", exact=True).click()
+        await page.get_by_role("dialog").get_by_role("button", name="Close", exact=True).click()
+        await page.get_by_role("button", name="Use in gallery", exact=True).click()
+        await page.get_by_role("button", name="Live", exact=True).click()
+        await expect(page.get_by_role("button", name="gallery", exact=True)).to_have_attribute(
+            "aria-pressed", "true"
+        )
+    await page.get_by_role("button", name="Look", exact=True).click()
+    await save_scene(page, "Delete after cue")
+    scene_id = next(iter(api[1].get()["scenes"]))
+    resource_id = next(iter(api[1].get()[collection]))
+    entered, release = asyncio.Event(), asyncio.Event()
+    cue_done, delete_done = asyncio.Event(), asyncio.Event()
+    operations = []
+
+    async def hold_read(route):
+        if route.request.method == "GET":
+            entered.set()
+            await release.wait()
+        await route.continue_()
+
+    def response_seen(response):
+        if response.request.method == "POST" and response.url.endswith(
+            f"/api/scenes/{scene_id}/live"
+        ):
+            operations.append(("cue", response.status))
+            cue_done.set()
+        if response.request.method == "DELETE" and response.url.endswith(
+            f"/api/{collection}/{resource_id}"
+        ):
+            operations.append(("delete", response.status))
+            delete_done.set()
+
+    page.on("response", response_seen)
+    await page.route("**/api/state", hold_read)
+    await page.locator("main").get_by_label("Brightness", exact=True).fill("1.77")
+    await page.get_by_role("button", name="Delete after cue", exact=True).click()
+    await asyncio.wait_for(entered.wait(), 5)
+    await page.get_by_role(
+        "button", name="Scenes" if collection == "scenes" else "Assets", exact=True
+    ).click()
+    page.once("dialog", lambda d: d.accept())
+    await (
+        page.locator(".card")
+        .filter(has=page.get_by_role("heading", name="Delete after cue", exact=True))
+        .get_by_role("button", name="Delete", exact=True)
+        .click()
+    )
+    release.set()
+    await asyncio.wait_for(asyncio.gather(cue_done.wait(), delete_done.wait()), 5)
+    assert operations == [("cue", 200), ("delete", 200)]
+    assert resource_id not in api[1].get()[collection]
+    if collection == "picture_sets":
+        assert api[1].get()["settings"]["picture_set"] is None
+        assert api[1].get()["scenes"][scene_id]["picture_set"] is None
+    await page.unroute("**/api/state", hold_read)

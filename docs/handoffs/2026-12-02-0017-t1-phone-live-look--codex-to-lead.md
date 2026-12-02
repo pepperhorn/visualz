@@ -37,7 +37,7 @@ Implement A1–A3 and A5 for phone navigation, Live and Look. Owned files are `w
 .venv/bin/ruff check .
 xvfb-run -a .venv/bin/pytest -q
 git diff --check
-# Reproduce the 20 layout tests and six screenshots:
+# Reproduce the 47 layout tests and six screenshots:
 VISUALZ_LAYOUT_ARTIFACTS=/tmp/visualz-0017-layout xvfb-run -a .venv/bin/pytest tests/web/test_phone_layout.py -q
 ```
 
@@ -96,3 +96,39 @@ git diff --check: clean
 Post-cleanup log: `/tmp/visualz-0017-r1-verified.log`. The sole warning is the existing pygame/pkg_resources deprecation. Refreshed Live/Look screenshots are in `/tmp/visualz-0017-r1-layout/`.
 
 No Pi access, deployment, merge, watch or child work. Independent exact-head re-review is next. Short-phone and queue tests provide an auditable reproduction; screenshot generation remains available through `VISUALZ_LAYOUT_ARTIFACTS`.
+
+## R2 review fixes and entry-point audit
+
+Addressed [review 6147151442](https://github.com/pepperhorn/visualz/pull/22#pullrequestreview-6147151442) on `bd44a3e29f05111a243561a81b280c0bfbc41a04`. Scope and ownership remain T1.
+
+R1 ordered Look fields and recalls, but direct shortcuts and captures still bypassed that ordering. The shared `orderedAction` helper now appends related work synchronously to the existing save tail. Capture reads committed state inside the queue, rather than copying optimistic local state before earlier work finishes.
+
+| Entry point audited | Result |
+|---|---|
+| Schema fields, including Look, mode parameters, source selection and saved scene/picture-set edits | Already use the existing ordered `edit` path; unit guards, draft protection and failure handling remain intact. |
+| Live mode, Assets “Use as kaleido source”, picture-set “Use in gallery” | Settings patches touching `mode`, `modes`, `look`, `picture_set` or `source_asset` now use the shared ordering path. |
+| Look scene buttons and Scenes “Take live” | Both use ordered `recallScene`; connection guard and authoritative refresh invalidation remain. |
+| Scene and picture-set deletion | Ordered after earlier work. Picture-set deletion clears current and saved `picture_set` references on the server, so it belongs with these writes. Scene deletion must not remove a cue before an earlier recall executes. |
+| Save current scene in Look and Scenes | Both call the same create function. Inside the queue it fetches `/api/state`, copies all five scene-owned fields, and commits the new scene before later queued edits. |
+| System backup ZIP | Queues native download initiation after earlier actions, with waiting feedback. The transfer itself does not hold the queue. It still uses the iframe download and can use HTTP if the websocket is disconnected. |
+| Overlay export | Exports the stored overlay template and its assets; it does not capture scene-owned settings. Existing native link remains unchanged. |
+| Blackout, overlay Previous/Next/Clear and toggles, gallery Previous/Next, camera capture/delete, refresh/reload/restart commands | Keep their existing independent transport paths. Blackout patches do not touch scene-owned fields and bypass the ordering queue. Camera snapshots capture images, not a copy of the scene settings. |
+| Uploads, asset deletion and non-scene template creation | Existing paths retained. Asset deletion rejects referenced assets; it does not silently rewrite scene-owned settings. |
+
+### R2 regression evidence
+
+- Pre-fix probes reproduced a later Prism selection being overwritten by the older Plasma cue, and a stored scene copy containing Off instead of Pixel. Logs: `/tmp/visualz-0017-r2-reproduce.log` and `/tmp/visualz-0017-r2-capture-reproduce.log`.
+- Cross-page tests hold state reads after dirty Brightness, queue a scene, then choose Live Prism, Scenes Take live, an asset source, or a gallery set. They await both operations and inspect committed settings and references. Blackout commits while the read is still held.
+- Capture tests hold recall, then use Save current scene from Look or Scenes, or System backup. They inspect the actual stored scene or ZIP payload for all five scene-owned fields. Backup capture also checks Blackout before releasing the cue.
+- Resource deletion tests hold state reads before recall and verify cue POST 200 precedes DELETE 200; picture-set references are cleared in settings and the stored scene.
+- R1's dirty-input ordering, later edit, short-phone hit-testing and focus-ring regressions remain present. New R2 probes passed all 27 cases before final full verification.
+
+Full pre-cleanup run passed 468 tests in 205.70 s with the existing pygame warning; the six deletion cases passed separately in 9.37 s. Orch-deslop removed repeated local asyncio imports and an unnecessary async callback, then aligned formatting. Post-cleanup full verification:
+
+```text
+.venv/bin/ruff check .: All checks passed!
+xvfb-run -a .venv/bin/pytest -q: 474 passed, 1 warning in 213.49s (0:03:33)
+git diff --check: clean
+```
+
+The warning is the existing pygame/pkg_resources deprecation. Log: `/tmp/visualz-0017-r2-verified.log`. Refreshed screenshots: `/tmp/visualz-0017-r2-layout/`. All 47 layout cases, including all R1 regressions and 27 R2 probes, are included in this full run. Independent exact-head re-review remains the next step. No backend, API, schema, editor overhaul, Pi, deployment, merge, watch or child work.

@@ -1095,8 +1095,16 @@
           return settled;
         }
         const setField = (path, value) => edit(path, () => value);
+        const sceneFields = [
+          "mode", "modes", "look", "picture_set", "source_asset",
+        ];
+        function orderedAction(action) {
+          const work = saveTail.then(action);
+          saveTail = work.catch(() => {});
+          return work;
+        }
         function recallScene(id) {
-          const work = saveTail.then(async () => {
+          return orderedAction(async () => {
             if (!connected)
               throw Error("Stage disconnected. Changes were not sent.");
             mutationGeneration++;
@@ -1107,19 +1115,22 @@
               queueMicrotask(refreshProtected);
             }
           });
-          saveTail = work.catch(() => {});
-          return work;
         }
-        async function patch(value) {
-          if (!connected)
-            throw Error("Stage disconnected. Changes were not sent.");
-          mutationGeneration++;
-          try {
-            await client.patch(value);
-          } finally {
+        function patch(value) {
+          const apply = async () => {
+            if (!connected)
+              throw Error("Stage disconnected. Changes were not sent.");
             mutationGeneration++;
-            queueMicrotask(refreshProtected);
-          }
+            try {
+              await client.patch(value);
+            } finally {
+              mutationGeneration++;
+              queueMicrotask(refreshProtected);
+            }
+          };
+          return sceneFields.some((key) => key in value.settings)
+            ? orderedAction(apply)
+            : apply();
         }
         function receive(value) {
           invalidationGeneration++;
@@ -2178,9 +2189,14 @@
               button("Download backup ZIP", () => {
                 if (noticeSource === "backup") dismissNotice();
                 showBackupMessage(
-                  "Download requested. Check your browser’s downloads for progress or transfer errors. If another backup is running, wait for it to finish before retrying.",
+                  "Waiting for earlier changes before requesting download…",
                 );
-                $("backup-download").src = "/control/backup.zip";
+                return orderedAction(() => {
+                  showBackupMessage(
+                    "Download requested. Check your browser’s downloads for progress or transfer errors. If another backup is running, wait for it to finish before retrying.",
+                  );
+                  $("backup-download").src = "/control/backup.zip";
+                });
               }),
               backupStatus,
             );
@@ -2223,16 +2239,6 @@
               repeat_minutes: 0,
             };
           }
-          if (collection === "scenes") {
-            const s = state.settings;
-            Object.assign(value, {
-              mode: s.mode,
-              look: copy(s.look),
-              modes: copy(s.modes),
-              picture_set: s.picture_set,
-              source_asset: s.source_asset,
-            });
-          }
           if (collection === "picture_sets") {
             Object.assign(value, { interval: 30, amount: 0.5 });
             Object.assign(value.camera, {
@@ -2242,10 +2248,18 @@
               brightness: 0,
             });
           }
-          await client.request("/api/" + collection, "POST", value);
-          state[collection][value.id] = value;
-          openEditor(collection, value.id);
-          render();
+          const commit = async () => {
+            if (collection === "scenes") {
+              const latest = await client.request("/api/state");
+              for (const key of sceneFields)
+                value[key] = copy(latest.settings[key]);
+            }
+            await client.request("/api/" + collection, "POST", value);
+            state[collection][value.id] = value;
+            openEditor(collection, value.id);
+            render();
+          };
+          return collection === "scenes" ? orderedAction(commit) : commit();
         }
         function collectionList(parent, collection) {
           const list = el("div", undefined, "list");
@@ -2256,7 +2270,9 @@
             if (collection !== "picture_sets")
               row.append(
                 button("Take live", () =>
-                  client.request(`/api/${collection}/${value.id}/live`, "POST"),
+                  collection === "scenes"
+                    ? recallScene(value.id)
+                    : client.request(`/api/${collection}/${value.id}/live`, "POST"),
                 ),
               );
             else
@@ -2269,12 +2285,13 @@
               );
             row.append(
               button("Edit", () => openEditor(collection, value.id)),
-              button("Delete", async () => {
+              button("Delete", () => {
                 if (confirm("Delete " + value.name + "?"))
-                  await client.request(
-                    `/api/${collection}/${value.id}`,
-                    "DELETE",
-                  );
+                  return ["scenes", "picture_sets"].includes(collection)
+                    ? orderedAction(() =>
+                        client.request(`/api/${collection}/${value.id}`, "DELETE"),
+                      )
+                    : client.request(`/api/${collection}/${value.id}`, "DELETE");
               }),
             );
             if (collection === "overlays") {
