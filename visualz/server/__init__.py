@@ -452,6 +452,20 @@ def create_app(store, telemetry=None, web_dir=None):
     async def asset_file(request):
         return web.FileResponse(checked_path(root, "assets/" + request.match_info["path"]))
 
+    async def bundled_font(request):
+        fonts = Path(__file__).resolve().parents[1] / "fonts"
+        relative = Path(request.match_info["path"])
+        if relative.is_absolute() or ".." in relative.parts:
+            raise web.HTTPNotFound()
+        path = (fonts / relative).resolve()
+        if (
+            not path.is_relative_to(fonts)
+            or path.suffix != ".ttf"
+            or not path.is_file()
+        ):
+            raise web.HTTPNotFound()
+        return web.FileResponse(path, headers={"Content-Type": "font/ttf"})
+
     async def schemas(request):
         return web.json_response(SCHEMAS)
 
@@ -492,6 +506,7 @@ def create_app(store, telemetry=None, web_dir=None):
             app.router.add_route(method, "/api/{section:" + name + "}", section)
     for method in ("GET", "POST"):
         app.router.add_route(method, "/api/{collection}", collection)
+    app.router.add_get("/fonts/{path:.*}", bundled_font)
     app.router.add_get("/assets/{path:.*}", asset_file)
     app.router.add_get("/", index)
     app.router.add_get("/control", index)

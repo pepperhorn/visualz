@@ -1,0 +1,67 @@
+# Handoff: 0014 — Preview picker for styled choices (codex → lead)
+
+- **Date:** 2026-12-02
+- **Type:** return
+- **Ledger:** 0014 · **Spec:** [0014-preview-picker](../specs/0014-preview-picker.md) · **Plan:** [T1](../plans/0014-preview-picker.md)
+- **Branch:** orch/0014-preview-picker
+- **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-f03ec664-1d33b90253d92fc1
+- **PR:** pending creation after verification
+- **Base commit:** 7516220a2d47a5fc0efe846d2bf01e2a91cf2c34 (dispatch documentation)
+- **Port:** 5340 (not used; browser tests use isolated test servers)
+- **Status:** closed
+
+## Goal
+Show styled choices before committing them through the existing save path. Palette, font, uploaded font, media asset, text position and logo corner fields now share a preview picker.
+
+## Context you need
+- [Specification and acceptance criteria](../specs/0014-preview-picker.md)
+- [Plan](../plans/0014-preview-picker.md)
+- [Dispatch and acknowledgement](2026-12-02-0014-preview-picker--lead-to-codex.md)
+
+## Scope
+- **In:** the reusable picker, local font previews and font route, browser and server tests, screenshots.
+- **Out:** schema, state, renderer, recorder, deployment, mode and animation previews, dependencies.
+- **Files owned:** `web/index.html`; font handler and route in `visualz/server/__init__.py`; `tests/web/test_preview_picker.py`; `tests/server/test_font_route.py`; the 0014 handoffs and their screenshot evidence.
+- **Existing tests adapted:** `tests/web/test_asset_library.py`, `test_browser.py`, `test_phone_layout.py`, `test_review_regressions.py`. Changes replace native select operations and option inspection for migrated fields with picker operations. Their original assertions remain.
+
+## Acceptance criteria
+- [x] AC1: styled fields use the picker through `inputField`; other enums keep native selects.
+- [x] AC2: swatches, actual bundled/uploaded type samples, lazy still thumbnails, media badges and position diagrams.
+- [x] AC3: existing save closure and authored array context preserve saved values; reload and cancellation covered.
+- [x] AC4: listbox/option semantics, selected mark, keyboard navigation, Enter/Space and Escape, focus restoration.
+- [x] AC5: bottom sheets at 360/412 px and a bounded desktop popover; current option stays visible with a separate list scroll area.
+- [x] AC6: palette and font broadcasts update selection without closing the popup or losing filter focus/text.
+- [x] AC7: bundled TTF files only, resolved path containment, explicit dot-segment rejection, traversal/non-font rejection; browser tests reject external requests.
+- [x] AC8: Ruff and all 561 Chromium/Xvfb tests pass.
+
+## Verify with
+```bash
+.venv/bin/ruff check . && xvfb-run -a .venv/bin/pytest -q
+```
+Xvfb supplies the display needed by the renderer tests. Playwright Chromium is installed in this worktree's dev environment.
+
+## Known gotchas / decisions already made
+GBrain pages read: `projects/visualz-live-palettes-pr-25`, `projects/visualz-asset-names-pr-27`, `projects/visualz-phone-layout-pr-22`, `projects/visualz-web-controls-pr-9`.
+
+## Open questions
+None.
+
+## Return
+- **Outcome:** done. Draft PR creation follows this commit.
+- **What changed:** shared popup with search for lists longer than eight options, phone sheet/desktop popover, keyboard and cancellation controls, unavailable option handling, preserved broadcasts and authored saves. Local FontFace loading starts only for mounted font triggers or an opened picker. Read-only `/fonts/{path}` serves packaged TTFs.
+- **Verification output:**
+  ```text
+  $ .venv/bin/ruff check . && xvfb-run -a .venv/bin/pytest -q
+  All checks passed!
+  561 passed, 1 warning in 291.83s (0:04:51)
+  ```
+  Saved exit status: 0. Before cleanup: 559 passed. Focused checks after cleanup: 15 passed.
+- **Decisions made:** use a second modal dialog for the picker so it can appear above the existing editor dialog. Keep it outside the reconciled form and reconcile its option list separately. Capture the array context when opening; supply it to the same save closure when selecting. Resolve font paths and check containment rather than exposing the whole font directory as static content. Keep the filter and close control outside the list scroll area.
+- **What was tried:** initial tests found select-specific test APIs, duplicate accessible labels, checkmark text in option names and a closed-font trigger loading gap; all were corrected. Foreground full runs were terminated before a summary; tracked runs save their exit status. An unavailable font exercises disabled current values because Store rejects dangling media references.
+- **Deslop:** removed unused popup configuration state, clarified font fallback samples, replaced a selection glyph with a CSS dot, and reviewed the diff and prose. Ruff and all 561 tests passed after cleanup.
+- **Out-of-scope issues found:** none.
+- **Follow-ups:** independent review and lead merge decision. Deploy HTML with the new server route; an HTML-only update cannot serve bundled font previews. No deployment performed.
+- **For GBrain (lead to promote):** mounted picker triggers must copy their configuration during reconciliation. The popup uses a separate modal layer to work above the overlay editor; FontFace loads are cached and fallback samples are labelled as such until loaded.
+
+## Screenshots
+Palette, font and asset sheets/popovers at 360 px and 1280 px are in `0014-preview-picker-screenshots/`, linked from the PR body. The browser test reproduces them under `/tmp/0014-screenshots/`.

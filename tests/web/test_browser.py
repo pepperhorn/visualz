@@ -61,7 +61,8 @@ async def test_phone_editors_sync_camera_and_reconnect(api):
         async with page.expect_response(
             lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH"
         ):
-            await page.get_by_label("Palette", exact=True).select_option('"Custom"')
+            await page.get_by_label("Palette", exact=True).click()
+            await page.get_by_role("option", name="Custom", exact=True).click()
         assert store.get()["settings"]["look"]["palette"] == "Custom"
         await page.get_by_role("button", name="Overlays", exact=True).click()
         await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
