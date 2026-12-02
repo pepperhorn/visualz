@@ -246,3 +246,169 @@ async def test_reconnected_pending_look_edit_is_not_dispatched_and_transport_sta
     await expect(page.locator("#notice")).to_contain_text("Scene or connection changed")
     assert not any("look" in patch.get("settings", {}) for patch in patches)
     assert api[1].get()["settings"]["look"]["brightness"] == 1
+
+
+async def seed_cues(api, pages):
+    from playwright.async_api import expect
+
+    for identity, mode in (("current", "plasma"), ("intended", "plasma"), ("remote", "liquid")):
+        scene = dict(id=identity, name=identity.title(), mode=mode, modes={},
+                     look=defaults()["settings"]["look"])
+        assert (await api[0].post("/api/scenes", json=scene)).status == 201
+    for page in pages:
+        await expect(page.get_by_label("Live scene").locator('option[value="remote"]')).to_have_count(1)
+
+
+async def take(page, identity):
+    await page.get_by_label("Live scene").select_option(identity)
+    await page.get_by_role("button", name="Recall scene", exact=True).click()
+
+
+async def browser_turn(page):
+    # Drain fetch continuations after a held response completes, before assertions.
+    await page.evaluate("new Promise(resolve => setTimeout(resolve, 0))")
+
+
+async def test_pending_scene_target_survives_remote_recall(api, scene_pages):
+    from playwright.async_api import expect
+
+    first, second = scene_pages
+    await seed_cues(api, scene_pages)
+    await take(second, "current")
+    await expect(first.get_by_text("On air: Current", exact=True)).to_be_visible()
+    await first.get_by_label("Live scene").select_option("intended")
+    await take(second, "remote")
+    await expect(first.get_by_text("On air: Remote", exact=True)).to_be_visible()
+    await expect(first.get_by_label("Live scene")).to_have_value("intended")
+    await first.get_by_role("button", name="Recall scene", exact=True).click()
+    await expect(second.get_by_text("On air: Intended", exact=True)).to_be_visible()
+    assert api[1].get()["active_scene"] == "intended"
+    assert api[1].get()["live_scene"]["generation"] == 3
+
+
+@pytest.mark.parametrize("reconnect", [False, True])
+async def test_late_recall_response_cannot_replace_socket_state(api, scene_pages, reconnect):
+    from playwright.async_api import expect
+
+    first, second = scene_pages
+    await seed_cues(api, scene_pages)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed_response(route):
+        response = await route.fetch()
+        assert response.status == 200
+        entered.set()
+        await release.wait()
+        await route.fulfill(response=response)
+
+    await first.route("**/api/scenes/current/live", delayed_response)
+    await take(first, "current")
+    await entered.wait()
+    await expect(first.get_by_text("On air: Current", exact=True)).to_be_visible()
+    await take(second, "remote")
+    await expect(first.get_by_text("On air: Remote", exact=True)).to_be_visible()
+    if reconnect:
+        await first.evaluate("sockets.at(-1).close()")
+        await first.get_by_text("○ Reconnecting…", exact=True).wait_for()
+        await first.get_by_text("● Connected", exact=True).wait_for()
+        # Messages queued on a replaced socket cannot become the authority again.
+        stale = deepcopy(api[1].get())
+        stale["active_scene"] = "current"
+        stale["live_scene"]["generation"] = 1
+        stale["settings"]["mode"] = "plasma"
+        await first.evaluate("value => sockets[0].dispatchEvent(new MessageEvent('message', {data: JSON.stringify({type:'state', state:value})}))", stale)
+    async with first.expect_response("**/api/scenes/current/live") as completed:
+        release.set()
+    await (await completed.value).finished()
+    await browser_turn(first)
+    await expect(first.get_by_text("On air: Remote", exact=True)).to_be_visible()
+    await expect(first.locator('[data-mode="liquid"]')).to_have_attribute("aria-pressed", "true")
+    # The pending target is still Current and the next explicit recall uses generation 2.
+    await first.get_by_role("button", name="Recall scene", exact=True).click()
+    await expect(second.get_by_text("On air: Current", exact=True)).to_be_visible()
+    assert api[1].get()["live_scene"]["generation"] == 3
+
+
+@pytest.mark.parametrize("reconnect", [False, True])
+async def test_state_read_during_save_cannot_publish_over_new_cue(api, scene_pages, reconnect):
+    from playwright.async_api import expect
+
+    first, second = scene_pages
+    await seed_cues(api, scene_pages)
+    c = await new_draft(first)
+    entered, release, delivered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    held = False
+
+    async def delayed_read(route):
+        nonlocal held
+        if route.request.method != "GET" or held:
+            await route.continue_()
+            return
+        held = True
+        response = await route.fetch()
+        assert (await response.json())["live_scene"]["generation"] == 0
+        entered.set()
+        await release.wait()
+        await route.fulfill(response=response)
+        delivered.set()
+
+    await first.route("**/api/state", delayed_read)
+    await c.get_by_role("button", name="Save scene", exact=True).click()
+    await entered.wait()
+    # Saving needs only its scene response; it must not wait for a live-state GET.
+    await c.get_by_role("button", name="Update scene", exact=True).wait_for()
+    await take(second, "remote")
+    if reconnect:
+        await first.evaluate("sockets.at(-1).close()")
+        await first.get_by_text("○ Reconnecting…", exact=True).wait_for()
+        await first.get_by_text("● Connected", exact=True).wait_for()
+    release.set()
+    await delivered.wait()
+    await browser_turn(first)
+    await first.unroute("**/api/state")
+    await first.get_by_role("button", name="Live", exact=True).click()
+    await expect(first.get_by_text("On air: Remote", exact=True)).to_be_visible()
+    await expect(first.locator('[data-mode="liquid"]')).to_have_attribute("aria-pressed", "true")
+    await first.get_by_role("button", name="Recall scene", exact=True).click()
+    await expect(second.get_by_text("On air: Remote", exact=True)).to_be_visible()
+    assert api[1].get()["live_scene"]["generation"] == 2
+
+
+async def test_stale_draft_conflict_keeps_edits_and_reload_is_explicit(api, scene_pages):
+    from playwright.async_api import expect
+
+    first, second = scene_pages
+    await seed_cues(api, scene_pages)
+    builders = []
+    for page in scene_pages:
+        await page.get_by_role("button", name="Scenes", exact=True).click()
+        await page.locator("main > .list .card").filter(has=page.get_by_role("heading", name="Current", exact=True)).get_by_role("button", name="Edit", exact=True).click()
+        builders.append(page.locator("#scene-builder"))
+    a, b = builders
+    await a.get_by_role("button", name="Add text layer", exact=True).click()
+    await a.get_by_role("button", name="Update scene", exact=True).click()
+    await expect(a.get_by_text("Draft unchanged", exact=True)).to_be_visible()
+    saved = deepcopy(api[1].get()["scenes"]["current"])
+    await b.get_by_label("Name", exact=True).fill("My retained draft")
+    await b.get_by_label("Name", exact=True).press("Tab")
+    async with second.expect_response(lambda r: r.url.endswith("/api/scenes/current") and r.request.method == "PUT") as result:
+        await b.get_by_role("button", name="Update scene", exact=True).click()
+    assert (await result.value).status == 409
+    await expect(b.get_by_role("alert")).to_contain_text("Your draft was kept")
+    await expect(b.get_by_label("Name", exact=True)).to_have_value("My retained draft")
+    assert api[1].get()["scenes"]["current"] == saved
+    await second.locator("footer").get_by_role("button", name="Blackout", exact=True).click()
+    assert api[1].get()["settings"]["blackout"]["enabled"]
+    second.once("dialog", lambda d: d.dismiss())
+    await b.get_by_role("button", name="Reload saved scene", exact=True).click()
+    await expect(b.get_by_label("Name", exact=True)).to_have_value("My retained draft")
+    second.once("dialog", lambda d: d.accept())
+    await b.get_by_role("button", name="Reload saved scene", exact=True).click()
+    await expect(b.get_by_label("Name", exact=True)).to_have_value("Current")
+    await expect(b.locator(".scene-layer")).to_have_count(1)
+    await b.get_by_label("Name", exact=True).fill("Reloaded then edited")
+    await b.get_by_label("Name", exact=True).press("Tab")
+    await b.get_by_role("button", name="Update scene", exact=True).click()
+    await expect(b.get_by_text("Draft unchanged", exact=True)).to_be_visible()
+    assert api[1].get()["scenes"]["current"]["layers"] == saved["layers"]
+    assert api[1].get()["scenes"]["current"]["name"] == "Reloaded then edited"

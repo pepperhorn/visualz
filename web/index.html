@@ -840,6 +840,7 @@
             this.attempt = 0;
           };
           ws.onmessage = (event) => {
+            if (this.ws !== ws) return;
             const msg = JSON.parse(event.data);
             if (msg.type === "state") {
               this.onState(msg.state);
@@ -857,6 +858,7 @@
           };
           ws.onclose = () => {
             if (this.ws !== ws) return;
+            this.ws = null;
             this.onConnection(false);
             if (this.pending.size)
               this.onError(
@@ -958,6 +960,8 @@
         let sceneDraft = null,
           sceneOriginal = null,
           sceneNew = false,
+          sceneBaseRevision = null,
+          sceneConflict = false,
           sceneRevision = 0,
           sceneElapsed = 0,
           scenePreviewURL = null,
@@ -1378,8 +1382,6 @@
           }
         }
         function receive(value) {
-          if (serverState && serverState.active_scene !== value.active_scene)
-            liveSceneSelection = value.active_scene;
           if (
             sceneDraft &&
             serverState &&
@@ -2630,14 +2632,12 @@
           requireConnected();
           if (!state.scenes[id]) throw Error("Scene no longer exists.");
           // Recall bypasses unrelated autosaves; their generation guards reject late writes.
-          receive(
-            await client.request(
-              `/api/scenes/${id}/live`,
-              "POST",
-              undefined,
-              undefined,
-              { "If-Scene-Generation": String(state.live_scene.generation) },
-            ),
+          await client.request(
+            `/api/scenes/${id}/live`,
+            "POST",
+            undefined,
+            undefined,
+            { "If-Scene-Generation": String(state.live_scene.generation) },
           );
         }
         function liveScenes(root) {
@@ -2661,6 +2661,7 @@
             button("Recall scene", () => recallScene($("live-scene").value)),
           );
           const saved = state.scenes[state.active_scene];
+          c.append(el("p", "On air: " + (saved?.name || "No saved scene")));
           if (saved) {
             const overrides =
               ["mode", "look", "source_asset", "picture_set"].some(
@@ -2688,7 +2689,45 @@
           if (scenePreviewURL) URL.revokeObjectURL(scenePreviewURL);
           scenePreviewURL = null;
         }
-        function beginScene(value, isNew) {
+        async function sceneRequest(path, method = "GET", value, revision) {
+          const response = await client.fetcher(path, {
+            method,
+            headers: {
+              "Content-Type": "application/json",
+              ...(revision ? { "If-Scene-Revision": revision } : {}),
+            },
+            body: value === undefined ? undefined : JSON.stringify(value),
+          });
+          if (!response.ok) {
+            const text = await response.text();
+            let message;
+            try {
+              message = JSON.parse(text).error;
+            } catch {
+              message = text;
+            }
+            const error = Error(message || "Scene request failed");
+            error.status = response.status;
+            throw error;
+          }
+          return {
+            scene: await response.json(),
+            revision: response.headers.get("Scene-Revision"),
+          };
+        }
+        async function loadScene(id) {
+          requireConnected();
+          if (sceneSaving) throw Error("Wait for the scene save to finish.");
+          const revision = sceneRevision,
+            epoch = connectionEpoch;
+          const result = await sceneRequest(`/api/scenes/${id}`);
+          if (!connected || epoch !== connectionEpoch)
+            throw Error("Connection changed while loading. Try again.");
+          if (revision !== sceneRevision)
+            throw Error("Draft changed while loading. Try again.");
+          beginScene(result.scene, false, result.revision);
+        }
+        function beginScene(value, isNew, baseRevision = null) {
           if (sceneSaving) throw Error("Wait for the scene save to finish.");
           if (
             sceneDraft &&
@@ -2700,6 +2739,8 @@
           sceneDraft = copy(value);
           sceneOriginal = copy(value);
           sceneNew = isNew;
+          sceneBaseRevision = baseRevision;
+          sceneConflict = false;
           sceneElapsed = 0;
           sceneRevision++;
           state.scene_draft = sceneDraft;
@@ -2771,17 +2812,22 @@
           sceneSaving = true;
           render();
           try {
-            await client.request(
+            const result = await sceneRequest(
               sceneNew ? "/api/scenes" : `/api/scenes/${value.id}`,
               sceneNew ? "POST" : "PUT",
               value,
+              sceneNew ? null : sceneBaseRevision,
             );
-            receive(await client.request("/api/state"));
             if (sceneDraft?.id === value.id) {
-              sceneOriginal = value;
+              sceneOriginal = result.scene;
+              sceneBaseRevision = result.revision;
+              sceneConflict = false;
               sceneNew = false;
               if (revision === sceneRevision) notify("Scene saved");
             }
+          } catch (error) {
+            if (error.status === 409) sceneConflict = true;
+            throw error;
           } finally {
             sceneSaving = false;
             render();
@@ -2913,6 +2959,17 @@
                   : "Unsaved scene edits",
             ),
           );
+          if (sceneConflict) {
+            const conflict = el(
+              "p",
+              "Saved scene changed. Your draft was kept. Reload to discard this draft and edit the current saved scene.",
+            );
+            conflict.setAttribute("role", "alert");
+            c.append(
+              conflict,
+              button("Reload saved scene", () => loadScene(sceneDraft.id)),
+            );
+          }
           for (const key of ["name", "mode", "look"])
             c.append(
               inputField(schemas.scene.properties[key], sceneDraft[key], [
@@ -3203,8 +3260,7 @@
         }
         function openEditor(collection, id) {
           if (collection === "scenes") {
-            beginScene(state.scenes[id], false);
-            return;
+            return loadScene(id);
           }
           editing = { collection, id, revision: "" };
           syncEditor();

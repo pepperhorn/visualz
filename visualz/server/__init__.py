@@ -38,7 +38,7 @@ from visualz.media.archive import (
 )
 from visualz.schema import SCHEMAS, validate, scene_asset_paths
 from visualz.schema.profiles import media_options, archive_limit, resolve_profile, stage_size
-from visualz.state import COLLECTIONS, merge
+from visualz.state import COLLECTIONS, merge, scene_revision, SceneConflict
 from visualz.state.runtime import CommandQueueFull
 
 
@@ -64,6 +64,8 @@ async def errors(request, handler):
         )
     except FileNotFoundError as exc:
         raise web.HTTPNotFound(text="Asset file not found") from exc
+    except SceneConflict as exc:
+        return web.json_response({"error": str(exc)}, status=409)
     except (ValueError, KeyError, TypeError, BadZipFile) as exc:
         return web.json_response({"error": str(exc)}, status=400)
 
@@ -174,6 +176,9 @@ def create_app(store, telemetry=None, web_dir=None):
             store.patch({name: await request.json()})
         return web.json_response(store.get()[name])
 
+    def scene_response(scene, *, status=200):
+        return web.json_response(scene, status=status, headers={"Scene-Revision": scene_revision(scene)})
+
     async def collection(request):
         name = request.match_info["collection"]
         if name not in COLLECTIONS:
@@ -187,14 +192,22 @@ def create_app(store, telemetry=None, web_dir=None):
                 state[name][value["id"]] = value
 
             store.transaction(change)
+            if name == "scenes":
+                return scene_response(value, status=201)
             return web.json_response(value, status=201)
         return web.json_response(list(store.get()[name].values()))
 
     async def item(request):
         name, key = request.match_info["collection"], request.match_info["id"]
-        if name not in COLLECTIONS or key not in store.get()[name]:
+        fenced_scene = name == "scenes" and request.method == "PUT" and "If-Scene-Revision" in request.headers
+        if name not in COLLECTIONS or (key not in store.get()[name] and not fenced_scene):
             raise web.HTTPNotFound()
         body = await request.json() if request.method in ("PUT", "PATCH") else None
+
+        if name == "scenes" and request.method == "PUT":
+            return scene_response(store.replace_scene(
+                key, body, expected_revision=request.headers.get("If-Scene-Revision")
+            ))
 
         def change(state):
             if request.method == "DELETE":
@@ -231,7 +244,10 @@ def create_app(store, telemetry=None, web_dir=None):
             store.transaction(change)
             if request.method == "DELETE" and name == "assets":
                 await asyncio.to_thread(shutil.rmtree, root / "assets" / key, True)
-        return web.json_response(store.get()[name].get(key))
+        value = store.get()[name].get(key)
+        if name == "scenes" and request.method != "DELETE":
+            return scene_response(value)
+        return web.json_response(value)
 
     async def live(request):
         name, key = request.match_info["collection"], request.match_info["id"]

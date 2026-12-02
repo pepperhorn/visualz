@@ -1,6 +1,7 @@
 """Single writer contract shared by API and workers; snapshots never retain locks."""
 
 import json
+from hashlib import sha256
 import logging
 import os
 import re
@@ -25,6 +26,15 @@ COLLECTIONS = {
     "picture_sets": "picture_set",
     "assets": "asset",
 }
+
+
+class SceneConflict(ValueError):
+    pass
+
+
+def scene_revision(scene):
+    """Opaque content token; callers compare it without serializing the scene again."""
+    return sha256(json.dumps(scene, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def same_json(left, right):
@@ -379,6 +389,18 @@ class Store:
                 except Exception:
                     logging.exception("State subscriber failed")
             return deepcopy(candidate)
+
+    def replace_scene(self, key, scene, *, expected_revision=None):
+        def replace(state):
+            current = state["scenes"].get(key)
+            if expected_revision is not None and (
+                current is None or scene_revision(current) != expected_revision
+            ):
+                raise SceneConflict("Saved scene changed. Your draft was kept. Reload the saved scene before updating.")
+            if current is None:
+                raise KeyError(key)
+            state["scenes"][key] = deepcopy(scene)
+        return self.transaction(replace)["scenes"][key]
 
     @staticmethod
     def _check_scene_generation(state, generation):
