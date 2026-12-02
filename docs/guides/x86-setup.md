@@ -66,11 +66,14 @@ selects a checkbox. Select Done to advance each screen.
    automatic whole-disk/LVM layout. Use plain partitions, without encryption
    that would require a password at each boot.
 3. Identify the **128 GB Toshiba KBG40ZNS128G NVMe by model and size**, select
-   it and inspect its partitions. If partitions already exist, use **Reformat**
-   and select GPT. On a blank drive, Reformat is disabled: skip it. In either
-   case choose **Use As Boot Device**; the installer creates the EFI System
-   Partition. Confirm it is FAT32 and mounted at `/boot/efi`
-   (keep the proposed size, at least 538 MiB).
+   it and inspect its partitions. If partitions already exist, choose
+   **Reformat**, then confirm **Reformat** in the dialog (the other option is
+   Cancel). There is no partition-table selector: on this UEFI-booted amd64
+   system, the installer uses GPT automatically. On a blank drive, Reformat is
+   disabled: skip it. In either case choose **Use As Boot Device**; the installer
+   creates the EFI System Partition. Confirm it is FAT32 and mounted at
+   `/boot/efi` (keep the proposed size, at least 538 MiB), and that free space
+   offers **Add GPT Partition** before continuing.
 4. Select NVMe free space → **Add GPT Partition**. Create an ext4 partition
    mounted at `/`, using all remaining space (leave Size blank). The OS uses
    the whole NVMe: EFI plus root. Do not create a recordings partition on it.

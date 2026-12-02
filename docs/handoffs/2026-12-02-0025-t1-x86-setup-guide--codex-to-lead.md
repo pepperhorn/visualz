@@ -129,3 +129,23 @@ Orch-deslop: reviewed the branch diff, review fixes, return text and PR prose.
 Kept the disk checks that address the reproduced failure, removed an awkward
 line break, and re-ran the required verification before pushing. Post-cleanup
 results are recorded in the PR reply.
+
+## Review round 2 fix
+
+Review 6160822402 at cec3352 confirmed the round-one fixes and found one
+remaining instruction error: Reformat has no GPT selector. The guide now tells
+operators with existing partitions to confirm Reformat in its Reformat/Cancel
+dialog. It explains that GPT is automatic on the UEFI-booted amd64 system,
+keeps the blank-drive branch, and checks for the ESP at /boot/efi and the
+Add GPT Partition action before creating root.
+
+Checked against the Subiquity 24.04.4
+[Reformat dialog](https://github.com/canonical/subiquity/blob/24.04.4/subiquity/ui/views/filesystem/delete.py)
+and [filesystem model](https://github.com/canonical/subiquity/blob/24.04.4/subiquity/models/filesystem.py).
+Only the guide and this return changed; no shell commands or installer code
+changed. No hardware test ran.
+
+Orch-deslop: reviewed the complete branch diff and this fix, removed the
+invented selector instruction, and checked the return and PR reply prose.
+The required Ruff/pytest block passed and was rerun after cleanup; its output
+is recorded in the PR reply.
