@@ -84,10 +84,13 @@ class Sources:
             fit,
         )
 
-    def matches_request(self, generation, items, size, fit):
+    def request_failed(self, generation, items, size, fit):
         with self._condition:
-            return generation == self._generation and self._wanted == self.request_key(
-                items, size, fit
+            failed_generation, failures = self.failed
+            return (
+                generation == self._generation == failed_generation
+                and self._wanted == self.request_key(items, size, fit)
+                and items[0]["asset"] in failures
             )
 
     def request(self, items, size, fit, positions):

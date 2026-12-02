@@ -155,7 +155,7 @@ class Engine:
                 key == gallery_key
                 and failed_slot == self.gallery_index
                 and trigger_name == ps["trigger"]
-                and self.media.matches_request(generation, requested, self.size, ps["fit"])
+                and self.media.request_failed(generation, requested, self.size, ps["fit"])
             )
         trigger = (
             ps

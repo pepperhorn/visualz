@@ -50,9 +50,12 @@ class ReadySources:
         self.wanted = wanted
         return self.generation
 
-    def matches_request(self, generation, items, size, fit):
-        return self.generation == generation and self.wanted == Sources.request_key(
-            items, size, fit
+    def request_failed(self, generation, items, size, fit):
+        failed_generation, failures = self.failed
+        return (
+            generation == self.generation == failed_generation
+            and self.wanted == Sources.request_key(items, size, fit)
+            and items[0]["asset"] in failures
         )
 
     def close(self):
@@ -299,6 +302,24 @@ def test_stale_failure_generation_does_not_skip_waiting_source(stage):
     pixels(engine, state, 5.0)
     assert engine.gallery_waiting
     assert engine.manual == 0
+
+
+def test_queued_skip_keeps_clip_if_same_decode_request_recovers(stage):
+    engine, state, _ = stage
+    clip, following = "assets/test/retry.mp4", "assets/test/next.png"
+    state["picture_sets"]["test"] = picture_set(
+        [dict(asset=clip, type="clip"), dict(asset=following, type="picture")]
+    )
+    engine.media.failed = (1, {clip: "first decode failed"})
+    pixels(engine, state, 0.0)
+    assert engine.recovery is not None
+
+    engine.media.ready[clip] = (1.0, Image.new("RGBA", (96, 64), "red"))
+    engine.media.failed = (1, {})
+    pixels(engine, state, 0.1)
+    assert engine.gallery_index == 0
+    assert not engine.gallery_waiting
+    assert engine.recovery is None
 
 
 def test_duplicate_clip_uses_current_slot_settings_in_both_directions(stage, monkeypatch):
