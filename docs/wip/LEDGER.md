@@ -30,7 +30,7 @@ Next ID: 0018
 
 | 0021 | Assets image thumbnails and editable display names | merged | dependency 0019: coordinated Pi rollout | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0021-asset-thumbnails-and-names | https://github.com/pepperhorn/visualz/pull/27 | /home/t3box/.t3/worktrees/visualz/t3-103bbff4-c3f66ebc470dcb28 | 0021-impl-r1 · 0021-review-r1 · 0021-fix-review-1 · 0021-review-r2 · 0021-fix-review-2 · 0021-review-r3 | [spec](../specs/0021-asset-thumbnails-and-names.md) | [plan](../plans/0021-asset-thumbnails-and-names.md) | [dispatch](../handoffs/2026-12-02-0021-asset-thumbnails-and-names--lead-to-codex.md) · [return](https://github.com/pepperhorn/visualz/blob/804b9f70c3a951bbae11ee42c26862e1aedc1718/docs/handoffs/2026-12-02-0021-asset-thumbnails-and-names--codex-to-lead.md) | 2026-12-02 |
 
-| 0022 | [quick] Flatten Look for phones | dispatched | lead: dispatch 0022 | codex/gpt-6.1-sol | orch/0022-compact-look | — | — | — | — | — | [brief](../handoffs/2026-12-02-0022-compact-look--lead-to-codex.md) | 2026-12-02 |
+| 0022 | [quick] Flatten Look for phones | dispatched | child 0022-impl-r1 | codex/gpt-6.1-sol | orch/0022-compact-look | — | — | 0022-impl-r1 | — | — | [brief](../handoffs/2026-12-02-0022-compact-look--lead-to-codex.md) | 2026-12-02 |
 
 | 0023 | Five audio-reactive visual modes | merged | dependency: shared web template; T2 catalog then Pi qualification | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0023-t1-five-visual-renderers | https://github.com/pepperhorn/visualz/pull/24 (T1 merged 359abe7) | /home/t3box/.t3/worktrees/visualz/t3-b133eefe-e3716e80fe581a44 | 0023-t1-impl-r1 · 0023-t1-review-r1 · 0023-t1-fix-review-1 · 0023-t1-review-r2 | [spec](../specs/0023-five-visual-modes.md) | [plan](../plans/0023-five-visual-modes.md) | [T1](../handoffs/2026-12-02-0023-t1-five-visual-renderers--lead-to-codex.md) · [T2 staged brief](../handoffs/2026-12-02-0023-t2-visual-mode-catalog--lead-to-codex.md) · [return](https://github.com/pepperhorn/visualz/blob/b0bdf49c19358f7ab0c26e570aa9501e7dd5e63c/docs/handoffs/2026-12-02-0023-t1-five-visual-renderers--codex-to-lead.md) | 2026-12-02 |
 
@@ -74,6 +74,7 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+2026-12-02 0022 dispatched — flatten Look. Codex/gpt-6.1-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0022-impl-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0022-impl-r1.
 2026-12-02 0021 merged — #27 approved at 804b9f7 and squashed as 65d8233. All 527 tests passed in review; merged non-docs tree identical and Ruff passed. Ship HTML and schema together after full data backup. 0022 unblocked.
 2026-12-02 0021 in-review — #27 804b9f7 fixes focused rename on remote deletion, 527 tests. Reviewer codex/gpt-6.2-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0021-review-r3; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0021-review-r3.
 2026-12-02 0021 changes-requested — #27 at 29d815f passed the three previous repros; removing an earlier asset can force an unfinished name save on another client. Fix task node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Athread-send%3A0021-fix-review-2.
