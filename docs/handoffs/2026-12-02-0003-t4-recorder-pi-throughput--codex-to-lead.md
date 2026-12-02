@@ -69,3 +69,7 @@ The simulated workload proves that repeated identity/free-space checks can domin
 No implementation scope questions remain. Independently review the draft, then have the lead repeat the short X32/Pi/FAT32 sparse take with known signal, pause/resume and timed Stop before increasing track count. AC10 remains open; a 60-minute XR18/visuals/webcam qualification still requires hardware.
 
 GBrain read: `projects/visualz-recorder-installer-pr-16`. For lead promotion: partial ALSA reads multiplied per-buffer USB validation overhead; batch adjacent audio while retaining per-bounded-write authorization and segment-creation checks. Only the lead writes to GBrain.
+
+## R1 receiver ack
+
+Read `3530f26:docs/handoffs/2026-12-02-0003-t4-recorder-throughput-review1--lead-to-codex.md`. Fix allocation failure ownership/accounting with prefetched Stop, and small-buffer paced-read dropouts. Retain default-buffer performance and safety guards. Scope remains recorder, recorder tests and this return; no hardware, deployment, merge, watches or children.
