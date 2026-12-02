@@ -58,3 +58,7 @@ GBrain page read: “Visualz full show backup backend merged” (`projects/visua
 - **Out-of-scope issues found:** none.
 - **Follow-ups:** independent review and lead merge decision; hardware/deployment remains with the lead.
 - **For GBrain:** preserve the download target outside rerendered controls; native attachment success does not fire a dependable page load/completion event.
+
+## Review round 1 fix
+
+Retry clears a shared notice only while the current notice belongs to the backup request. A newer warning from another control remains visible. Handset Chromium coverage reproduces navigating away, receiving a delayed 500, and then retrying via a real ZIP download, with and without a newer conversion error.

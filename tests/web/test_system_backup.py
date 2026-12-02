@@ -146,6 +146,42 @@ async def test_backup_errors_are_visible_safe_and_retryable(api, phone, tmp_path
     await download_zip(page, tmp_path)
 
 
+@pytest.mark.parametrize("newer_warning", [False, True])
+async def test_retry_clears_only_backup_notice(api, phone, tmp_path, newer_warning):
+    from playwright.async_api import expect
+
+    page = phone
+    entered, release = asyncio.Event(), asyncio.Event()
+    message = "Backup failed: storage unavailable"
+
+    async def fail(route):
+        entered.set()
+        await release.wait()
+        await route.fulfill(status=500, json={"error": message})
+
+    await page.route("**/control/backup.zip", fail)
+    try:
+        await page.get_by_role("button", name="Download backup ZIP", exact=True).click()
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        await page.get_by_role("button", name="Live", exact=True).click()
+    finally:
+        release.set()
+    notice = page.locator("#notice")
+    await expect(notice).to_be_visible()
+    await expect(notice).to_have_text(message)
+    if newer_warning:
+        api[1].runtime.publish_status("media", {"error": "Conversion failed"})
+        await expect(notice).to_have_text("Conversion failed")
+    await page.get_by_role("button", name="System", exact=True).click()
+    await page.unroute("**/control/backup.zip", fail)
+    await download_zip(page, tmp_path)
+    if newer_warning:
+        await expect(notice).to_be_visible()
+        await expect(notice).to_have_text("Conversion failed")
+    else:
+        await expect(notice).to_be_hidden(timeout=1000)
+
+
 async def test_controls_work_while_backup_builds(api, phone, tmp_path, monkeypatch):
     from playwright.async_api import expect
 
