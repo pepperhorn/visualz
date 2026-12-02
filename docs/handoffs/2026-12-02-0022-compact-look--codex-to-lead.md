@@ -4,6 +4,7 @@
 - **Type:** return · **Ledger:** 0022 (quick; no spec or plan)
 - **Branch:** `orch/0022-compact-look`
 - **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-d4965d02-e6fe7e64a7a64b85`
+- **PR:** https://github.com/pepperhorn/visualz/pull/28 (draft)
 - **Base:** `26bbe6d` (includes 0019 Live palette and merged 0021 Assets)
 - **Implementation head:** `2398f4163c86faa0ba6ce439e71876d8ca422d3b`
 - **Port:** 5420, unused; tests start isolated ephemeral servers.
