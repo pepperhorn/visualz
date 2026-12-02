@@ -8,7 +8,7 @@
 - **Dispatch:** [lead to codex](2026-12-02-0025-t1-x86-setup-guide--lead-to-codex.md)
 - **Branch:** orch/0025-t1-x86-setup-guide
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-6a46d36f-a3d44910991c32cf
-- **PR:** draft PR created after this commit; URL in the implementation report
+- **PR:** https://github.com/pepperhorn/visualz/pull/33
 - **Base commit:** df38501
 - **Port:** 5451 (unused)
 - **Status:** closed
