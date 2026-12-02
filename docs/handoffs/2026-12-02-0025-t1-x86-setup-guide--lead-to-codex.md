@@ -7,7 +7,7 @@
 - **PR:** —
 - **Base commit:** 48116ab
 - **Port (if running a server):** 5451
-- **Status:** open
+- **Status:** closed
 
 ## Goal
 A first-time operator can take the Dell OptiPlex 7040 SFF (Core i7, 8 GB, 250 GB SSD) from bare metal to Visualz on the projector by following `docs/guides/x86-setup.md`. That covers BIOS settings, the Ubuntu Server 24.04 LTS install with hostname `videopc`, SSD partitioning including the `VZREC` recordings filesystem, running `deploy/install.sh`, connector and mode checks, and the verification checklist. Change `deploy/install.sh` only for a concrete defect on 24.04 amd64.

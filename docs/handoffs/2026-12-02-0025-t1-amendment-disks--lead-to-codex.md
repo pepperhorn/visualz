@@ -3,7 +3,7 @@
 - **Date:** 2026-12-02
 - **Type:** dispatch (amendment to `2026-12-02-0025-t1-x86-setup-guide--lead-to-codex.md`)
 - **Ledger:** 0025 · **Spec:** docs/specs/0025-x86-show-host.md (Decisions 3, amended) · **Plan:** docs/plans/0025-x86-show-host.md (T1)
-- **Status:** open
+- **Status:** closed
 
 ## Change
 This replaces the original handoff's partitioning bullet. Everything else in that handoff stands.
