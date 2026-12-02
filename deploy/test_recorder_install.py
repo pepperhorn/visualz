@@ -5,6 +5,8 @@ import ctypes
 import ctypes.util
 import importlib.util
 import json
+import os
+import types
 from pathlib import Path
 import shutil
 import subprocess
@@ -37,6 +39,7 @@ def mount(path, **overrides):
         fstype="vfat",
         uuid="1234-ABCD",
         options="rw,nosuid,nodev",
+        **{"maj:min": f"{os.major(path.stat().st_dev)}:{os.minor(path.stat().st_dev)}"},
     )
     values.update(overrides)
     return values
@@ -50,6 +53,16 @@ def fake_drive(monkeypatch, volume, transport="usb"):
         return transport
 
     monkeypatch.setattr(config, "output", output)
+    original_stat = os.stat
+    monkeypatch.setattr(
+        config.os,
+        "stat",
+        lambda path, *args, **kwargs: (
+            types.SimpleNamespace(st_rdev=original_stat(volume["target"]).st_dev)
+            if str(path) == "/dev/sdz1"
+            else original_stat(path, *args, **kwargs)
+        ),
+    )
 
 
 @pytest.mark.parametrize(
@@ -61,7 +74,8 @@ def fake_drive(monkeypatch, volume, transport="usb"):
         (18, 48000, "hw:XR18,0"),
     ],
 )
-def test_native_profiles(tmp_path, channels, rate, hardware):
+def test_native_profiles(tmp_path, monkeypatch, channels, rate, hardware):
+    monkeypatch.setattr(config, "MASKED_PATHS", ())  # Profile fixture is under /tmp.
     config.parameters(settings(tmp_path, channels=channels, rate=rate, hardware=hardware))
 
 
@@ -121,7 +135,7 @@ def test_absent_mount_and_changed_identity(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="mount disappeared"):
         config.drive(str(tmp_path), expected_mount="/missing/usb")
     monkeypatch.setattr(config, "output", lambda *args: '{"filesystems": []}')
-    with pytest.raises(IndexError):
+    with pytest.raises(ValueError, match="missing or stacked"):
         config.drive(str(tmp_path))
 
 
@@ -162,7 +176,8 @@ def test_render_and_systemd_syntax(tmp_path, channels, rate):
     assert "@" not in text
     assert "User=visualz" in text and "PrivateIPC=no" in text
     assert "--device visualz_capture" in text
-    assert "--expected-uuid 1234-ABCD" in text
+    command = next(line for line in text.splitlines() if line.startswith("ExecStart="))
+    assert "--expected-uuid 1234-ABCD" in command
     assert f"ReadWritePaths={tmp_path}" in text
     assert "BindsTo=" in text and "ConditionPathIsMountPoint=" in text
     assert "--host 0.0.0.0 --port 5212" in text
@@ -188,8 +203,8 @@ def test_shell_and_help():
 @pytest.mark.parametrize("applied_rate,success", [(44100, True), (48000, False)])
 def test_probe_rejects_negotiated_rate_change(tmp_path, monkeypatch, capsys, applied_rate, success):
     import sys
-    import types
 
+    monkeypatch.setattr(config, "MASKED_PATHS", ())  # Probe fixture is under /tmp.
     closed = []
 
     class PCM:
@@ -237,3 +252,137 @@ def test_subdirectory_is_not_a_mount(tmp_path, monkeypatch):
     fake_drive(monkeypatch, mount(tmp_path))
     with pytest.raises(ValueError, match="mount point itself"):
         config.drive(str(subdirectory))
+
+
+@pytest.mark.parametrize("hidden_first", [True, False])
+def test_stacked_mounts_refused(tmp_path, monkeypatch, hidden_first):
+    hidden = mount(tmp_path)
+    visible = mount(tmp_path, source="/dev/mmcblk0p2", uuid="SD-REPLACEMENT", fstype="ext4")
+    rows = [hidden, visible] if hidden_first else [visible, hidden]
+    calls = []
+
+    def output(*args):
+        calls.append(args)
+        assert args[0] == "findmnt"
+        assert "--list" in args and "--mountpoint" in args
+        return json.dumps({"filesystems": rows})
+
+    monkeypatch.setattr(config, "output", output)
+    with pytest.raises(ValueError, match="stacked"):
+        config.drive(str(tmp_path), expected_uuid=hidden["uuid"])
+    assert len(calls) == 1
+    assert not list(tmp_path.iterdir())
+
+
+def test_visible_volume_mismatch_and_backing_device_pin(tmp_path, monkeypatch):
+    volume = mount(tmp_path)
+    volume["maj:min"] = "123:456"
+    fake_drive(monkeypatch, volume)
+    with pytest.raises(ValueError, match="visible destination"):
+        config.drive(str(tmp_path))
+    volume["maj:min"] = mount(tmp_path)["maj:min"]
+    with pytest.raises(ValueError, match="backing device changed"):
+        config.drive(str(tmp_path), expected_device="123:456")
+
+
+@pytest.mark.parametrize("base", ["/home", "/root", "/run/user", "/tmp", "/var/tmp"])
+@pytest.mark.parametrize("suffix", ["", "/takes", "/nested/takes"])
+def test_sandbox_masks_rejected(base, suffix):
+    with pytest.raises(ValueError, match="masked by the service sandbox"):
+        config.parameters(settings(Path(base + suffix)))
+
+
+@pytest.mark.parametrize(
+    "base",
+    ["/homework", "/rooted", "/run/users", "/tmp2", "/var/tmp2", "/mnt/takes", "/media/takes"],
+)
+def test_sandbox_path_boundaries(base, monkeypatch):
+    monkeypatch.setattr(config.Path, "is_dir", lambda path: True)
+    config.parameters(settings(Path(base)))
+
+
+@pytest.fixture
+def package_paths(tmp_path):
+    source, destination = tmp_path / "source", tmp_path / "installed"
+    for tree in ("visualz", "web"):
+        (source / tree / "recorder").mkdir(parents=True)
+        (destination / tree).mkdir(parents=True)
+    for name in ("__init__", "__main__", "api", "capture", "drives", "service", "sim", "writer"):
+        (source / "visualz/recorder" / f"{name}.py").write_text(f"# {name} fixture\n")
+    for name in ("index.html", "recorder.css", "recorder.js"):
+        (source / "web/recorder" / name).write_text(f"{name} fixture\n")
+    sentinel = destination / "web/index.html"
+    sentinel.write_text("existing Visualz UI")
+    return source, destination
+
+
+def package_command(source, destination, install=False):
+    return subprocess.run(
+        [
+            "bash",
+            "-eu",
+            "-c",
+            'source "$1"; check_recorder_paths "$2" "$3"; '
+            + ('chown() { :; }; install_recorder_trees "$2" "$3"' if install else ":"),
+            "fixture",
+            str(DEPLOY / "alsa/install-paths.sh"),
+            str(source),
+            str(destination),
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_package_python_and_web_together(package_paths):
+    source, destination = package_paths
+    result = package_command(source, destination, install=True)
+    assert result.returncode == 0, result.stderr
+    for tree in ("visualz", "web"):
+        for file in (source / tree / "recorder").iterdir():
+            assert (destination / tree / "recorder" / file.name).read_bytes() == file.read_bytes()
+    assert (destination / "web/index.html").read_text() == "existing Visualz UI"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "visualz/recorder/__main__.py",
+        "visualz/recorder/drives.py",
+        "web/recorder/index.html",
+        "web/recorder/recorder.js",
+        "web/recorder/recorder.css",
+    ],
+)
+def test_partial_checkout_never_copies(package_paths, path):
+    source, destination = package_paths
+    (source / path).unlink()
+    result = package_command(source, destination, install=True)
+    assert result.returncode != 0
+    assert "incomplete recorder checkout" in result.stderr
+    assert not (destination / "visualz/recorder").exists()
+    assert not (destination / "web/recorder").exists()
+
+
+@pytest.mark.parametrize("tree", ["visualz", "web"])
+@pytest.mark.parametrize(
+    "kind", ["symlink_source", "symlink_parent", "source_parent", "existing", "dangling"]
+)
+def test_package_refuses_alias_or_overwrite(package_paths, tree, kind):
+    source, destination = package_paths
+    if kind == "symlink_source":
+        (source / tree / "recorder/alias").symlink_to(destination / "web/index.html")
+    elif kind == "symlink_parent":
+        (destination / tree).rename(destination / f"{tree}-original")
+        (destination / tree).symlink_to(destination / f"{tree}-original")
+    elif kind == "source_parent":
+        (source / tree).rename(source / f"{tree}-original")
+        (source / tree).symlink_to(source / f"{tree}-original")
+    elif kind == "existing":
+        (destination / tree / "recorder").mkdir()
+    else:
+        (destination / tree / "recorder").symlink_to(destination / "missing")
+    result = package_command(source, destination, install=True)
+    assert result.returncode != 0
+    assert "refusing" in result.stderr
+    assert (destination / "web/index.html").read_text() == "existing Visualz UI"

@@ -13,8 +13,8 @@ SupplementaryGroups=audio
 WorkingDirectory=/opt/visualz
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStartPre=/usr/bin/python3 /usr/local/lib/visualz-recorder/recorder-config.py --hardware @HARDWARE@ --channels @CHANNELS@ --rate @RATE@ --record-dir @RECORD_DIR@ --expected-uuid @UUID@ --expected-mount @MOUNT@
-ExecStart=/usr/bin/python3 -m visualz.recorder --host 0.0.0.0 --port @PORT@ --device visualz_capture --channels @CHANNELS@ --rate @RATE@ --record-dir @RECORD_DIR@
+ExecStartPre=/usr/bin/python3 /usr/local/lib/visualz-recorder/recorder-config.py --hardware @HARDWARE@ --channels @CHANNELS@ --rate @RATE@ --record-dir @RECORD_DIR@ --expected-uuid @UUID@ --expected-mount @MOUNT@ --expected-device @DEVICE@
+ExecStart=/usr/bin/python3 -m visualz.recorder --host 0.0.0.0 --port @PORT@ --device visualz_capture --channels @CHANNELS@ --rate @RATE@ --record-dir @RECORD_DIR@ --expected-uuid @UUID@
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30

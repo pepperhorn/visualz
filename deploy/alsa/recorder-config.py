@@ -13,6 +13,9 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+MASKED_PATHS = tuple(map(Path, ("/home", "/root", "/run/user", "/tmp", "/var/tmp")))
+
+
 def parameters(args):
     if not re.fullmatch(r"hw:[A-Za-z0-9_]+,[0-9]+", args.hardware):
         raise ValueError("hardware must be hw:CARD_ID,DEVICE (no plug/resampling)")
@@ -25,24 +28,31 @@ def parameters(args):
         not re.fullmatch(r"/[A-Za-z0-9_./-]+", args.record_dir)
         or ".." in path.parts
         or path.resolve() != path
-        or not path.is_dir()
     ):
         raise ValueError(
             "record-dir must be an existing absolute directory without symlinks/spaces"
         )
+    if any(path == masked or masked in path.parents for masked in MASKED_PATHS):
+        raise ValueError("record-dir is masked by the service sandbox; use /mnt or /media")
+    if not path.is_dir():
+        raise ValueError("record-dir must be an existing directory")
 
 
-def drive(record_dir, expected_uuid=None, expected_mount=None):
-    mount = json.loads(
+def drive(record_dir, expected_uuid=None, expected_mount=None, expected_device=None):
+    mounts = json.loads(
         output(
             "findmnt",
             "--json",
-            "--target",
+            "--list",
+            "--mountpoint",
             record_dir,
             "--output",
-            "TARGET,SOURCE,FSTYPE,UUID,OPTIONS",
+            "TARGET,SOURCE,FSTYPE,UUID,OPTIONS,MAJ:MIN",
         )
-    )["filesystems"][0]
+    )["filesystems"]
+    if len(mounts) != 1:
+        raise ValueError("missing or stacked mounts at record-dir; refusing ambiguous volume")
+    mount = mounts[0]
     target = mount["target"]
     if target == "/" or mount["fstype"] not in ("vfat", "exfat", "ext4", "xfs"):
         raise ValueError("record-dir must be on a mounted FAT32, exFAT, ext4 or XFS USB volume")
@@ -54,7 +64,23 @@ def drive(record_dir, expected_uuid=None, expected_mount=None):
         raise ValueError("record-dir must be the USB filesystem mount point itself")
     if not re.fullmatch(r"[A-Za-z0-9-]+", mount["uuid"]):
         raise ValueError("unsupported filesystem UUID")
-    source = mount["source"].split("[")[0]
+    source = mount["source"]
+    if not re.fullmatch(r"/dev/[A-Za-z0-9_./-]+", source):
+        raise ValueError("destination must be a whole USB block filesystem, not a bind mount")
+    directory = os.open(record_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        device = os.fstat(directory).st_dev
+        visible_device = f"{os.major(device)}:{os.minor(device)}"
+        if (
+            visible_device != mount["maj:min"]
+            or os.stat(source).st_rdev != device
+            or os.stat(record_dir).st_dev != device
+        ):
+            raise ValueError("visible destination does not match the selected USB block device")
+    finally:
+        os.close(directory)
+    if expected_device and mount["maj:min"] != expected_device:
+        raise ValueError("mounted USB backing device changed")
     if (
         "usb"
         not in output("lsblk", "--inverse", "--noheadings", "--output", "TRAN", source).split()
@@ -86,6 +112,7 @@ def render(args, mount):
         "MOUNT": mount["target"],
         "MOUNT_UNIT": mount_unit,
         "UUID": mount["uuid"],
+        "DEVICE": mount["maj:min"],
         "RECORD_DIR": args.record_dir,
         "HARDWARE": args.hardware,
         "CHANNELS": args.channels,
@@ -112,6 +139,7 @@ def main():
     parser.add_argument("--port", type=int, default=5212)
     parser.add_argument("--expected-uuid")
     parser.add_argument("--expected-mount")
+    parser.add_argument("--expected-device")
     parser.add_argument(
         "--probe", action="store_true", help="negotiate native hardware without recording"
     )
@@ -119,7 +147,9 @@ def main():
     args = parser.parse_args()
     try:
         parameters(args)
-        mount = drive(args.record_dir, args.expected_uuid, args.expected_mount)
+        mount = drive(
+            args.record_dir, args.expected_uuid, args.expected_mount, args.expected_device
+        )
         if args.probe:
             sys.path.insert(0, "/opt/visualz")
             from visualz.audio.device import NativePCM

@@ -7,13 +7,25 @@ qualify ALSA sharing or USB throughput. Keep SSH available throughout.
 
 ## Prepare and inspect
 
-Use the complete checkout containing both recorder T1 and deployment T2. The
-existing Visualz installation must already work. This installer copies only
-`visualz/recorder` into `/opt/visualz/visualz/recorder`, adds a recorder unit,
-a dedicated ALSA config and a mount-check helper. It refuses to replace any of
-these paths; roll back first if repeating an install. Existing Visualz Python
-and apt dependencies are reused; no network/package installation is performed.
-The checkout must be readable by the `visualz` user for preflight.
+Use a complete checkout containing T1's recorder (including `--expected-uuid`),
+T2 deployment and T3's built `web/recorder` page. The existing Visualz installation
+must already work. This installer copies `visualz/recorder` and `web/recorder`
+into `/opt/visualz/visualz/recorder` and `/opt/visualz/web/recorder`, adds a
+recorder unit, a dedicated ALSA config and a mount-check helper. It validates
+both source trees and rejects missing entry points/assets, symlinks, overlapping
+source/destination paths and existing dedicated destinations before changes.
+It refuses to replace these paths; roll back first if repeating an install.
+Existing Visualz dependencies are reused; no package installation is performed.
+The separate source checkout must be readable by `visualz` for preflight.
+
+The base `deploy/install.sh` syncs the entire Python and web trees with deletion.
+Running it from a combined T1/T3 checkout already puts both recorder directories
+in place, so this first-install-only recorder script will refuse to overwrite
+them. If they were pre-populated, stop recording and move only those two
+recorder directories aside as backups before running the dedicated installer
+from a separate complete checkout. Running the base installer later from a
+pre-recorder checkout removes those directories. Keep the combined version for
+future base installs; stop the recorder before any code replacement.
 
 Inspect locally on the target:
 
@@ -34,6 +46,9 @@ No resampling or `plughw` wrapper is used.
 Use an already mounted USB filesystem: FAT32 (`vfat`), exFAT, ext4 or XFS.
 `--record-dir` must name the **mount point itself**, not a directory on the SD
 card or a subdirectory. Its path must be absolute, without symlinks or spaces.
+Use a dedicated visible mount under `/mnt` or `/media`. Paths at or below
+`/home`, `/root`, `/run/user`, `/tmp` and `/var/tmp` are rejected because the
+service sandbox masks them; `ReadWritePaths` cannot make them visible.
 The filesystem must have a UUID and be writable by `visualz`. For ext4/XFS,
 arrange access on that volume for `visualz`; FAT32/exFAT require mount ownership
 options matching `id visualz` (uid/gid and a suitable mask). The installer never
@@ -59,7 +74,9 @@ as a substitute for a mounted stick. Use the same flags on both commands.
 Preflight checks the mount, USB ancestry, UUID, write access and the exact
 full-width S32_LE hardware parameters before installing anything. Missing
 hardware/drive, read-only volumes and an SD destination fail without changes.
-An interrupted install can leave some of the four dedicated paths below;
+Stacked mounts at the same path are rejected, even if one is an eligible USB
+volume. Preflight compares the opened destination with the selected block device.
+An interrupted install can leave some of the dedicated paths below;
 use the same rollback rather than attempting an overwrite.
 
 ## Prove shared capture before recording
@@ -93,7 +110,7 @@ As an alternative, set only the device through the existing API:
 curl -X PATCH -H 'Content-Type: application/json' --data '{"settings":{"audio":{"device":"visualz_capture"}}}' http://localhost:5211/api/state
 ```
 
- Do not select the direct `hw:` PCM while the recorder is running.
+Do not select the direct `hw:` PCM while the recorder is running.
 
 ```bash
 sudo systemctl start visualz.service
@@ -105,14 +122,19 @@ The recorder runs as `visualz` with audio access, higher CPU priority than the
 visuals (`Nice=-5`) and an optional realtime thread priority ceiling of 10.
 Its filesystem is read-only except for the selected USB destination; temporary
 directories are read-only RAM mounts. It retains no administrative capabilities.
-The service pins the selected UUID, requires the mount and binds its lifetime
-to the mount unit. T1 also enforces the USB mount while writing; neither layer
-provides an SD fallback. Journal output is managed by the host systemd service.
+The unit passes `--expected-uuid <UUID>` to both preflight and the recorder app;
+T1 checks that identity against the opened USB destination on every take.
+Startup preflight also pins the block device's major/minor number, rejects
+ambiguous mounts, and checks that the visible directory matches that device.
+A USB device renumbered after reboot fails closed: inspect the volume identity
+and reinstall the dedicated unit using the rollback procedure before continuing.
+The service requires the mount and binds its lifetime to the mount unit.
+Neither layer provides an SD fallback. Journal output is managed by the host systemd service.
 The web port is available to the trusted local network; no firewall is changed.
 
 ## Short take, then full count
 
-Open `http://<target>:5212/` once T3's recorder page is installed, or use T1's
+Open `http://<target>:5212/` (the installer copies T3's recorder page), or use T1's
 API procedure from its return report. Check the recorder's capture dimensions
 and mounted drive status first. Use a known signal on USB channels 1 and 3.
 
@@ -149,12 +171,17 @@ this installation milestone.
 
 ## Roll back
 
-Stop recording cleanly first. Stop Visualz so its shared PCM is closed. Restore
-the saved direct device/channel choices in Settings before removing the PCM
-config (while the control UI is still running), then:
+Stop the take cleanly in the recorder page, then stop the recorder service:
 
 ```bash
 sudo systemctl disable --now visualz-recorder.service
+```
+
+While Visualz and its control UI are still running, restore the saved direct
+device/channel choices in Settings. Then stop Visualz to close its PCM before
+removing the dedicated config:
+
+```bash
 sudo systemctl stop visualz.service
 sudo rm -f /etc/systemd/system/visualz-recorder.service
 sudo rm -f /etc/alsa/conf.d/99-visualz-recorder.conf
@@ -165,9 +192,11 @@ sudo systemctl reset-failed visualz-recorder.service
 sudo systemctl start visualz.service
 ```
 
-The installed `/opt/visualz/visualz/recorder` directory is inert after removing
-the service. If repeating installation, move that directory aside as a code
-backup before rerunning the installer. Keep the USB volume and every take.
+The dedicated `/opt/visualz/visualz/recorder` and `/opt/visualz/web/recorder`
+directories are inert after removing the service. Move only those directories
+aside as backups before repeating installation. Leave the rest of
+`/opt/visualz/visualz` and `/opt/visualz/web` in place. Keep the USB volume and
+every take.
 The original Visualz unit, installer, default ALSA PCM and mount configuration
 were never replaced. Confirm the old direct input responds again. For a partial
 install, remove only the dedicated paths that were created; a missing unit can
