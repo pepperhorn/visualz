@@ -6,7 +6,7 @@
 - **Branch:** `orch/0023-t1-five-visual-renderers`
 - **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-b133eefe-e3716e80fe581a44`
 - **Base commit:** `c230f2e` (dispatch commit; dispatch document records earlier base `46e1523`)
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/24
 - **Port:** 5431 (no server started)
 - **Status:** closed
 
@@ -79,6 +79,6 @@ Lead: independent exact-head review, then T2 catalog and phone tiles. Pi perform
 ## Return
 
 - **Outcome:** done
-- **Commits:** acknowledgement plus renderer/tests/return document on this branch; exact head and PR reported in the T3 task result.
+- **Commits:** `be464a7` acknowledges dispatch; `6a80bdd` contains the verified renderer/test implementation and return document. This final documentation commit adds the PR URL; the code and tests match the 470-test run. Exact final head is reported in the T3 task result.
 - **Out-of-scope issues found:** none.
 - **For GBrain (lead to promote):** none beyond the existing hardware qualification gate.
