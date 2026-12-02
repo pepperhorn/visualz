@@ -12,8 +12,9 @@ async def screen(api, request):
     playwright = pytest.importorskip("playwright.async_api")
     async with playwright.async_playwright() as p:
         browser = await p.chromium.launch()
+        width, height = request.param if isinstance(request.param, tuple) else (request.param, 915)
         context = await browser.new_context(
-            viewport={"width": request.param, "height": 915}, accept_downloads=True
+            viewport={"width": width, "height": height}, accept_downloads=True
         )
         page = await context.new_page()
         page.set_default_timeout(5000)
@@ -21,7 +22,7 @@ async def screen(api, request):
         page.on("pageerror", lambda e: errors.append(str(e)))
         await page.goto(str(api[0].make_url("/control")))
         await page.get_by_text("● Connected", exact=True).wait_for()
-        yield page, request.param
+        yield page, width
         assert not errors
         await browser.close()
 
@@ -155,3 +156,104 @@ async def test_more_keyboard_pages_and_native_backup(api, screen, tmp_path):
         await more.locator("summary").click()
         await page.set_viewport_size({"width": 1280, "height": 915})
         await expect(page.get_by_role("button", name="Assets", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize("delay", [0, 0.7])
+async def test_scene_cue_orders_dirty_input_and_later_edits(api, screen, delay):
+    import asyncio
+
+    from playwright.async_api import expect
+
+    page, _ = screen
+    await page.get_by_role("button", name="Look", exact=True).click()
+    page.once("dialog", lambda d: d.accept("Cue order"))
+    await page.get_by_role("button", name="Save current scene", exact=True).click()
+    await page.get_by_role("dialog").get_by_role("button", name="Close", exact=True).click()
+    scene_id = next(iter(api[1].get()["scenes"]))
+    endpoint = f"/api/scenes/{scene_id}/live"
+    events = []
+
+    async def state_read(route):
+        if route.request.method == "GET":
+            await asyncio.sleep(delay)
+        await route.continue_()
+
+    await page.route("**/api/state", state_read)
+    page.on(
+        "request",
+        lambda r: events.append(r.method) if r.method in ["PATCH", "POST"] else None,
+    )
+    brightness = page.locator("main").get_by_label("Brightness", exact=True)
+    await brightness.fill("1.77")
+    # Click straight from the dirty exact field: pointer blur authors the save.
+    async with page.expect_response(lambda r: r.url.endswith(endpoint)):
+        await page.get_by_role("button", name="Cue order", exact=True).click()
+    await expect(brightness).to_have_value("1")
+    assert api[1].get()["settings"]["look"]["brightness"] == 1
+    assert events == ["PATCH", "POST"]
+
+    # Hold a later cue so a new edit is authored before that cue completes.
+    cue_started = asyncio.Event()
+    release_cue = asyncio.Event()
+
+    async def hold_cue(route):
+        cue_started.set()
+        await release_cue.wait()
+        await route.continue_()
+
+    await page.route("**" + endpoint, hold_cue)
+    events.clear()
+    await brightness.fill("1.66")
+    await page.get_by_role("button", name="Cue order", exact=True).click()
+    await asyncio.wait_for(cue_started.wait(), timeout=5)
+    await brightness.fill("1.23")
+    await brightness.press("Tab")
+    release_cue.set()
+    await expect(page.locator("#save-status")).to_have_text("Changes saved")
+    await expect(brightness).to_have_value("1.23")
+    assert api[1].get()["settings"]["look"]["brightness"] == 1.23
+    assert events == ["PATCH", "POST", "PATCH"]
+    await page.unroute("**/api/state", state_read)
+
+
+@pytest.mark.parametrize("screen", [(360, 568), (412, 640)], indirect=True)
+async def test_short_phone_keyboard_targets_are_uncovered(screen):
+    page, _ = screen
+    assert await page.locator("#more").evaluate("n => n.open")
+    await page.get_by_role("button", name="gallery", exact=True).focus()
+    seen = []
+    for _ in range(30):
+        await page.keyboard.press("Tab")
+        target = await page.evaluate("""() => {
+            const n = document.activeElement;
+            if (!n.matches('#live-slides button, details[data-key="auto-cycle"] > summary'))
+                return null;
+            const r = n.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+            return {name: n.getAttribute('aria-label') || n.textContent,
+                    uncovered: n === hit || n.contains(hit)};
+        }""")
+        if target:
+            assert target["uncovered"], target
+            seen.append(target["name"])
+            if target["name"].startswith("Auto-cycle"):
+                break
+    assert len(seen) == 4
+    assert seen[-1].startswith("Auto-cycle")
+
+
+async def test_selected_mode_has_distinct_keyboard_focus(screen):
+    from playwright.async_api import expect
+
+    page, _ = screen
+    mode = page.get_by_role("button", name="plasma", exact=True)
+    await expect(mode).to_have_attribute("aria-pressed", "true")
+    await page.get_by_role("button", name="opart", exact=True).focus()
+    await page.keyboard.press("Tab")
+    await expect(mode).to_be_focused()
+    ring = "n => [getComputedStyle(n).outline, getComputedStyle(n).outlineOffset]"
+    focused = await mode.evaluate(ring)
+    assert await mode.evaluate("n => n.matches(':focus-visible')")
+    await page.keyboard.press("Tab")
+    assert focused != await mode.evaluate(ring)
+    await expect(mode).to_have_attribute("aria-pressed", "true")

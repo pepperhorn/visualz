@@ -37,11 +37,11 @@ Implement A1–A3 and A5 for phone navigation, Live and Look. Owned files are `w
 .venv/bin/ruff check .
 xvfb-run -a .venv/bin/pytest -q
 git diff --check
-# Reproduce the nine layout tests and six screenshots:
+# Reproduce the 20 layout tests and six screenshots:
 VISUALZ_LAYOUT_ARTIFACTS=/tmp/visualz-0017-layout xvfb-run -a .venv/bin/pytest tests/web/test_phone_layout.py -q
 ```
 
-Verification output after orch-deslop:
+Initial implementation verification output after orch-deslop:
 
 ```text
 All checks passed!
@@ -68,3 +68,31 @@ Chromium only; no Safari, real handset hardware, stage rendering performance or 
 ## Open questions / follow-ups
 
 None blocking. Lead should arrange independent review of the exact PR head. No merge, watch or child work was performed.
+
+
+## R1 review fixes
+
+Addressed review `PRR_kwDOVuEbFM8AAAABbmMfGw` on exact head `12f1a045a4e1228f3f19603612a3642fbf403c95` in the same draft PR. Ownership and product scope remain T1.
+
+1. **Scene recall ordering:** clicking a scene directly from a dirty exact Brightness field triggered a blur save, but the cue POST bypassed the save queue. Look recalls now append to `saveTail` synchronously. Earlier saves finish before the cue; later authored edits append after it. The cue uses the existing connection guard and refresh invalidation so protected state converges after recall. Other stage actions and the editor save guards are unchanged.
+2. **Short-phone keyboard access:** document bottom padding did not keep intermediate focused controls above the fixed transport. Root scroll padding now reserves the measured navigation/More and footer heights plus 12 px. ResizeObserver tracks layout changes, including More visibility and Blackout/Restore height. Native focus scrolling remains in control.
+3. **Selected-mode focus:** the pressed-mode outline had higher specificity than the generic focus rule. A mode-specific `:focus-visible` rule adds a separate white 3 px ring at 4 px offset; the selected mode keeps its lime treatment after focus moves away.
+
+### R1 evidence and verification
+
+- Before fixes, regressions reproduced all three findings. Log: `/tmp/visualz-0017-r1-reproduce.log`.
+- Scene tests click directly from dirty Brightness into recall at 360, 412 and 1280 px, with both ordinary requests and 700 ms delays on state reads. They assert the cue wins, then hold another cue while a later edit is authored and verify request order PATCH → POST → PATCH and final committed value 1.23.
+- Fresh 360×568 and 412×640 tests retain default expanded More, Tab through every overlay tile and Auto-cycle, and use `elementFromPoint` at each focused target's center to verify it is uncovered.
+- Focus tests Tab onto the already selected Plasma tile and compare computed outlines before and after leaving it, retaining its selected state.
+- All 20 layout cases passed before full verification. Full suite before cleanup: 447 passed, one existing pygame warning, in 155.10 s.
+- Orch-deslop removed a redundant forwarding test route and unused request trace fields; production cleanup only aligned formatting. Complete post-cleanup verification:
+
+```text
+.venv/bin/ruff check .: All checks passed!
+xvfb-run -a .venv/bin/pytest -q: 447 passed, 1 warning in 156.45s (0:02:36)
+git diff --check: clean
+```
+
+Post-cleanup log: `/tmp/visualz-0017-r1-verified.log`. The sole warning is the existing pygame/pkg_resources deprecation. Refreshed Live/Look screenshots are in `/tmp/visualz-0017-r1-layout/`.
+
+No Pi access, deployment, merge, watch or child work. Independent exact-head re-review is next. Short-phone and queue tests provide an auditable reproduction; screenshot generation remains available through `VISUALZ_LAYOUT_ARTIFACTS`.

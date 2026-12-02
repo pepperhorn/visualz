@@ -17,6 +17,9 @@
       * {
         box-sizing: border-box;
       }
+      html {
+        scroll-padding-block: var(--control-top, 150px) var(--control-bottom, 100px);
+      }
       body {
         margin: 0;
       }
@@ -219,6 +222,10 @@
       .mode-grid button[aria-pressed="true"] {
         outline: 2px solid var(--accent);
         outline-offset: 1px;
+      }
+      .mode-grid button:focus-visible {
+        outline: 3px solid #ffffff;
+        outline-offset: 4px;
       }
       .mode-grid [data-mode="pixel-eye"] {
         background-image: radial-gradient(
@@ -1088,6 +1095,21 @@
           return settled;
         }
         const setField = (path, value) => edit(path, () => value);
+        function recallScene(id) {
+          const work = saveTail.then(async () => {
+            if (!connected)
+              throw Error("Stage disconnected. Changes were not sent.");
+            mutationGeneration++;
+            try {
+              return await client.request(`/api/scenes/${id}/live`, "POST");
+            } finally {
+              mutationGeneration++;
+              queueMicrotask(refreshProtected);
+            }
+          });
+          saveTail = work.catch(() => {});
+          return work;
+        }
         async function patch(value) {
           if (!connected)
             throw Error("Stage disconnected. Changes were not sent.");
@@ -1975,11 +1997,7 @@
             const scenes = card("Scenes", root);
             const recalls = el("div", undefined, "row");
             for (const scene of ordered(state.scenes))
-              recalls.append(
-                button(scene.name, () =>
-                  client.request(`/api/scenes/${scene.id}/live`, "POST"),
-                ),
-              );
+              recalls.append(button(scene.name, () => recallScene(scene.id)));
             scenes.append(
               recalls,
               button("Save current scene", () => create("scenes")),
@@ -2431,6 +2449,18 @@
           );
         }
         $("nav").append(more);
+        const scrollInsets = new ResizeObserver(() => {
+          document.documentElement.style.setProperty(
+            "--control-top",
+            `${$("nav").scrollHeight + 12}px`,
+          );
+          document.documentElement.style.setProperty(
+            "--control-bottom",
+            `${document.querySelector("footer").offsetHeight + 12}px`,
+          );
+        });
+        for (const node of [$("nav"), secondary, document.querySelector("footer")])
+          scrollInsets.observe(node);
         matchMedia("(min-width: 601px)").addEventListener("change", (event) => {
           if (event.matches) more.open = true;
         });
