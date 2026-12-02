@@ -33,7 +33,7 @@ from visualz.media.archive import (
     import_archive,
     loop_manifest,
 )
-from visualz.schema import SCHEMAS, validate
+from visualz.schema import SCHEMAS, validate, scene_asset_paths
 from visualz.schema.profiles import media_options, archive_limit
 from visualz.state import COLLECTIONS, merge
 from visualz.state.runtime import CommandQueueFull
@@ -188,7 +188,14 @@ def create_app(store, telemetry=None, web_dir=None):
             if request.method == "DELETE":
                 if name == "assets":
                     path = state[name][key]["path"]
-                    if path in asset_refs({k: v for k, v in state.items() if k != "assets"}):
+                    refs = asset_refs({k: v for k, v in state.items()
+                                       if k not in ("assets", "scenes", "live_scene")})
+                    for scene in state["scenes"].values():
+                        refs.update(scene_asset_paths(scene))
+                        if scene.get("source_asset"):
+                            refs.add(scene["source_asset"])
+                    refs.update(scene_asset_paths(state["live_scene"]))
+                    if path in refs:
                         raise ValueError("Asset is in use; remove its references before deleting")
                 if name == "picture_sets":
                     if state["settings"]["picture_set"] == key:
@@ -219,24 +226,18 @@ def create_app(store, telemetry=None, web_dir=None):
         if name not in ("scenes", "overlays") or key not in store.get()[name]:
             raise web.HTTPNotFound()
 
-        def change(state):
-            state["active_overlay" if name == "overlays" else "active_scene"] = key
-            if name == "scenes":
-                scene = state[name][key]
-                for field in (
-                    "mode",
-                    "modes",
-                    "look",
-                    "picture_set",
-                    "source_asset",
-                ):
-                    if field in scene:
-                        if field == "modes":
-                            state["settings"]["modes"].update(scene[field])
-                        else:
-                            state["settings"][field] = scene[field]
+        if name == "scenes":
+            return web.json_response(store.recall_scene(key))
+        return web.json_response(store.patch({"active_overlay": key}))
 
-        return web.json_response(store.transaction(change))
+    async def copy_scene_template(request):
+        body = await request.json()
+        if not isinstance(body, dict) or set(body) != {"template_id"}:
+            raise ValueError("Expected template_id")
+        return web.json_response(store.copy_scene_template(request.match_info["id"], body["template_id"]))
+
+    async def capture_scene(request):
+        return web.json_response(store.capture_scene(request.match_info["id"]))
 
     async def slides(request):
         action = request.match_info["action"]
@@ -453,7 +454,15 @@ def create_app(store, telemetry=None, web_dir=None):
         return web.FileResponse(checked_path(root, "assets/" + request.match_info["path"]))
 
     async def schemas(request):
-        return web.json_response(SCHEMAS)
+        contracts = dict(SCHEMAS)
+        if request.query.get("scene_builder") != "1":
+            # The existing editor seeds every published property, even optional ones.
+            contracts["scene"] = {
+                **SCHEMAS["scene"],
+                "properties": {k: v for k, v in SCHEMAS["scene"]["properties"].items()
+                               if k not in ("background", "layers")},
+            }
+        return web.json_response(contracts)
 
     source_web = Path(__file__).resolve().parents[2] / "web"
     static = (
@@ -484,6 +493,8 @@ def create_app(store, telemetry=None, web_dir=None):
     app.router.add_post("/api/overlays/{action:next|prev|clear|order}", slides)
     app.router.add_get("/api/overlays/{id}/export", export_template)
     app.router.add_get("/api/overlays/{id}/preview", preview)
+    app.router.add_post("/api/scenes/{id}/layers/from-template", copy_scene_template)
+    app.router.add_post("/api/scenes/{id}/capture", capture_scene)
     app.router.add_post("/api/{collection}/{id}/live", live)
     for method in ("GET", "PUT", "PATCH", "DELETE"):
         app.router.add_route(method, "/api/{collection}/{id}", item)

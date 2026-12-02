@@ -13,7 +13,7 @@ from importlib.resources import files
 
 from jsonschema import Draft202012Validator
 
-NAMES = ("settings", "scene", "overlay", "picture_set", "now_playing", "asset", "logo_loop")
+NAMES = ("settings", "scene", "overlay", "picture_set", "now_playing", "asset", "logo_loop", "live_scene")
 SCHEMAS = {
     name: json.loads(files(__package__).joinpath(f"{name}.json").read_text()) for name in NAMES
 }
@@ -38,3 +38,19 @@ def validate(name, value):
             "; ".join(f"{name}.{'.'.join(map(str, e.path))}: {e.message}" for e in errors)
         )
     return deepcopy(value)
+
+
+def scene_asset_paths(scene):
+    """Only typed asset fields are references; text and variables are content."""
+    paths = set()
+    background = scene.get("background") or {}
+    if background.get("type") == "image":
+        paths.add(background["asset"])
+    for layer in scene.get("layers") or []:
+        if layer["type"] == "image":
+            paths.add(layer["image"]["asset"])
+        texts = layer.get("texts", [])
+        if layer["type"] == "credits":
+            texts = [layer["text"]]
+        paths.update(text["font_asset"] for text in texts if text.get("font_asset"))
+    return paths

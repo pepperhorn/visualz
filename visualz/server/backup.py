@@ -17,6 +17,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_STORED
 from aiohttp import web
 
 from visualz.media.archive import loop_manifest
+from visualz.schema import scene_asset_paths
 
 
 CHUNK_SIZE = 256 * 1024
@@ -117,6 +118,8 @@ class ReservedWriter:
 
 def media_names(snapshot):
     names = set()
+    for scene in (snapshot.get("live_scene", {}), *snapshot["scenes"].values()):
+        names.update(scene_asset_paths(scene))
     for asset in snapshot["assets"].values():
         names.update(path for path in (asset["path"], asset["original"]) if path)
     for source in (snapshot["settings"], *snapshot["scenes"].values()):

@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import time
+from uuid import uuid4
 from queue import Queue
 from threading import Lock, Thread
 
@@ -15,7 +16,7 @@ from pathlib import Path
 from threading import RLock, Timer
 from types import MappingProxyType
 
-from visualz.schema import defaults, validate
+from visualz.schema import defaults, validate, scene_asset_paths
 from visualz.schema.migrations import migrate, SCHEMA_VERSION
 
 COLLECTIONS = {
@@ -278,7 +279,7 @@ class Store:
             json.dumps(state, allow_nan=False)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"State must contain finite JSON values: {exc}") from exc
-        for key in ("settings", "now_playing"):
+        for key in ("settings", "now_playing", "live_scene"):
             if previous is None or state[key] != previous[key]:
                 validate(key, state[key])
         for collection, schema in COLLECTIONS.items():
@@ -293,6 +294,13 @@ class Store:
             if state[field] is not None and state[field] not in state[collection]:
                 raise ValueError(f"{field}: missing reference")
         paths = {asset["path"] for asset in state["assets"].values()}
+        for owner, config in [("live_scene", state["live_scene"]), *state["scenes"].items()]:
+            layers = config.get("layers") or []
+            if len({layer["id"] for layer in layers}) != len(layers):
+                raise ValueError(f"{owner}.layers: duplicate id")
+            for path in scene_asset_paths(config):
+                if path not in paths:
+                    raise ValueError(f"{owner}: missing asset reference {path}")
         for owner, settings in [
             ("settings", state["settings"]),
             *[(f"scene.{k}", v) for k, v in state["scenes"].items()],
@@ -349,7 +357,74 @@ class Store:
                     logging.exception("State subscriber failed")
             return deepcopy(candidate)
 
+    def recall_scene(self, key):
+        """Publish one independent cue; consumers restart on generation changes."""
+        def recall(state):
+            scene = state["scenes"][key]
+            state["active_scene"] = key
+            for field in ("mode", "modes", "look", "picture_set", "source_asset"):
+                if field in scene:
+                    value = deepcopy(scene[field])
+                    if field == "modes":
+                        state["settings"][field].update(value)
+                    else:
+                        state["settings"][field] = value
+            for field in ("background", "layers"):
+                if field in scene:
+                    state["live_scene"][field] = deepcopy(scene[field])
+            if "layers" in scene:
+                state["active_overlay"] = None
+            state["live_scene"]["generation"] += 1
+        return self.transaction(recall)
+
+    def copy_scene_template(self, key, template_id):
+        """Copy library content once; the resulting layers have no library reference."""
+        def copy(state):
+            scene = state["scenes"][key]
+            template = state["overlays"][template_id]
+            layers = scene.setdefault("layers", [])
+            if template["logo"] is not None:
+                layers.append({
+                    "id": uuid4().hex, "visible": True, "type": "image",
+                    "image": deepcopy(template["logo"]),
+                })
+            if template["texts"]:
+                animation = template["animation"]
+                presets = {"cut": "none", "fade": "fade", "slide": "slide-left", "mtv": "scale"}
+                layers.append({
+                    "id": uuid4().hex, "visible": True, "type": "text",
+                    "texts": deepcopy(template["texts"]),
+                    "variables": deepcopy(template["variables"]),
+                    "timing": {
+                        "enter": {"preset": presets[animation["enter"]], "seconds": animation["duration"]},
+                        "exit": {"preset": presets[animation["leave"]], "seconds": animation["duration"]},
+                        "playback": "loop" if animation["repeat_minutes"] else (
+                            "once" if animation["show_seconds"] else "stay"
+                        ),
+                        "hold_seconds": animation["show_seconds"],
+                        "gap_seconds": animation["repeat_minutes"] * 60,
+                    },
+                })
+        return self.transaction(copy)
+
+    def capture_scene(self, key):
+        """Explicitly update a preset from the current live values."""
+        def capture(state):
+            scene = state["scenes"][key]
+            for field in ("mode", "modes", "look", "picture_set", "source_asset"):
+                scene[field] = deepcopy(state["settings"][field])
+            for field in ("background", "layers"):
+                value = state["live_scene"][field]
+                if value is None:
+                    scene.pop(field, None)
+                else:
+                    scene[field] = deepcopy(value)
+        return self.transaction(capture)
+
     def patch(self, patch):
+        if (isinstance(patch, dict) and isinstance(patch.get("live_scene"), dict)
+                and "generation" in patch["live_scene"]):
+            raise ValueError("live_scene.generation is owned by scene recall")
         return self.transaction(lambda state: merge(state, patch))
 
     def submit(self, patch):
