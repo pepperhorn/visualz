@@ -17,7 +17,7 @@ Next ID: 0015
 | 0004 | X32 Rack support (X-USB card, S16 stage box): mixer profile and 32-track recording | specced | human: approve spec 0004 and answer its 3 open questions; plan and build follow 0002 and 0003 | — | — | — | — | — | [spec](../specs/0004-x32-support.md) | — | — | 2026-11-14 |
 
 
-| 0012 | [quick] Sliders for bounded fractional controls | dispatched | child 0012-impl-r1 (run ID below) | codex/gpt-6.1-sol | orch/0012-fractional-control-sliders | — | — | — | — | — | [dispatch](../handoffs/2026-12-02-0012-fractional-control-sliders--lead-to-codex.md) | 2026-12-02 |
+| 0012 | [quick] Sliders for bounded fractional controls | in-review | review 0012-review-r1 (run ID below) | impl: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0012-fractional-control-sliders | https://github.com/pepperhorn/visualz/pull/14 | /home/t3box/.t3/worktrees/visualz/t3-0e4dc859-fcdd8a5c5320810b | 0012-impl-r1; 0012-review-r1 | — | — | [dispatch](../handoffs/2026-12-02-0012-fractional-control-sliders--lead-to-codex.md) · [return](https://github.com/pepperhorn/visualz/blob/9d45d8fd8065c49480bd791d1139df5ae93fb9a0/docs/handoffs/2026-12-02-0012-fractional-control-sliders--codex-to-lead.md) | 2026-12-02 |
 
 | 0013 | [quick] Live overlay on/off toggle and clearer fade settings | proposed | child 0012: wait for shared web UI file before dispatch | — | — | — | — | — | — | — | — | 2026-12-02 |
 
@@ -62,6 +62,7 @@ Last health scan: never
 ## Log
 2026-12-02 0014 proposed — overlay font selector should be a phone-friendly popup with current text (or a sample) shown in the actual font, clear System versus bundled/uploaded choices, keyboard selection and cancel without saving. Preview from actual local fonts without a CDN, and do not display a fallback as though it is the real face. Preserve saved font names and uploaded font associations. Sequence after the existing edits to web/index.html.
 2026-12-02 0013 proposed — user requested Live overlay on/off. Tapping an inactive overlay activates it; tapping the current one clears it; tapping another switches to it. Show On/Off and aria-pressed from shared stage state. Expose existing per-overlay Enter, Leave and shared duration clearly (fade recommended; no global setting or API change). Verify both transition directions and two-client sync in Chromium. Wait for 0012 because both edit web/index.html.
+2026-12-02 0012 in-review — PR #14 at 9d45d8f; Ruff clean, 276 Chromium/Xvfb tests passed. Independent review codex/gpt-6.2-sol: node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0012-review-r1.
 2026-12-02 0012 dispatched — fractional control sliders; task node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0012-impl-r1; thread thread:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0012-impl-r1.
 2026-12-02 0011 in-review→closed — PR #13 merged and Pi UI updated; audio settings unchanged.
 2026-12-02 0011 — review r1 identified blank field sending index -1. Lead fixed at 361e22086364f4e9b7e52f4a48c07c52dcfc7f00; all 273 tests passed with Chromium. Re-review task 0011-review-r2.
