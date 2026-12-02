@@ -9,7 +9,7 @@
 
 ## Goal
 
-Fix both [installer findings](https://github.com/pepperhorn/visualz/pull/16#pullrequestreview-6146011840) identified in independent review. Follow the original [T2 dispatch](2026-12-02-0003-t2-recorder-install--lead-to-codex.md). Work only on T2 paths and preserve the old Visualz install and takes.
+Fix both [installer findings](https://github.com/pepperhorn/visualz/pull/16) identified in independent review. Follow the original [T2 dispatch](2026-12-02-0003-t2-recorder-install--lead-to-codex.md). Work only on T2 paths and preserve the old Visualz install and takes.
 
 ## Acceptance criteria
 
