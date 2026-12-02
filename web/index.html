@@ -1041,6 +1041,12 @@
         }
         function choiceLabel(path, value) {
           const key = path.at(-1);
+          if (
+            path[0] === "overlays" &&
+            path[2] === "animation" &&
+            value === "fade"
+          )
+            return key === "enter" ? "Fade in" : "Fade out";
           if (key === "device") {
             const device = (
               status[path.includes("audio") ? "audio" : "camera"]?.devices || []
@@ -1366,6 +1372,17 @@
           field.append(input);
           wrap.append(field);
           if (
+            path[0] === "overlays" &&
+            path[2] === "animation" &&
+            path[3] === "duration"
+          )
+            wrap.append(
+              el(
+                "small",
+                "Duration in seconds for both Enter and Leave. This template's Leave animation controls clearing it or switching away from it.",
+              ),
+            );
+          if (
             input.type === "number" &&
             type === "number" &&
             Number.isFinite(actual.minimum) &&
@@ -1549,15 +1566,22 @@
             img.src = previewURL(overlay);
             img.alt = overlay.name + " preview";
             img.loading = "lazy";
-            c.append(
+            const active = state.active_overlay === overlay.id,
+              toggle = button("", () =>
+                client.request(
+                  state.active_overlay === overlay.id
+                    ? "/api/overlays/clear"
+                    : `/api/overlays/${overlay.id}/live`,
+                  "POST",
+                ),
+              );
+            toggle.setAttribute("aria-pressed", String(active));
+            toggle.setAttribute("aria-label", overlay.name);
+            toggle.append(
               img,
-              button(
-                (state.active_overlay === overlay.id ? "● " : "") +
-                  overlay.name,
-                () =>
-                  client.request(`/api/overlays/${overlay.id}/live`, "POST"),
-              ),
+              el("span", `${overlay.name} · ${active ? "On" : "Off"}`),
             );
+            c.append(toggle);
             list.append(c);
           }
           parent.append(list);
