@@ -6,6 +6,7 @@ close() attempts a zero frame. After a crash the dongle may hold its last frame.
 This transport has no fixture knowledge: the engine must enforce fog/strobe safety.
 """
 
+import termios
 import threading
 import time
 from typing import Protocol
@@ -13,6 +14,8 @@ from typing import Protocol
 
 SLOTS = 512
 ZERO_FRAME = bytes(SLOTS)
+# pySerial POSIX operations can raise termios.error, which is not an OSError.
+SERIAL_ERRORS = (OSError, ValueError, termios.error)
 
 
 class Backend(Protocol):
@@ -220,12 +223,12 @@ class DMXOutput:
                         self._state["frames"] += 1
                         self._sent = [stamp for stamp in self._sent if stamp > now - 1]
                         self._sent.append(now)
-                except (OSError, ValueError) as exc:
+                except SERIAL_ERRORS as exc:
                     self._error(exc)
                     if backend is not None:
                         try:
                             backend.close()
-                        except OSError:
+                        except SERIAL_ERRORS:
                             pass
                         backend = None
                     self._stop.wait(self._retry)
@@ -239,7 +242,7 @@ class DMXOutput:
             if backend is not None:
                 try:
                     backend.send_frame(ZERO_FRAME)
-                except (OSError, ValueError):
+                except SERIAL_ERRORS:
                     pass
                 finally:
                     backend.close()

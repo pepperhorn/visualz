@@ -60,8 +60,8 @@ Lead to acknowledge through the ledger.
 - **Verification output:**
 ```text
 All checks passed!
-445 passed, 177 skipped in 31.33s
-127 passed in 3.84s
+449 passed, 177 skipped in 28.81s
+127 passed in 3.92s
 ```
 - **Cleanup:** ran orch-deslop; removed a redundant stored fps field, wrapped the interface documentation and formatted the new Python files. Re-ran verification afterward.
 - **Out-of-scope issues found:** pyserial is not declared in the pip project dependency list; apt is covered here.
@@ -75,3 +75,9 @@ All checks passed!
 - No files outside the assigned scope changed. No hardware attached or deployment performed.
 - Re-ran orch-deslop on the branch and review diff. The probe now has fewer parsing branches; no further cleanup was needed. Reviewed the return text and PR reply for plain wording.
 - Verification after cleanup: ruff clean; 445 application tests passed, 177 skipped; all 127 deployment tests passed. The 24 DMX tests include all three regression cases. Diff whitespace check passed.
+
+## Review fixes (review 6160899195 at e439d4f)
+- Linux pySerial can raise termios.error during input-buffer reset; on Python 3.11 that exception is outside OSError. The worker now handles it through the existing serial-error path for connection setup, probing and sending, including backoff, error status and reopening.
+- Added four fake-port regression cases: two successive termios failures during opening, reset_input_buffer, probe write or probe read, followed by a working Pro port. Each case checks both retry delays, two recorded errors, cleanup of failed ports and successful zero-first output after recovery. The DMX suite now has 28 tests.
+- No new retry mechanism or broad exception handler was added. The existing event-based wait prevents busy-looping and still allows close to interrupt backoff.
+- Ran orch-deslop again: reviewed the code diff, return text and PR reply; no further cleanup was needed. Re-ran verification afterward: ruff clean; 449 application tests passed, 177 skipped in 28.81s; all 127 deployment tests passed in 3.92s. Diff whitespace check passed. No hardware check or deployment performed.

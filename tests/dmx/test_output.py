@@ -302,3 +302,44 @@ def test_probe_timeout_with_incomplete_reply_is_bounded(monkeypatch):
     monkeypatch.setattr("visualz.dmx.output.time.monotonic", lambda: now[0])
     assert not detect_pro(serial, timeout=0.1)
     assert 0.1 <= now[0] <= 0.12
+
+
+@pytest.mark.parametrize("stage", ["open", "reset", "write", "read"])
+def test_posix_probe_errors_back_off_and_reopen(stage):
+    import termios
+
+    attempts = []
+    failed_ports = []
+    recovered = Serial(b"\x7e\x03\x05\x00\x01\x02\x09\x01\x28\xe7")
+    retry = 0.03
+
+    def disconnected(*args):
+        raise termios.error(5, "Input/output error")
+
+    def factory(**kwargs):
+        attempts.append(time.monotonic())
+        if len(attempts) > 2:
+            return recovered
+        if stage == "open":
+            disconnected()
+        port = Serial()
+        failed_ports.append(port)
+        method = {"reset": "reset_input_buffer", "write": "write", "read": "read"}[stage]
+        setattr(port, method, disconnected)
+        return port
+
+    output = DMXOutput(protocol="auto", serial_factory=factory, reconnect_interval=retry)
+    try:
+        wait_for(lambda: output.status()["frames"] >= 2)
+        assert len(attempts) == 3
+        assert all(later - earlier >= retry for earlier, later in zip(attempts, attempts[1:]))
+        assert all(port.closed for port in failed_ports)
+        status = output.status()
+        assert status["connected"]
+        assert status["protocol"] == "pro"
+        assert status["errors"] == 2
+        assert status["last_error"] is None
+        assert recovered.writes[1][1][5:-1] == bytes(512)
+    finally:
+        output.close()
+    assert recovered.closed
