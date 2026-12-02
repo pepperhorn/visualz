@@ -15,6 +15,7 @@ class Serial:
         self.closed = False
         self.unplugged = False
         self.out_waiting = 0
+        self.rts = True
 
     def reset_input_buffer(self):
         pass
@@ -22,6 +23,8 @@ class Serial:
     def write(self, data):
         if self.unplugged:
             raise OSError("unplugged")
+        if getattr(self, "stopbits", None) == 2:
+            assert self.rts is False, "Open DMX transmitter is disabled"
         self.writes.append((time.monotonic(), data))
         self.events.append(data)
         return len(data)
@@ -108,6 +111,7 @@ def test_selection(protocol, reply, chosen):
     try:
         wait_for(lambda: output.status()["frames"] >= 1)
         assert output.status()["protocol"] == chosen
+        assert serial.rts is (chosen != "open")
         if protocol != "auto":
             assert serial.writes[0][1] != b"\x7e\x03\x02\x00\x00\x00\xe7"
     finally:
@@ -219,3 +223,82 @@ def test_failed_probe_closes_port():
         assert output.status()["errors"] == 1
     finally:
         output.close()
+
+
+@pytest.mark.parametrize("protocol", ["pro", "open", "auto"])
+def test_first_send_is_zero_even_with_pending_frame(protocol):
+    serial = Serial(b"\x7e\x03\x05\x00\x01\x02\x09\x01\x28\xe7")
+    opening = threading.Event()
+    release = threading.Event()
+
+    def factory(**kwargs):
+        opening.set()
+        assert release.wait(2)
+        return serial
+
+    output = DMXOutput(protocol=protocol, serial_factory=factory)
+    try:
+        assert opening.wait(2)
+        frame = bytes([123]) * 512
+        output.set_frame(frame)
+        release.set()
+        wait_for(lambda: output.status()["frames"] >= 2)
+        packets = [data for _, data in serial.writes if len(data) > 512]
+        payloads = [data[1:] if protocol == "open" else data[5:-1] for data in packets]
+        assert payloads[0] == bytes(512)
+        assert payloads[1] == frame
+    finally:
+        release.set()
+        output.close()
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        b"\x7e\x04\x00\x01",  # Unrelated header advertises a missing 256-byte payload.
+        b"noise\x7e\x03\x05\x00\x01",  # Truncated expected reply.
+        b"\x7e\x7e\x03",  # Incomplete header containing another start byte.
+    ],
+)
+def test_probe_resynchronizes_after_truncated_header(prefix):
+    reply = b"\x7e\x03\x05\x00\x01\x02\x09\x01\x28\xe7"
+    serial = Serial(prefix + reply)
+    # Serial.read returns one byte each time, splitting both header and payload.
+    assert detect_pro(serial, timeout=0.02)
+
+
+def test_probe_handles_pauses_between_reply_bytes():
+    serial = Serial()
+    pieces = iter(
+        [
+            b"\x7e",
+            b"",
+            b"\x03",
+            b"\x05",
+            b"\x00",
+            b"",
+            b"\x01",
+            b"\x02",
+            b"\x09",
+            b"\x01",
+            b"\x28",
+            b"\xe7",
+        ]
+    )
+    serial.read = lambda count: next(pieces)
+    assert detect_pro(serial, timeout=0.02)
+
+
+def test_probe_timeout_with_incomplete_reply_is_bounded(monkeypatch):
+    now = [0.0]
+    serial = Serial(b"\x7e\x03\x05\x00\x01")
+    read = serial.read
+
+    def timed_read(count):
+        now[0] += 0.01
+        return read(count)
+
+    serial.read = timed_read
+    monkeypatch.setattr("visualz.dmx.output.time.monotonic", lambda: now[0])
+    assert not detect_pro(serial, timeout=0.1)
+    assert 0.1 <= now[0] <= 0.12

@@ -51,6 +51,7 @@ class OpenDMXBackend:
         self.port = port
         port.baudrate = 250000
         port.bytesize, port.parity, port.stopbits = 8, "N", 2
+        port.rts = False  # Open DMX uses RTS for transmitter direction.
 
     def _drain(self):
         deadline = time.monotonic() + 0.1
@@ -86,24 +87,17 @@ def detect_pro(port, timeout=0.3):
     data = bytearray()
     while time.monotonic() < deadline:
         data.extend(port.read(1))
-        while data:
-            if data[0] != 0x7E:
+        # A zero-length configuration request has a five-byte reply payload.
+        # Slide past noise/truncated headers rather than trusting their lengths.
+        while len(data) >= 4:
+            if data[:4] != b"\x7e\x03\x05\x00":
                 del data[0]
                 continue
-            if len(data) < 4:
+            if len(data) < 10:
                 break
-            size = int.from_bytes(data[2:4], "little")
-            if size > 513:
-                del data[0]
-                continue
-            if len(data) < size + 5:
-                break
-            if data[size + 4] != 0xE7:
-                del data[0]
-                continue
-            if data[1] == 3 and size >= 5:
+            if data[9] == 0xE7:
                 return True
-            del data[: size + 5]
+            del data[0]
     return False
 
 
@@ -210,6 +204,7 @@ class DMXOutput:
     def _run(self):
         backend: Backend | None = None
         deadline = time.monotonic()
+        first_frame = True
         try:
             while not self._stop.is_set():
                 try:
@@ -217,8 +212,9 @@ class DMXOutput:
                         backend = self._connect()
                         deadline = time.monotonic()
                     with self._lock:
-                        frame = self._frame
+                        frame = ZERO_FRAME if first_frame else self._frame
                     backend.send_frame(frame)
+                    first_frame = False
                     now = time.monotonic()
                     with self._lock:
                         self._state["frames"] += 1

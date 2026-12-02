@@ -5,7 +5,7 @@
 - **Ledger:** 0026 · **Spec:** [0026](../specs/0026-dmx-lighting.md) · **Plan:** [T1](../plans/0026-dmx-lighting.md)
 - **Branch:** orch/0026-t1-dmx-output
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-e72e05f9-494d376e8b171631
-- **PR:** draft opened after this commit; its body links this handoff
+- **PR:** https://github.com/pepperhorn/visualz/pull/34
 - **Base commit:** ef9d403
 - **Port:** 5461 (no server started)
 - **Status:** closed
@@ -27,7 +27,7 @@ Send one universe through Pro or Open DMX independently of the renderer, recover
 ## Acceptance criteria
 - [x] Pro label-6 output and Open DMX break/start code/512 slots tested byte for byte.
 - [x] Automatic Pro probe, Open fallback and manual overrides tested.
-- [x] Dedicated 35 fps sender continues while caller stalls; initial buffer and orderly shutdown are zero.
+- [x] Dedicated 35 fps sender continues while caller stalls; the first successful DMX send and orderly shutdown are zero.
 - [x] Missing device, unplug/replug, short writes and unplug during detection recover in tests.
 - [x] FTDI 0403:6001 udev symlink and dialout access installed; python3-serial added to apt packages.
 - [x] Ruff and application/deployment tests pass without DMX hardware.
@@ -60,10 +60,18 @@ Lead to acknowledge through the ledger.
 - **Verification output:**
 ```text
 All checks passed!
-437 passed, 177 skipped in 26.10s
-127 passed in 3.59s
+445 passed, 177 skipped in 31.33s
+127 passed in 3.84s
 ```
 - **Cleanup:** ran orch-deslop; removed a redundant stored fps field, wrapped the interface documentation and formatted the new Python files. Re-ran verification afterward.
 - **Out-of-scope issues found:** pyserial is not declared in the pip project dependency list; apt is covered here.
 - **Follow-ups:** lead may assign the pip dependency declaration; T3 consumes the interface above; T6 checks real hardware.
 - **For GBrain (lead to promote):** DMXking is the confirmed interface; Pro is the default, with an explicit auto mode for Pro detection/Open fallback. No deployment performed.
+
+## Review fixes (review 6160820535 at 056591f)
+- Open DMX now clears RTS before sending. The fake port starts with RTS asserted and rejects Open writes until RTS is cleared, covering forced Open and automatic fallback.
+- A worker-local startup flag keeps the first successful send at zero, even if set_frame runs before serial opening finishes. Gated-factory tests cover Pro, Open and auto, and check that the pending frame follows at the next tick.
+- Pro detection now scans for the expected label-3/five-byte reply instead of waiting for lengths from unrelated headers. Tests cover truncated unrelated and expected headers, repeated start bytes, split replies, read pauses and the existing timeout budget.
+- No files outside the assigned scope changed. No hardware attached or deployment performed.
+- Re-ran orch-deslop on the branch and review diff. The probe now has fewer parsing branches; no further cleanup was needed. Reviewed the return text and PR reply for plain wording.
+- Verification after cleanup: ruff clean; 445 application tests passed, 177 skipped; all 127 deployment tests passed. The 24 DMX tests include all three regression cases. Diff whitespace check passed.
