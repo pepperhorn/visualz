@@ -1,0 +1,19 @@
+# Both clients open every channel at the mixer's actual rate, without conversion.
+pcm.visualz_capture {
+    type dsnoop
+    ipc_key 5212003
+    ipc_key_add_uid false
+    ipc_perm 0600
+    slave {
+        pcm "@HARDWARE@"
+        format S32_LE
+        channels @CHANNELS@
+        rate @RATE@
+        period_size 1024
+        buffer_size 4096
+    }
+    bindings {
+@BINDINGS@
+    }
+    hint.description "Visualz full-width shared capture"
+}
