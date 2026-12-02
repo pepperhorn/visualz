@@ -28,7 +28,7 @@ Next ID: 0018
 
 | 0020 | [quick] One-based Audio channel dropdowns | merged | dependency 0019: coordinated Pi rollout | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0020-audio-channel-dropdowns | https://github.com/pepperhorn/visualz/pull/26 | /home/t3box/.t3/worktrees/visualz/t3-20fb0ad4-571ebaed49b96739 | 0020-impl-r1 · 0020-review-r1 | — | — | [brief](../handoffs/2026-12-02-0020-audio-channel-dropdowns--lead-to-codex.md) · [return](https://github.com/pepperhorn/visualz/blob/dbfa383e38cd1482171b131cd8f8c5235b4b0402/docs/handoffs/2026-12-02-0020-audio-channel-dropdowns--codex-to-lead.md) | 2026-12-02 |
 
-| 0021 | Assets image thumbnails and editable display names | dispatched | lead: dispatch 0021 | codex/gpt-6.1-sol | orch/0021-asset-thumbnails-and-names | — | — | — | [spec](../specs/0021-asset-thumbnails-and-names.md) | [plan](../plans/0021-asset-thumbnails-and-names.md) | [dispatch](../handoffs/2026-12-02-0021-asset-thumbnails-and-names--lead-to-codex.md) | 2026-12-02 |
+| 0021 | Assets image thumbnails and editable display names | dispatched | child 0021-impl-r1 | codex/gpt-6.1-sol | orch/0021-asset-thumbnails-and-names | — | — | 0021-impl-r1 | [spec](../specs/0021-asset-thumbnails-and-names.md) | [plan](../plans/0021-asset-thumbnails-and-names.md) | [dispatch](../handoffs/2026-12-02-0021-asset-thumbnails-and-names--lead-to-codex.md) | 2026-12-02 |
 
 | 0022 | [quick] Flatten Look for phones | proposed | dependency 0021: shared web UI file | codex/gpt-6.1-sol | orch/0022-compact-look | — | — | — | — | — | [brief](../handoffs/2026-12-02-0022-compact-look--lead-to-codex.md) | 2026-12-02 |
 
@@ -74,6 +74,7 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+2026-12-02 0021 dispatched — Assets thumbnails and display names. Codex/gpt-6.1-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0021-impl-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0021-impl-r1.
 2026-12-02 0020 merged — #26 approved exact dbfa383 and squashed as 0eb42e1. 471 tests on reviewed head; merged dropdown code matches and Ruff passed. Pi rollout stays with pending palette restart. 0021 unblocked.
 2026-12-02 0020 in-review — #26 dbfa383, 471 Chromium/Xvfb tests. Independent reviewer codex/gpt-6.2-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0020-review-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0020-review-r1.
 2026-12-02 0023-t1 merged — #24 approved at b0bdf49 and squashed as 359abe7. Reviewer passed 492 full and 67 forced GLES 2.0 tests; eight old modes byte-identical in sampled output. T2 staged pending shared UI availability; no Pi deployment.
