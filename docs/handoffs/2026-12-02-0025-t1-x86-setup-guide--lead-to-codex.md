@@ -57,5 +57,12 @@ None.
 ---
 ## Receiver ack
 
+I will write the first-time OptiPlex 7040 Ubuntu Server guide, document the exact
+VZREC filesystem contract, and link it from the Ubuntu Server section of the Pi
+guide. Recorder configuration remains a T2 placeholder. I will change the
+installer only if investigation confirms a 24.04 amd64 defect, with a regression
+test if needed. I will run verification and orch-deslop, commit a return handoff,
+and open a draft PR. No open questions.
+
 ---
 ## Return
