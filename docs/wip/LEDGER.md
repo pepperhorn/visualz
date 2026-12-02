@@ -18,7 +18,7 @@ Next ID: 0018
 | 0004 | X32 Rack support (X-USB card, S16 stage box): mixer profile and 32-track recording | specced | human: approve spec 0004 and answer its 3 open questions; plan and build follow 0002 and 0003 | — | — | — | — | — | [spec](../specs/0004-x32-support.md) | — | — | 2026-11-14 |
 
 
-| 0014 | Overlay font popup with live type samples | proposed | dependency 0019: shared web UI file | — | — | — | — | — | — | — | 2026-12-02 |
+| 0014 | Overlay font popup with live type samples | proposed | dependency 0020: shared web UI file | — | — | — | — | — | — | — | 2026-12-02 |
 
 | 0016 | Optional transparency for animated video logos | proposed | shared web UI work; then spec codec and reconversion path | — | — | — | — | — | — | — | — | 2026-12-02 |
 
@@ -27,6 +27,8 @@ Next ID: 0018
 | 0018 | [quick] Flatten the Live Auto-cycle panel | dispatched | child 0018-impl-r1 | codex/gpt-6.1-sol | orch/0018-compact-auto-cycle | — | — | 0018-impl-r1 | — | — | [dispatch](../handoffs/2026-12-02-0018-compact-auto-cycle--lead-to-codex.md) | 2026-12-02 |
 
 | 0019 | Live palette picker and twelve new presets | planned | dependency 0018: shared Live template | codex/gpt-6.1-sol | orch/0019-live-palettes | — | — | — | [spec](../specs/0019-live-palettes.md) | [plan](../plans/0019-live-palettes.md) | — | 2026-12-02 |
+
+| 0020 | [quick] One-based Audio channel dropdowns | proposed | dependency 0019: shared web UI file | codex/gpt-6.1-sol | orch/0020-audio-channel-dropdowns | — | — | — | — | — | [brief](../handoffs/2026-12-02-0020-audio-channel-dropdowns--lead-to-codex.md) | 2026-12-02 |
 
 ## Done / closed
 
@@ -67,6 +69,7 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+2026-12-02 0020 queued — user requested Audio channel dropdowns. ALSA device metadata already exposes maximum channel count when available. Keep one-based USB slots and existing stored indexes.
 2026-12-02 0019 planned — user requested palette selection on Live and 12 more palettes. Queue behind 0018, which owns the same template; preserve custom palettes and selection on existing Pi.
 2026-12-02 0018 dispatched — flatten the Live Auto-cycle panel without changing save or transport behavior. Codex/gpt-6.1-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0018-impl-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0018-impl-r1.
 2026-12-02 0017-t1 deployed — #22 approved at d8df6f4 and squash merged as 804c646. Ruff and all 448 merged-main Chromium/Xvfb tests passed. Reviewed HTML verified over LAN and service PID unchanged. Scene ordering deferred; T2 follows 0014. GBrain projects/visualz-phone-layout-pr-22.
