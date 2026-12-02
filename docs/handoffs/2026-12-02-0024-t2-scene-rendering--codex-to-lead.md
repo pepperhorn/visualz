@@ -1,0 +1,127 @@
+# Handoff: 0024-t2 — Scene rendering (Codex → lead)
+
+- Date: 2026-12-02 · Type: return · Ledger: 0024-t2
+- [Spec](../specs/0024-scene-layers.md) · [Plan T2](../plans/0024-scene-layers.md) · [Dispatch](2026-12-02-0024-t2-scene-rendering--lead-to-codex.md) · [T1 exact contract](2026-12-02-0024-t1-scene-cue-contract--codex-to-lead.md)
+- Branch: `orch/0024-t2-scene-rendering`
+- Worktree: `/home/t3box/.t3/worktrees/visualz/t3-a1518276-c517de10ce03fa43`
+- Status: complete; awaiting lead independent review.
+- Base: `57fb4df` (includes T1 `e0d753a`) · Port: 5442 (no server left running)
+- Implementation commit: `5cef24dee5b62540c1307207c84f3e05bb6084d1`. Delivery head is reported with the PR; subsequent commits contain this return document only.
+
+## Goal and scope
+
+Render the T1 atomic scene snapshot, ordered layers and deterministic animations with a composite preview for T3. Own `visualz/render/__init__.py`, new `visualz/render/preview.py`, `visualz/overlay/__init__.py`, new `visualz/overlay/scene.py`, the scene preview handlers/routes in `visualz/server/__init__.py`, `tests/overlay/test_scene.py` and T2 handoffs only. No editor, schema, Store, backup, Pi, deployment, merge, watch or child work.
+
+## Acceptance criteria
+
+- [x] Generator/image/solid backgrounds and ordered image/text/credits layers.
+- [x] Independent cut/six entry and exit presets, hold/once/loop/gap and credits traversal.
+- [x] Recall restart, hide cancellation, live snapshot consistency and standalone/Blackout compatibility.
+- [x] Read-only saved/draft previews with shared clock, layout, compositor and look.
+- [x] Deterministic pixels, resize/resource lifecycle, long credits and realistic mixed stacks.
+- [x] Bounded texture cache and no layer-count cap; no Pi performance claim.
+
+## Outcome
+
+Stage generator, fixed-image and solid backgrounds share the look/postprocess pass. Fixed images use the existing coalescing decoder and fill crop; pending/missing images show black. Scene images/text/credits draw back to front using the premultiplied compositor. The caller already passes one immutable Store snapshot to Engine and Overlay, so mode, look, background and stack use the same transaction.
+
+Text entry/exit independently support cut, fade, four slide directions and scale. Stay, once, hold and post-exit repeat gaps use elapsed seconds, independent of the visual look speed. Cue generation changes restart all layers, visible additions start on first observation, hide/removal drops the clock, and re-show starts fresh. Content/timing/order edits preserve clocks for still-visible IDs; changing timing evaluates the new timing at the existing elapsed value. Zero-duration transitions cut; a zero-total-duration loop remains hidden.
+
+Credits move upward at output pixels/second. Their height is the number of expanded lines times the styled font stride. Each visible row uses the shared styled text rasterizer. Only rows crossing the viewport are rasterized, so credits can exceed the maximum texture height without cutting off later rows. Once disappears after traversal; loop adds a hidden gap. Position selects horizontal anchoring/x offset; scrolling owns y. Text expansion keeps the existing 4096-character bound and per-row rasterizer glyph/texture bounds. Still-image layers cap uploaded texture detail to the selected profile but retain configured display size. A copied animated-logo manifest becomes its first still frame.
+
+Standalone overlays remain above scene layers, including explicit empty stacks. Null stacks preserve legacy composition. Overlay-inclusive Blackout covers both, while background-only Blackout preserves overlays. Resize recreates the overlay surface and drops any incompatible frozen legacy surface. Element textures retain at most 32 MiB, independent of layer count; no layer-count cap is added. This bounds memory, not frame time: stacks exceeding the working set can rerasterize each frame.
+
+## T3 preview wire contract
+
+`GET /api/scenes/{id}/preview?elapsed=3.25` previews the saved scene. Unknown saved ID returns 404.
+
+`POST /api/scenes/{id}/preview?elapsed=3.25` previews a **complete** scene document in `{"scene": document}`. The document ID must match the URL. It may be an unsaved new ID; no saved scene is required for POST. It never writes state, recalls, clears the stage, increments generation, or modifies a preset. Omitted optional background/layers preview generator/no layers; they do not inherit the running cue or standalone overlay.
+
+Example new unsaved scene:
+
+```http
+POST /api/scenes/draft-act/preview?elapsed=0.2
+Content-Type: application/json
+
+{
+  "scene": {
+    "id": "draft-act",
+    "name": "Draft act",
+    "mode": "plasma",
+    "look": {"style": "pixel", "pixel_size": 3, "colour_depth": 16, "dither": true, "palette": "neon", "brightness": 1, "contrast": 1, "saturation": 1, "speed": 1, "reactivity": 1, "halftone": {"dot_size": 6, "angle": 15, "shape": "dot", "style": "duotone", "ink": "@primary", "paper": "@background", "audio_pulse": 0}},
+    "modes": {},
+    "background": {"type": "solid", "colour": "#112233"},
+    "layers": [{
+      "id": "title",
+      "type": "text",
+      "visible": true,
+      "variables": {},
+      "texts": [{"text": "The Band", "position": "lower-third", "font": "Poppins", "size": 48, "colour": "@text"}],
+      "timing": {
+        "enter": {"preset": "slide-left", "seconds": 0.4},
+        "exit": {"preset": "fade", "seconds": 0.6},
+        "playback": "loop", "hold_seconds": 10, "gap_seconds": 5
+      }
+    }]
+  }
+}
+```
+
+The request above is literal JSON. Browser example using the current complete editor draft:
+
+```js
+const response = await fetch(`/api/scenes/${encodeURIComponent(draft.id)}/preview?elapsed=${elapsed}`, {
+  method: 'POST', headers: {'Content-Type': 'application/json'},
+  body: JSON.stringify({scene: structuredClone(draft)})
+});
+if (response.ok) {
+  const url = URL.createObjectURL(await response.blob());
+  // Set preview image src, then revoke the previous object URL.
+}
+```
+
+Success: `200 image/png`, 640×360, `Cache-Control: no-store`. The renderer uses configured stage output dimensions/profile, then contains the result within 640×360 with black letterboxing. Theme and now-playing variables come from one request snapshot. Every visible layer starts at elapsed zero; finite `elapsed` accepts 0–86400 seconds, default zero. Layer clocks/layout/compositor/look are the same implementation as stage.
+
+Errors: invalid JSON/document, ID mismatch, nonfinite elapsed/content, duplicate layer IDs or unknown registered asset references return 400 JSON via existing middleware. Unknown GET ID is 404. A concurrent render returns 503 with `Retry-After: 1`; unavailable EGL, renderer failure or the 20-second subprocess deadline returns 503. There is no server image cache and no persisted preview state. One isolated offscreen process runs per application at a time; client cancellation keeps the slot occupied until work completes. T3 should debounce/coalesce edits, keep one request in flight, ignore stale responses by draft revision/request sequence, revoke old object URLs, and retry busy responses without writing a live cue.
+
+## Decisions and limitations
+
+An isolated EGL pbuffer subprocess reuses Engine and Overlay without creating a Store or touching the live SDL context. No dependency was added; libEGL is part of the existing GLES platform. EGL tries the native default display then Mesa surfaceless. Host Mesa works with and without Xvfb; native Pi offscreen-context availability, throughput and USB capture coexistence require the lead's separately approved qualification. Failure is explicit 503, never a synthetic successful frame.
+
+Previews use neutral audio, no camera capture, no boot address/standalone overlay and ignore Blackout to keep editing usable. Generator time is deterministic; preview does not reproduce the stage's audio, beat history, feedback textures or gallery transport position. Gallery/kaleido source previews prepare their initial saved source (up to five seconds) rather than racing a decoder and returning black. Scene animation parity is tested at equal logical output size and elapsed times; scaled thumbnails can naturally round differently from full output. Solid backgrounds are opaque output; RGBA colours use RGB before the look pass.
+
+No open scope questions. Lead next action: fresh independent exact-head review, then T3. Practical stack depth, Pi frame time and preview performance remain hardware qualification work, not claimed by these host tests.
+
+## Verification
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+LIBGL_ALWAYS_SOFTWARE=1 MESA_GLES_VERSION_OVERRIDE=2.0 xvfb-run -a .venv/bin/pytest -q tests/render tests/overlay
+140 passed, 1 warning in 42.99s
+xvfb-run -a .venv/bin/pytest -q tests/overlay/test_scene.py tests/server/test_scene_cues.py
+42 passed, 1 warning in 36.70s
+git diff --check
+passed
+```
+
+Final full verification after orch-deslop:
+
+```text
+LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a .venv/bin/pytest -q
+619 passed, 1 warning in 312.92s (0:05:12)
+.venv/bin/ruff check .
+All checks passed!
+git diff --check
+passed
+```
+
+No skips. Playwright was installed in the worktree environment and uses the existing Chromium cache; no dependency files changed. The only warning is pygame's upstream pkg_resources deprecation.
+
+One intermediate automatic-driver full run reached 618 passes but failed `test_crossfade_uses_shared_stage_mix_and_palette[star-tunnel]` during its initial plasma draw: EGL reported permission denied on host `/dev/dri` nodes and PyOpenGL could not retrieve a current context. That failure precedes the scene path. The original full run passed 617 tests before the final two preview/credits regressions were added; a subsequent 140-test render/overlay rerun and all 44 existing five-mode tests passed unchanged. Final qualification forces software GL to avoid host driver selection; the forced-GLES command above also uses software GL.
+
+## Known gotchas and cleanup
+
+GBrain search used `projects/visualz-overlays-pr-10`, `projects/visualz-stage-engine-pr-12`, `projects/visualz-five-mode-renderers-pr-24`, and `projects/visualz-overlay-integration-pr-11` as context; repo docs/T1 are the contract. Only the lead writes GBrain.
+
+orch-deslop reviewed implementation, tests and this prose. Removed unrelated server formatting changes and avoided a separate preview animation/layout implementation. Cached credits font metrics and rasterized only visible rows. Final verification is rerun after cleanup.
