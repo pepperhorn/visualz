@@ -285,7 +285,10 @@ def reconvert(data_dir, asset, **limits):
     if not asset.get("original"):
         raise ValueError("Asset has no retained original for reconversion")
     original = checked_path(Path(data_dir), asset["original"])
-    return ingest(data_dir, asset["name"], original.read_bytes(), asset["kind"], **limits)
+    result = ingest(data_dir, asset["name"], original.read_bytes(), asset["kind"], **limits)
+    if "display_name" in asset:
+        result["display_name"] = asset["display_name"]
+    return result
 
 
 class ReconvertWorker:

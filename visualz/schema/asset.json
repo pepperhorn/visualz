@@ -33,6 +33,12 @@
     "name": {
       "type": "string"
     },
+    "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "pattern": ".*\\S.*"
+    },
     "warnings": {
       "type": "array",
       "items": {

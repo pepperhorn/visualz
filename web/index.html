@@ -556,6 +556,25 @@
       .item-actions {
         margin-bottom: 12px;
       }
+      .asset-heading {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+      }
+      .asset-heading > div:last-child {
+        flex: 1;
+        min-width: 0;
+      }
+      .asset-thumbnail {
+        width: 64px;
+        height: 64px;
+        flex: 0 0 64px;
+        object-fit: contain;
+        font-size: 12px;
+      }
+      .asset-entry {
+        overflow-wrap: anywhere;
+      }
       .hint {
         font-size: 13px;
         line-height: 1.5;
@@ -880,6 +899,18 @@
         });
         const pendingEdits = [];
         const drafts = new WeakMap();
+        const missingThumbnails = new Set();
+        document.addEventListener(
+          "error",
+          (event) => {
+            const path = event.target.dataset?.thumbnail;
+            if (path) {
+              missingThumbnails.add(path);
+              render();
+            }
+          },
+          true,
+        );
         // Broadcasts have no revisions: refresh edited resources instead of trusting their payloads.
         const protectedScopes = [];
         const prefixOf = (prefix, path) =>
@@ -1373,7 +1404,7 @@
           const asset = Object.values(state.assets).find(
             (a) => a.path === value,
           );
-          return asset ? asset.name : String(value);
+          return asset ? asset.display_name || asset.name : String(value);
         }
         function formSeed(schema, field) {
           const value = seed(schema);
@@ -2234,8 +2265,44 @@
             collectionList(root, "picture_sets");
             const c = card("Media library", root);
             for (const a of Object.values(state.assets)) {
-              const row = el("div", undefined, "card");
-              row.append(el("h3", a.name || a.id), el("p", a.path, "hint"));
+              const row = el("div", undefined, "card asset-entry");
+              row.dataset.key = a.id;
+              const heading = el("div", undefined, "asset-heading"),
+                details = el("div"),
+                name = a.display_name || a.name || a.id;
+              if (a.kind === "image") {
+                if (missingThumbnails.has(a.path)) {
+                  const fallback = el(
+                    "span",
+                    "Preview unavailable",
+                    "asset-thumbnail",
+                  );
+                  fallback.setAttribute("role", "img");
+                  fallback.setAttribute(
+                    "aria-label",
+                    "Preview unavailable for " + name,
+                  );
+                  heading.append(fallback);
+                } else {
+                  const image = el("img", undefined, "asset-thumbnail");
+                  image.loading = "lazy";
+                  image.alt = "Preview of " + name;
+                  image.dataset.thumbnail = a.path;
+                  image.src =
+                    "/" + a.path.split("/").map(encodeURIComponent).join("/");
+                  heading.append(image);
+                }
+                details.append(
+                  el("h3", name),
+                  inputField(
+                    schemas.asset.properties.display_name,
+                    name,
+                    ["assets", a.id, "display_name"],
+                  ),
+                );
+              } else details.append(el("h3", name));
+              heading.append(details);
+              row.append(heading, el("p", a.path, "hint"));
               if (a.warnings)
                 row.append(el("p", JSON.stringify(a.warnings), "hint"));
               if (["image", "clip"].includes(a.kind))
