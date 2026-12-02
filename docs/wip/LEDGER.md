@@ -18,7 +18,7 @@ Next ID: 0018
 | 0004 | X32 Rack support (X-USB card, S16 stage box): mixer profile and 32-track recording | specced | human: approve spec 0004 and answer its 3 open questions; plan and build follow 0002 and 0003 | — | — | — | — | — | [spec](../specs/0004-x32-support.md) | — | — | 2026-11-14 |
 
 
-| 0014 | Overlay font popup with live type samples | proposed | dependency 0020: shared web UI file | — | — | — | — | — | — | — | 2026-12-02 |
+| 0014 | Preview picker for styled choices (palette, font, assets, position) | dispatched | lead: delegate | codex/gpt-6.1-sol | orch/0014-preview-picker | — | — | — | [spec](../specs/0014-preview-picker.md) | [plan](../plans/0014-preview-picker.md) | [dispatch](../handoffs/2026-12-02-0014-preview-picker--lead-to-codex.md) | 2026-12-02 |
 
 | 0016 | Optional transparency for animated video logos | proposed | shared web UI work; then spec codec and reconversion path | — | — | — | — | — | — | — | — | 2026-12-02 |
 
@@ -71,6 +71,7 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+2026-12-02 0014 specced, planned and dispatched: widened from the font popup to a shared preview picker on human request.
 2026-12-02 0024-t1 dispatched — scene layers and atomic cues. Codex/gpt-6.1-sol node:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0024-t1-impl-r1; thread:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0024-t1-impl-r1. Renderer and UI depend on this contract.
 2026-12-02 videopi deployed ac834b5 — full pre-upgrade data/code snapshot retained. Verified LAN HTML checksum, v3 with 13 modes and 15 palettes, pre-upgrade settings retained, X32 capture 32ch/44.1 kHz without error and no throttling. Brief low-profile VC4 medians: Plasma 20.9, Spectrum Grid 20.1, Oscilloscope 20.9, Star Tunnel 23.4, Ribbons 21.7, Beat Mosaic 24.0 fps. Original mode and Auto-cycle restored; recorder remains stopped. Fresh UI link sent.
 2026-12-02 0023-t2 merged — #29 approved e11fa72 and squashed as ac834b5. 546 full and 67 GLES tests at reviewed head; merged non-docs matches and Ruff passed. Pi release pending restart window and performance qualification.
