@@ -5,6 +5,9 @@
 - **Ledger:** 0012 (quick; no separate spec or plan)
 - **Branch:** orch/0012-fractional-control-sliders
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-0e4dc859-fcdd8a5c5320810b
+- **PR:** https://github.com/pepperhorn/visualz/pull/14 (draft)
+- **Implementation commit:** 0fc3ace
+- **Acknowledgement commit:** ae86ef4
 - **Base commit:** c749198
 - **Port:** 5320 (not used; tests use temporary aiohttp ports)
 - **Status:** closed
