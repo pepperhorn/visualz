@@ -5,7 +5,7 @@
 - **Ledger:** 0015 · **Spec:** [0015-system-backup](../specs/0015-system-backup.md) · **Plan:** [0015-system-backup](../plans/0015-system-backup.md) (T1)
 - **Branch:** `orch/0015-t1-system-backup`
 - **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-a3a85ab8-02b328ba47b02b47`
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/15
 - **Base commit:** `bdacbeb` (local main at task start)
 - **Port:** 5351; no server left running
 - **Status:** closed
@@ -71,6 +71,7 @@ None.
 ## Return
 
 - **Outcome:** done
+- **Implementation commit:** `eb9337b`; receiver acknowledgement: `6094ab3`. The following docs-only commit records the PR URL.
 - **What changed:** complete archive builder and internal download route; 21 backend tests.
 - **Verification output:** see above.
 - **Out-of-scope issues found:** none.
