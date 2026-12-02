@@ -6,9 +6,9 @@ Unknown newer versions are rejected and quarantined by Store, never overwritten.
 
 from copy import deepcopy
 
-from visualz.schema import PALETTE_PRESETS
+from visualz.schema import PALETTE_PRESETS, defaults
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def stamp_version(state):
@@ -23,7 +23,15 @@ def install_palettes(state):
     return state
 
 
-MIGRATIONS = {0: stamp_version, 1: install_palettes}
+def install_visual_modes(state):
+    catalog = defaults()["settings"]["modes"]
+    for mode in ("spectrum-grid", "oscilloscope", "star-tunnel", "ribbons", "beat-mosaic"):
+        state["settings"]["modes"].setdefault(mode, catalog[mode])
+    state["schema_version"] = 3
+    return state
+
+
+MIGRATIONS = {0: stamp_version, 1: install_palettes, 2: install_visual_modes}
 
 
 def migrate(state):

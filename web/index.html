@@ -303,7 +303,10 @@
         gap: 8px;
       }
       .mode-grid button {
-        padding: 48px 2px 6px;
+        min-height: 56px;
+        padding: 30px 2px 6px;
+        overflow-wrap: anywhere;
+        line-height: 1.2;
         font-size: clamp(10px, 2.7vw, 12px);
         text-shadow:
           0 1px 3px #000,
@@ -386,6 +389,34 @@
             #182436 66%
           ),
           radial-gradient(circle at 70% 25%, #ffe14a 10%, #283448 11%);
+      }
+      .mode-grid [data-mode="spectrum-grid"] {
+        background-image:
+          repeating-linear-gradient(90deg, transparent 0 13%, #102030 14% 17%),
+          repeating-linear-gradient(0deg, transparent 0 8px, #102030 9px 11px),
+          linear-gradient(0deg, #35d6c5, #ffe14a 70%, #e0245e);
+      }
+      .mode-grid [data-mode="oscilloscope"] {
+        background-image:
+          repeating-linear-gradient(165deg, transparent 0 14px, #35d6c5 15px 17px, transparent 18px 30px),
+          repeating-linear-gradient(15deg, #091a2c 0 18px, #e0245e 19px 21px, #091a2c 22px 34px);
+      }
+      .mode-grid [data-mode="star-tunnel"] {
+        background-image:
+          radial-gradient(ellipse, #091020 12%, transparent 75%),
+          repeating-conic-gradient(from 15deg, #091020 0 21deg, #ffffff 22deg 23deg, #091020 24deg 45deg);
+      }
+      .mode-grid [data-mode="ribbons"] {
+        background-image: repeating-radial-gradient(
+          ellipse at 10% 110%, #10152c 0 10px, #35d6c5 11px 15px,
+          #10152c 16px 23px, #e0245e 24px 28px, #10152c 29px 36px
+        );
+      }
+      .mode-grid [data-mode="beat-mosaic"] {
+        background-image: repeating-conic-gradient(
+          #e0245e 0 25%, #16314d 0 50%, #ffe14a 0 75%, #35d6c5 0
+        );
+        background-size: 34px 28px;
       }
       #live-slides .grid {
         grid-template-columns: repeat(3, minmax(0, 1fr));

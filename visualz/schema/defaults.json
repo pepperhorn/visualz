@@ -112,6 +112,26 @@
       "gallery": {
         "params": {},
         "quality": "auto"
+      },
+      "spectrum-grid": {
+        "params": {},
+        "quality": "auto"
+      },
+      "oscilloscope": {
+        "params": {},
+        "quality": "auto"
+      },
+      "star-tunnel": {
+        "params": {},
+        "quality": "auto"
+      },
+      "ribbons": {
+        "params": {},
+        "quality": "auto"
+      },
+      "beat-mosaic": {
+        "params": {},
+        "quality": "auto"
       }
     },
     "hardware_profile": "auto"
@@ -196,5 +216,5 @@
   },
   "active_scene": null,
   "active_overlay": null,
-  "schema_version": 2
+  "schema_version": 3
 }
