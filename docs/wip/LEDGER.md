@@ -30,6 +30,8 @@ Next ID: 0018
 
 | 0020 | [quick] One-based Audio channel dropdowns | proposed | dependency 0019: shared web UI file | codex/gpt-6.1-sol | orch/0020-audio-channel-dropdowns | — | — | — | — | — | [brief](../handoffs/2026-12-02-0020-audio-channel-dropdowns--lead-to-codex.md) | 2026-12-02 |
 
+| 0021 | Assets image thumbnails and editable display names | specced | dependency 0020: shared web UI file | codex/gpt-6.1-sol | orch/0021-asset-thumbnails-and-names | — | — | — | [spec](../specs/0021-asset-thumbnails-and-names.md) | — | — | 2026-12-02 |
+
 ## Done / closed
 
 | K | Title | PR | Merged | Notes |
@@ -69,6 +71,7 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+2026-12-02 0021 queued — user requested Assets thumbnails and editable picture names. Reconversion uses the original name; do not repurpose it as display metadata.
 2026-12-02 0020 queued — user requested Audio channel dropdowns. ALSA device metadata already exposes maximum channel count when available. Keep one-based USB slots and existing stored indexes.
 2026-12-02 0019 planned — user requested palette selection on Live and 12 more palettes. Queue behind 0018, which owns the same template; preserve custom palettes and selection on existing Pi.
 2026-12-02 0018 dispatched — flatten the Live Auto-cycle panel without changing save or transport behavior. Codex/gpt-6.1-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0018-impl-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0018-impl-r1.
