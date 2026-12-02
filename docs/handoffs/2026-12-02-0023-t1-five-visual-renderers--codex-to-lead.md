@@ -54,7 +54,7 @@ git diff --stat c230f2e...HEAD
 - The warning is pygame's existing `pkg_resources` deprecation.
 - No Pi or hardware performance measurement was attempted. Xvfb results do not qualify Pi performance or Auto-cycle readiness.
 
-## Decisions made
+## Initial implementation decisions (review changes below)
 
 - Grid uses one 64×1 RGBA FFT texture, with neighbouring FFT values sampled into 32 columns. A reused CPU array holds the upload.
 - Scope uses two additional internal-resolution RGBA history targets, at most three texture reads per fragment, nearest history filtering, time-based decay and intensity applied to incoming traces rather than repeatedly multiplying history.
@@ -76,9 +76,49 @@ None for T1.
 
 Lead: independent exact-head review, then T2 catalog and phone tiles. Pi performance qualification against existing modes is still required before recommending the modes for Auto-cycle. No catalog entries or saved-state changes are included here.
 
-## Return
+## Initial return
 
 - **Outcome:** done
 - **Commits:** `be464a7` acknowledges dispatch; `6a80bdd` contains the verified renderer/test implementation and return document. This final documentation commit adds the PR URL; the code and tests match the 470-test run. Exact final head is reported in the T3 task result.
 - **Out-of-scope issues found:** none.
 - **For GBrain (lead to promote):** none beyond the existing hardware qualification gate.
+
+## Review fix round 1
+
+[Exact-head review](https://github.com/pepperhorn/visualz/pull/24#pullrequestreview-6149581737) covered `9cd9af278a0f9054eedc6727d533b82336755b4d`. All four findings are addressed within the existing renderer/test ownership:
+
+1. Scope samples history in untransformed screen coordinates, with the existing Y flip. Trace coordinates still honor mode zoom. Each positive frame interval subtracts at least one RGBA8 code value in addition to exponential decay, preventing low-level rounding plateaus; zero-delta draws preserve history. Readback regressions cover zoom .5/2 at 30/60 Hz and exact convergence to frozen idle output at 30/60/120 Hz.
+2. Mosaic advances by the nonnegative cumulative beat-sequence delta, modulo 64. Tunnel triggers one burst for the latest snapshot. Tests compare detailed/sparse snapshots, initial jumps, wraparound, held/decreasing counters, and boolean rising edges; held boolean input preserves pixels.
+3. Tunnel and Mosaic use a bounded 16×16 seed permutation instead of a large sine-product fraction. The integer arithmetic stays below 256 and is exact in binary16. Tests simulate each operation in NumPy float16, verify 256 distinct seeds, 60 distinct seeds in every Mosaic layout with no unchanged seeds on adjacent layouts, and compare actual mediump GL output to the half-precision reference. This is an arithmetic simulation and Mesa GL verification, not a Pi precision measurement.
+4. Tunnel background phase follows integrated travel, as the stars do. Pixel-exact regressions change mode speed to 0, .25 and 2 at the same timestamp after 40 seconds; both travel and the complete image remain continuous.
+
+### Renderer overhead suggestion (separate from required fixes)
+
+Implemented within renderer scope: Scope lazily allocates one history target, reused across frames and released on resize/close. Copying from the separate mode target into that history avoids a second history framebuffer. The GL lifecycle regression checks zero initial allocation, one reused target, deletion on resize and recreation at the new size. Scope history allocation is zero before first use and half its previous size after use. FFT packing/upload is limited to current or outgoing Grid frames; the upload-count regression covers activation, fade-out and completed transitions. No timing or hardware performance claim is made for these reductions.
+
+### Fix-round verification
+
+Post-deslop verification passed:
+
+- Ruff: `All checks passed!`; `git diff --check` clean.
+- Forced GLES 2.0 renderer suite: `67 passed, 1 warning in 16.81s`, no skips.
+- Full Chromium/Xvfb suite: `492 passed, 1 warning in 147.20s (0:02:27)`, no skips.
+- Context probe: `OpenGL ES 2.0 Mesa 26.0.8-1ubuntu0.3`, `llvmpipe (LLVM 21.1.8, 256 bits)`.
+- An earlier full run terminated with exit 143 without a test failure or summary. The successful final run used dedicated display 223.
+- orch-deslop reviewed code/prose and removed a redundant empty history list from the resize-clear pass; verification above followed that cleanup.
+
+Actual final commands:
+
+```bash
+.venv/bin/ruff check .
+MESA_GLES_VERSION_OVERRIDE=2.0 xvfb-run -n 223 .venv/bin/pytest tests/render -q -rs
+xvfb-run -n 223 .venv/bin/pytest -q -rs
+git diff --check
+```
+
+Scope, acceptance criteria, open questions and hardware limitations above still apply. No changes to catalog, browser, audio capture, Pi or persisted state. No child work, merge or watch.
+
+
+### Fix-round return
+
+Outcome: done. Final commit contains the four review fixes, the separately described overhead reductions, deterministic regressions and this updated handoff. The T3 task result and PR response report the exact pushed head. Independent re-review remains with the lead. No hardware qualification or additional product decisions were made.

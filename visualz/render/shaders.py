@@ -5,8 +5,11 @@ varying vec2 uv;
 uniform float time, bass, mid, treble, level, beat, amount, progress, transition, quality, zoom, intensity;
 uniform vec2 resolution;
 uniform sampler2D source, previous, waveform, spectrum;
-uniform float travel, layout, trail_decay, reactivity;
+uniform float travel, layout, trail_decay, trail_step, reactivity;
 uniform float has_source;
+// Integer intermediates stay below 256 and are exact even in binary16 mediump.
+float small_seed(vec2 p){p=mod(p,16.);
+ return (mod(p.x*5.+p.y*3.,16.)*16.+mod(p.x*2.+p.y*5.,16.))/256.;}
 vec3 rainbow(float n){return .5+.5*cos(n+vec3(0.,2.1,4.2));}
 """
 
@@ -68,15 +71,15 @@ BODIES = {
  float a=1.-smoothstep(.005,.02,abs(uv.y-(.32+left*.19*reactivity+idle)));
  float b=1.-smoothstep(.005,.02,abs(uv.y-(.68+right*.19*reactivity-idle)));
  vec3 trace=rainbow(.3+treble)*a+rainbow(2.+mid)*b;
- vec3 trail=texture2D(previous,vec2(uv.x,1.-uv.y)).rgb*trail_decay;
+ vec3 trail=max(vec3(0.),texture2D(previous,vec2(screen.x,1.-screen.y)).rgb*trail_decay-vec3(trail_step));
  vec3 c=max(trail,(trace*.85+vec3(.008,.012,.02))*intensity);""",
     "star-tunnel": """vec2 p=(uv-.5)*vec2(resolution.x/resolution.y,1.);
  float radius=max(.015,length(p));float angle=atan(p.y,p.x)/6.2832+.5;
  vec2 cell=vec2(angle*48.,1./radius+travel);vec2 id=floor(cell);vec2 f=fract(cell)-.5;
- float seed=fract(sin(dot(vec2(id.x,mod(id.y,64.)),vec2(12.9898,78.233)))*437.);
+ float seed=small_seed(id);
  float star=(1.-smoothstep(.025,.12,abs(f.x)))*(1.-smoothstep(.08,.35,abs(f.y)));
  vec3 c=rainbow(seed*6.+treble)*star*(.3+radius)*smoothstep(.04,.15,radius);
- c+=rainbow(radius*5.-time*.1)*.025;""",
+ c+=rainbow(radius*5.-travel*(6.2831853/64.))*.025;""",
     "ribbons": """vec2 p=uv;vec3 c=vec3(.008,.012,.025);
  for(int i=0;i<4;i++){float f=float(i);float energy=bass;
  if(i==1)energy=mid;if(i==2)energy=treble;if(i==3)energy=level;
@@ -85,7 +88,8 @@ BODIES = {
  float ribbon=1.-smoothstep(.012+energy*.02,.045+energy*.025,abs(p.y-center));
  c+=rainbow(f*1.4+p.x+treble*.3)*ribbon*(.45+energy*.5);}""",
     "beat-mosaic": """vec2 cell=floor(uv*vec2(10.,6.));vec2 f=fract(uv*vec2(10.,6.));
- float seed=fract(sin(dot(cell,vec2(12.9898,78.233))+layout*1.71)*437.);
+ float index=cell.x+cell.y*10.;
+ float seed=small_seed(vec2(mod(index,16.)+mod(layout,16.),floor(index/16.)+floor(layout/16.)));
  float tile=step(.04,f.x)*step(f.x,.96)*step(.04,f.y)*step(f.y,.96);
  float shade=.35+seed*.5+.025*sin(time*.4+seed*6.);
  vec3 c=rainbow(seed*6.)*tile*shade*(.8+level*.2);""",
@@ -100,7 +104,7 @@ def fragment(name):
     }.get(name, "c*=intensity*(1.+beat*.15);")
     return (
         HEADER
-        + "void main(){vec2 coord=(uv-.5)/zoom+.5;"
+        + "void main(){vec2 screen=uv;vec2 coord=(uv-.5)/zoom+.5;"
         + BODIES[name].replace("uv", "coord")
         + gain
         + "gl_FragColor=vec4(c,1.);}"

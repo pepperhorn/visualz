@@ -108,13 +108,8 @@ class Engine:
             self.targets = [Framebuffer(size) for _ in range(2)]
             self.history = [Framebuffer(size) for _ in range(2)]
             self.gallery_history = [Framebuffer(size) for _ in range(2)]
-            self.scope_history = [Framebuffer(size) for _ in range(2)]
-            for target in self.scope_history:
-                target.texture.bind()
-                gl = api()
-                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST)
-                gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_NEAREST)
-            for target in self.targets + self.history + self.gallery_history + self.scope_history:
+            self.scope_history = []
+            for target in self.targets + self.history + self.gallery_history:
                 target.bind()
                 api().glClearColor(0, 0, 0, 1)
                 api().glClear(api().GL_COLOR_BUFFER_BIT)
@@ -276,6 +271,14 @@ class Engine:
 
     def _draw_mode(self, name, target, state, audio, source, old, progress, amount, present):
         gl = api()
+        if name == "oscilloscope" and not self.scope_history:
+            self.scope_history = [Framebuffer(self.size)]
+            self.scope_history[0].texture.bind()
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_NEAREST)
+            self.scope_history[0].bind()
+            gl.glClearColor(0, 0, 0, 1)
+            gl.glClear(gl.GL_COLOR_BUFFER_BIT)
         target.bind()
         gl.glDisable(gl.GL_BLEND)
         if name == "gallery" and self.gallery_waiting and self.gallery_has_frame:
@@ -303,6 +306,7 @@ class Engine:
             layout=float(self.motion.layout),
             reactivity=look["reactivity"],
             trail_decay=float(np.exp(-self.frame_dt * 5)),
+            trail_step=1 / 255 if self.frame_dt > 0 else 0.0,
             zoom=parameter("zoom", 1.0, 0.25, 4.0),
             intensity=parameter("intensity", 1.0, 0.0, 2.0),
             resolution=self.size,
@@ -369,7 +373,7 @@ class Engine:
                 "gallery": self.gallery_history,
                 "oscilloscope": self.scope_history,
             }[name]
-            history[1].bind()
+            history[0 if name == "oscilloscope" else 1].bind()
             self.copy.use()
             target.texture.bind()
             gl.glUniform1i(gl.glGetUniformLocation(self.copy.id, "image"), 0)
@@ -429,10 +433,11 @@ class Engine:
             wave[index, :, :3] = ((np.asarray(audio[key]) + 1) * 127.5).astype("uint8")[:, None]
         wave[:, :, 3] = 255
         self.waveform.update(wave.tobytes())
-        self.spectrum_data[0, :, :3] = (
-            np.clip(np.asarray(audio["spectrum"]) * settings["look"]["reactivity"], 0, 1) * 255
-        ).astype(np.uint8)[:, None]
-        self.spectrum.update(self.spectrum_data.tobytes())
+        if mode == "spectrum-grid" or (fade < 1 and self.old_mode == "spectrum-grid"):
+            self.spectrum_data[0, :, :3] = (
+                np.clip(np.asarray(audio["spectrum"]) * settings["look"]["reactivity"], 0, 1) * 255
+            ).astype(np.uint8)[:, None]
+            self.spectrum.update(self.spectrum_data.tobytes())
         self._draw_mode(mode, self.targets[0], state, audio, source, old, progress, amount, present)
         if self.old_mode and fade < 1:
             self._draw_mode(

@@ -190,3 +190,169 @@ def test_scope_intensity_does_not_amplify_history_each_frame(stage):
     for _ in range(10):
         held = draw(stage, "oscilloscope")
     np.testing.assert_array_equal(held, first)
+
+
+@pytest.mark.parametrize("zoom", [0.5, 2.0])
+@pytest.mark.parametrize("fps", [30, 60])
+def test_scope_history_stays_in_screen_space(stage, zoom, fps):
+    _, state = stage
+    state["settings"]["look"]["speed"] = 0
+    params = dict(zoom=zoom, intensity=1)
+    state["settings"]["modes"]["oscilloscope"] = dict(params=params)
+    first = draw(stage, "oscilloscope", audio=dict(neutral(), waveform_left=(1.0,) * 256))
+    params["intensity"] = 0
+    for frame in range(1, 5):
+        faded = draw(stage, "oscilloscope", frame / fps)
+        # Decay can shrink the bright support, but must never move or enlarge it.
+        assert not np.any((faded > 30) & (first <= 30))
+        assert faded.max() > 50
+
+
+@pytest.mark.parametrize("fps", [30, 60, 120])
+def test_scope_low_trail_values_converge_to_idle(stage, fps):
+    _, state = stage
+    state["settings"]["look"]["speed"] = 0
+    idle = draw(stage, "oscilloscope")
+    draw(stage, "oscilloscope", audio=dict(neutral(), waveform_left=(1.0,) * 256))
+    for frame in range(1, fps * 4 + 1):
+        final = draw(stage, "oscilloscope", frame / fps)
+    np.testing.assert_array_equal(final, idle)
+
+
+@pytest.mark.parametrize(
+    "sequences", [[0, 1, 2, 3], [0, 3], [3], [0, 1, 3], [0, 67], [0, 3, 3], [0, 3, 1]]
+)
+def test_mosaic_sequence_jumps_count_every_event(stage, sequences):
+    engine, _ = stage
+    for sequence in sequences:
+        result = draw(stage, "beat-mosaic", audio=neutral(sequence))
+    assert engine.motion.layout == 3
+    engine.motion.layout = 0
+    engine.motion.sequence = 0
+    expected = draw(stage, "beat-mosaic", audio=neutral(3))
+    np.testing.assert_array_equal(result, expected)
+
+
+def test_mosaic_boolean_fallback_pixels_hold_until_next_rising_edge(stage):
+    def audio(beat):
+        frame = dict(neutral(), beat=beat)
+        del frame["beat_sequence"]
+        return frame
+
+    first = draw(stage, "beat-mosaic", audio=audio(True))
+    np.testing.assert_array_equal(draw(stage, "beat-mosaic", audio=audio(True)), first)
+    np.testing.assert_array_equal(draw(stage, "beat-mosaic", audio=audio(False)), first)
+    second = draw(stage, "beat-mosaic", audio=audio(True))
+    assert np.abs(second.astype(float) - first).mean() > 10
+
+
+@pytest.mark.parametrize("speed", [0.0, 0.25, 2.0])
+def test_tunnel_speed_edit_has_pixel_continuity_at_same_timestamp(stage, speed):
+    engine, state = stage
+    draw(stage, "star-tunnel")
+    for now in range(1, 41):
+        before = draw(stage, "star-tunnel", now)
+    travel = engine.motion.travel
+    state["settings"]["modes"]["star-tunnel"] = dict(params=dict(speed=speed))
+    after = draw(stage, "star-tunnel", 40.0)
+    assert engine.motion.travel == travel
+    np.testing.assert_array_equal(after, before)
+
+
+def test_fft_upload_only_runs_for_active_or_outgoing_grid(stage, monkeypatch):
+    engine, state = stage
+    uploads = []
+    original = engine.spectrum.update
+
+    def upload(data):
+        uploads.append(data)
+        original(data)
+
+    monkeypatch.setattr(engine.spectrum, "update", upload)
+    draw(stage, "plasma")
+    draw(stage, "ribbons", 1.0)
+    assert uploads == []
+    draw(stage, "spectrum-grid", 2.0, dict(neutral(), spectrum=(1.0,) * 64))
+    assert len(uploads) == 1
+    state["settings"]["fade_seconds"] = 1
+    draw(stage, "plasma", 3.0)
+    draw(stage, "plasma", 3.5)
+    assert len(uploads) == 3
+    draw(stage, "plasma", 4.1)
+    assert len(uploads) == 3
+
+
+def half_seed(x, y):
+    """Simulate each small_seed operation at binary16 precision."""
+    x = np.mod(np.asarray(x, dtype=np.float16), np.float16(16))
+    y = np.mod(np.asarray(y, dtype=np.float16), np.float16(16))
+    high = np.mod(x * np.float16(5) + y * np.float16(3), np.float16(16))
+    low = np.mod(x * np.float16(2) + y * np.float16(5), np.float16(16))
+    return (high * np.float16(16) + low) / np.float16(256)
+
+
+def test_seed_variation_survives_binary16_for_tunnel_and_all_mosaic_layouts():
+    x, y = np.meshgrid(np.arange(48), np.arange(64))
+    seeds = half_seed(x, y)
+    assert np.isfinite(seeds).all()
+    assert len(np.unique(seeds)) == 256
+    np.testing.assert_array_equal(seeds[:16, :16], seeds[16:32, 16:32])
+    previous = None
+    index = np.arange(60)
+    layouts = []
+    for layout in range(64):
+        current = half_seed(index % 16 + layout % 16, index // 16 + layout // 16)
+        assert len(np.unique(current)) == 60
+        assert np.count_nonzero(current == 0) <= 1
+        if previous is not None:
+            assert np.all(previous != current)
+        previous = current
+        layouts.append(current)
+    assert np.all(layouts[-1] != layouts[0])
+
+
+def test_mediump_seed_shader_matches_half_precision_reference(stage):
+    from visualz.gl import Program
+    from visualz.render.shaders import HEADER
+
+    engine, _ = stage
+    program = Program(
+        HEADER
+        + """void main(){
+        vec2 cell=floor(uv*16.);
+        gl_FragColor=vec4(vec3(small_seed(cell)),1.);}"""
+    )
+    gl = api()
+    try:
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+        gl.glViewport(0, 0, 160, 96)
+        program.use()
+        engine.quad.draw(program)
+        data = np.empty((96, 160, 4), dtype=np.uint8)
+        gl.glReadPixels(0, 0, 160, 96, gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, data)
+        x, y = np.meshgrid(np.arange(16), np.arange(16))
+        expected = half_seed(x, y).astype(float) * 255
+        samples = data[::-1][3::6, 5::10, 0]
+        np.testing.assert_allclose(samples, expected, atol=1)
+        assert len(np.unique(samples)) >= 250
+    finally:
+        program.close()
+
+
+def test_scope_history_is_one_lazy_reused_target_released_on_resize(stage):
+    engine, state = stage
+    draw(stage, "plasma")
+    assert engine.scope_history == []
+    draw(stage, "oscilloscope")
+    assert len(engine.scope_history) == 1
+    target = engine.scope_history[0]
+    draw(stage, "oscilloscope", 0.1)
+    assert engine.scope_history[0] is target
+    draw(stage, "plasma", 0.2)
+    state["settings"]["stage"].update(render_width=80, render_height=64)
+    draw(stage, "plasma", 0.3)
+    assert not api().glIsFramebuffer(target.id)
+    assert engine.scope_history == []
+    draw(stage, "oscilloscope", 0.4)
+    assert len(engine.scope_history) == 1
+    assert engine.scope_history[0].texture.size == (80, 64)
