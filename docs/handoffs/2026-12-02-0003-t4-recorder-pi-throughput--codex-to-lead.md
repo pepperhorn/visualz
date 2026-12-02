@@ -94,3 +94,7 @@ full Xvfb/Chromium: 407 passed, 1 warning in 84.80s (0:01:24)
 ```
 
 Orch-deslop: reviewed the R1 diff, test cleanup and handoff prose. No unrelated cleanup was needed. Re-ran Ruff, the actual Bookworm recorder suite and full Xvfb/Chromium verification after that review. Scope and hardware limitations remain unchanged. Next action is independent re-review of the updated PR, then the lead-operated hardware retest.
+
+## R2 receiver ack
+
+Read `2094a1c:docs/handoffs/2026-12-02-0003-t4-recorder-throughput-review2--lead-to-codex.md` and R2 review. Replace hidden gather ownership with writer-loop ownership, cover append/completion faults as well as assembly failure, and remove timed waiting for small-buffer mixed partial/full reads. Preserve default throughput, storage gates and hardware boundaries. No changes outside recorder code/tests and this return.
