@@ -96,3 +96,36 @@ The lead acknowledges this return through the ledger.
   the hardware checks and commits docs/guides/x86-qualification.md.
 - **For GBrain (lead to promote):** no new hardware finding; this PR supplies
   the operator guide only.
+
+## Review round 1 fixes
+
+Review 6160733666 at f030c62 requested three fixes. All are addressed:
+
+- Disk preparation now uses one subshell with `set -euo pipefail` and an error
+  message. It repeats disk identity, SATA transport and serial checks, rejects
+  mounted targets, and requires serial confirmation before partitioning. After
+  the kernel reread, it checks GPT, a single partition, its parent disk and a
+  size spanning the disk before mkfs. UUID output follows successful format,
+  ext4 type and VZREC label checks. The other disk blocks chain commands with
+  `&&` and tell the operator to stop on error.
+- Smoke instructions skip the linked Pi guide's second `cd visualz` and run
+  `tools/smoke.py` explicitly from the checkout root.
+- NVMe instructions use Reformat only when partitions exist. For blank drives,
+  they skip the disabled action and choose Use As Boot Device; EFI/root checks
+  remain in place.
+
+Verification: Ruff passed; pytest reported 421 passed, 177 skipped in 25.02s.
+All 12 Bash blocks pass syntax checks. An ephemeral test extracted the actual
+formatting block from the guide and ran it with mocked disk commands: one
+successful case and 15 failure cases passed. Failures covered both parted
+commands, partprobe, udevadm, wrong serial, non-GPT, extra partition, wrong
+parent, undersized partition, mounted disk, mkfs, filesystem type and label.
+It also rejected lsblk and blkid commands that printed expected output but
+returned a nonzero exit status.
+Pre-format failures never called mkfs; every failure withheld the UUID.
+No real disk commands or hardware tests ran. No installer code changed.
+
+Orch-deslop: reviewed the branch diff, review fixes, return text and PR prose.
+Kept the disk checks that address the reproduced failure, removed an awkward
+line break, and re-ran the required verification before pushing. Post-cleanup
+results are recorded in the PR reply.

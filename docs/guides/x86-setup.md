@@ -15,8 +15,7 @@ qualification is claimed by this guide.
 
 1. Back up files on both selected drives before continuing: the storage steps erase
    them. Unplug recording USB drives and other disks you do not intend to erase.
-   Keep a local
-   keyboard and monitor available until SSH and the projector work.
+   Keep a local keyboard and monitor available until SSH and the projector work.
 2. With power disconnected, fit the NVMe in the M.2 slot using a
    **2230-to-2280 extender or standoff**: the slot is sized for a 2280 card.
    Secure the short card properly. Fit the separate SATA recordings drive: the
@@ -67,8 +66,10 @@ selects a checkbox. Select Done to advance each screen.
    automatic whole-disk/LVM layout. Use plain partitions, without encryption
    that would require a password at each boot.
 3. Identify the **128 GB Toshiba KBG40ZNS128G NVMe by model and size**, select
-   it and reformat it as GPT. Select it as the boot device; the installer creates
-   the EFI System Partition. Confirm it is FAT32 and mounted at `/boot/efi`
+   it and inspect its partitions. If partitions already exist, use **Reformat**
+   and select GPT. On a blank drive, Reformat is disabled: skip it. In either
+   case choose **Use As Boot Device**; the installer creates the EFI System
+   Partition. Confirm it is FAT32 and mounted at `/boot/efi`
    (keep the proposed size, at least 538 MiB).
 4. Select NVMe free space → **Add GPT Partition**. Create an ext4 partition
    mounted at `/`, using all remaining space (leave Size blank). The OS uses
@@ -104,13 +105,16 @@ selects a checkbox. Select Done to advance each screen.
 1. Install the disk tools, then identify both drives by **model and serial**:
 
    ```bash
-   sudo apt-get update
-   sudo apt-get install -y parted e2fsprogs nano
-   lsblk -o NAME,MODEL,SERIAL,SIZE
-   lsblk -o NAME,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINTS
-   findmnt -no SOURCE /
+   sudo apt-get update &&
+   sudo apt-get install -y parted e2fsprogs nano &&
+   lsblk -o NAME,MODEL,SERIAL,SIZE &&
+   lsblk -o NAME,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINTS &&
+   findmnt -no SOURCE / &&
    ls -l /dev/disk/by-id/
    ```
+
+   Every command in these disk steps must succeed before you continue to the
+   next step. Stop on any error; do not paste the whole section at once.
 
    The NVMe holds `/` and `/boot/efi`. Choose the other, SATA drive: either the
    250 GB SSD or 500 GB HDD. Match its serial to the `ata-...` whole-disk entry
@@ -121,8 +125,8 @@ selects a checkbox. Select Done to advance each screen.
    the example `ata-MODEL_SERIAL` text. Inspect it again before continuing:
 
    ```bash
-   recordings_disk=/dev/disk/by-id/ata-MODEL_SERIAL
-   readlink -f "$recordings_disk"
+   recordings_disk=/dev/disk/by-id/ata-MODEL_SERIAL &&
+   readlink -f "$recordings_disk" &&
    lsblk -o NAME,MODEL,SERIAL,SIZE,FSTYPE,MOUNTPOINTS "$recordings_disk"
    ```
 
@@ -130,26 +134,71 @@ selects a checkbox. Select Done to advance each screen.
    partitions, or does not match the chosen SATA drive. Unmount any old data
    partitions explicitly, after backing them up. Do not copy a `/dev/sda` name
    from another machine; device letters can change.
-3. Create a GPT table and **one partition spanning the SATA disk**, then format
-   that partition as ext4 with label VZREC:
+3. Replace both example values below with the SATA by-id path and serial you
+   just checked. Paste the **entire parenthesised block** together. It runs in
+   a subshell that stops on any failed command or check; do not run its lines
+   separately. It rechecks the disk before partitioning, then verifies the GPT,
+   single partition, parent disk and size before formatting.
 
    ```bash
-   sudo parted --script "$recordings_disk" mklabel gpt
-   sudo parted --script "$recordings_disk" mkpart primary ext4 1MiB 100%
-   sudo partprobe "$recordings_disk"
-   sudo udevadm settle
-   sudo mkfs.ext4 -L VZREC "${recordings_disk}-part1"
-   sudo blkid -s UUID -o value "${recordings_disk}-part1"
-   lsblk -f
+   (
+       set -euo pipefail
+       trap 'echo "Disk setup failed. Stop; do not continue to fstab." >&2' ERR
+       recordings_disk=/dev/disk/by-id/ata-MODEL_SERIAL
+       expected_serial=SERIAL_FROM_LSBLK
+       disk=$(readlink -f "$recordings_disk")
+       test -b "$disk"
+       disk_type=$(lsblk -dnro TYPE "$disk")
+       test "$disk_type" = disk
+       transport=$(lsblk -dnro TRAN "$disk")
+       test "$transport" = sata
+       serial=$(lsblk -dnro SERIAL "$disk")
+       test "$serial" = "$expected_serial"
+       lsblk -o NAME,MODEL,SERIAL,SIZE,FSTYPE,MOUNTPOINTS "$disk"
+       mounts=$(lsblk -nro MOUNTPOINTS "$disk")
+       test -z "${mounts//[[:space:]]/}"
+       read -r -p 'Erase this SATA disk? Type its serial: ' confirmation
+       test "$confirmation" = "$expected_serial"
+       sudo parted --script "$disk" mklabel gpt
+       sudo parted --script "$disk" mkpart primary ext4 1MiB 100%
+       sudo partprobe "$disk"
+       sudo udevadm settle
+       current_disk=$(readlink -f "$recordings_disk")
+       test "$current_disk" = "$disk"
+       serial=$(lsblk -dnro SERIAL "$disk")
+       test "$serial" = "$expected_serial"
+       table=$(lsblk -dnro PTTYPE "$disk")
+       test "$table" = gpt
+       layout=$(lsblk -nro TYPE "$disk")
+       test "$layout" = $'disk\npart'
+       partition=$(readlink -f "${recordings_disk}-part1")
+       test -b "$partition"
+       parent=$(lsblk -dnro PKNAME "$partition")
+       test "$parent" = "${disk##*/}"
+       disk_bytes=$(lsblk -bdnro SIZE "$disk")
+       partition_bytes=$(lsblk -bdnro SIZE "$partition")
+       (( disk_bytes > partition_bytes && disk_bytes - partition_bytes <= 2097152 ))
+       mounts=$(lsblk -nro MOUNTPOINTS "$disk")
+       test -z "${mounts//[[:space:]]/}"
+       lsblk -o NAME,MODEL,SERIAL,SIZE,PTTYPE,FSTYPE,MOUNTPOINTS "$disk"
+       sudo mkfs.ext4 -L VZREC "$partition"
+       filesystem=$(sudo blkid -p -s TYPE -o value "$partition")
+       test "$filesystem" = ext4
+       label=$(sudo blkid -p -s LABEL -o value "$partition")
+       test "$label" = VZREC
+       sudo blkid -p -s UUID -o value "$partition"
+   )
    ```
 
-   Save the UUID printed by blkid. Exactly one filesystem should be labelled
-   VZREC. Use either SATA drive, not both with the same label.
+   Continue only if the entire block succeeds. On failure, stop and investigate;
+   do not take a UUID from an old filesystem. Save the UUID printed after the
+   format and label checks. Exactly one filesystem should be labelled VZREC.
+   Use either SATA drive, not both with the same label.
 4. Create the mount point, back up and edit the filesystem table:
 
    ```bash
-   sudo mkdir -p /srv/visualz-recordings
-   sudo cp -a /etc/fstab /etc/fstab.before-visualz
+   sudo mkdir -p /srv/visualz-recordings &&
+   sudo cp -a /etc/fstab /etc/fstab.before-visualz &&
    sudo nano /etc/fstab
    ```
 
@@ -166,9 +215,9 @@ selects a checkbox. Select Done to advance each screen.
 5. Validate the table and mount the new filesystem:
 
    ```bash
-   sudo findmnt --verify --verbose
-   sudo systemctl daemon-reload
-   sudo mount /srv/visualz-recordings
+   sudo findmnt --verify --verbose &&
+   sudo systemctl daemon-reload &&
+   sudo mount /srv/visualz-recordings &&
    findmnt --mountpoint /srv/visualz-recordings -o SOURCE,TARGET,FSTYPE,OPTIONS,UUID
    ```
 
@@ -192,10 +241,17 @@ selects a checkbox. Select Done to advance each screen.
 
    For a qualified release use the revision supplied by the lead. For an existing
    checkout, enter that checkout instead of cloning over it.
-2. Follow [Install on the target, step 2](pi-setup.md#install-on-the-target) for
-   the apt smoke dependencies and `sudo python3 tools/smoke.py`. Run on the local
-   console with the projector attached, before enabling Visualz. Require a moving
-   shader and a Mesa Intel HD 530 renderer. `llvmpipe` or `softpipe` is software
+2. Reuse the dependency commands from
+   [Install on the target, step 2](pi-setup.md#install-on-the-target), but **skip
+   its `cd visualz`**: you already entered the checkout above. From that checkout
+   root, run:
+
+   ```bash
+   test -f tools/smoke.py && sudo python3 tools/smoke.py
+   ```
+
+   Run on the local console with the projector attached, before enabling Visualz.
+   Require a moving shader and a Mesa Intel HD 530 renderer. `llvmpipe` or `softpipe` is software
    rendering: stop and report the output if either appears. This smoke test uses
    a small internal framebuffer; it does not prove 1080p stage performance.
 
@@ -214,8 +270,9 @@ selects a checkbox. Select Done to advance each screen.
 2. Set recordings ownership **only after confirming the real mount is present**:
 
    ```bash
-   mountpoint -q /srv/visualz-recordings && sudo chown visualz:visualz /srv/visualz-recordings
-   mountpoint -q /srv/visualz-recordings && sudo chmod 0750 /srv/visualz-recordings
+   mountpoint -q /srv/visualz-recordings &&
+   sudo chown visualz:visualz /srv/visualz-recordings &&
+   sudo chmod 0750 /srv/visualz-recordings &&
    stat -c '%U:%G %a %n' /srv/visualz-recordings
    ```
 
