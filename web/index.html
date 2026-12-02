@@ -359,6 +359,12 @@
         </button>
       </div>
     </dialog>
+    <iframe
+      name="backup-download"
+      id="backup-download"
+      title="Backup download"
+      hidden
+    ></iframe>
     <script type="module">
       export const copy = (value) =>
         value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -534,6 +540,7 @@
           schemas,
           status = {},
           page = "Live",
+          backupMessage = "",
           connected = false,
           previewEpoch = 0,
           editing = null,
@@ -541,9 +548,17 @@
           overlaySelection = null,
           overlayDirty = true,
           noticeTimer,
+          noticeSource,
           invalidationGeneration = 0,
           mutationGeneration = 0;
-        function notify(message, error = false) {
+        function dismissNotice() {
+          clearTimeout(noticeTimer);
+          noticeSource = undefined;
+          $("notice").hidden = true;
+          $("editor-notice").hidden = true;
+        }
+        function notify(message, error = false, source) {
+          noticeSource = source;
           for (const n of [$("notice"), $("editor-notice")]) {
             n.textContent = message;
             n.className =
@@ -552,13 +567,28 @@
           }
           clearTimeout(noticeTimer);
           noticeTimer = setTimeout(
-            () => {
-              $("notice").hidden = true;
-              $("editor-notice").hidden = true;
-            },
+            dismissNotice,
             error ? 12000 : 3500,
           );
         }
+        function showBackupMessage(message) {
+          backupMessage = message;
+          if ($("backup-status")) $("backup-status").textContent = message;
+        }
+        $("backup-download").onload = () => {
+          let message =
+            "Backup could not be downloaded. Check your connection and retry.";
+          try {
+            const doc = $("backup-download").contentDocument;
+            if (doc?.URL === "about:blank") return;
+            const error = JSON.parse(doc.body.textContent).error;
+            if (typeof error === "string" && error) message = error;
+          } catch {
+            // Failed navigations may have no readable response document.
+          }
+          showBackupMessage(message);
+          if (page !== "System") notify(message, true, "backup");
+        };
         const client = new ControlClient({
           onState: receive,
           onTelemetry: telemetry,
@@ -1792,6 +1822,25 @@
                 "Auto resolution uses the detected hardware profile. Restart the stage after changing output dimensions.",
                 "hint",
               ),
+            );
+            const backup = card("Show backup", root);
+            const backupStatus = el("p", backupMessage, "hint");
+            backupStatus.id = "backup-status";
+            backupStatus.setAttribute("role", "status");
+            backup.append(
+              el(
+                "p",
+                "Includes committed settings, scenes, overlays, registered media, fonts and saved camera photos for current picture sets. To restore, stop Visualz and follow RESTORE.txt inside the ZIP on a compatible installation.",
+                "hint",
+              ),
+              button("Download backup ZIP", () => {
+                if (noticeSource === "backup") dismissNotice();
+                showBackupMessage(
+                  "Download requested. Check your browser’s downloads for progress or transfer errors. If another backup is running, wait for it to finish before retrying.",
+                );
+                $("backup-download").src = "/control/backup.zip";
+              }),
+              backupStatus,
             );
             const c = card("Stage", root);
             const pre = el("pre");

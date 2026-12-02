@@ -4,7 +4,7 @@
 - **Branch:** `orch/0015-t2-system-backup-control` · Base: merged main including `8d2cd2e`
 - **Worktree:** isolated T3 worktree · **Dev port:** 5352
 - **Spec/plan:** [Spec](../specs/0015-system-backup.md), [plan](../plans/0015-system-backup.md)
-- **Status:** open
+- **Status:** acked
 
 ## Goal
 
@@ -22,3 +22,9 @@ Own `web/index.html`, `tests/web/test_system_backup.py`, and these handoffs. No 
 ## Verify
 
 Ruff, full Xvfb/Chromium suite, diff check and orch-deslop. Open a draft PR on the specified branch and report exact head and evidence. No merge, watch, Pi or child work. No open scope questions.
+
+## Receiver ack
+
+I will implement AC5 in System using one same-origin native download per click, preserving the timestamped filename and keeping controls usable. I will expose error text safely for 409/500/507 and allow retry without waiting for a native completion event. I own only `web/index.html`, `tests/web/test_system_backup.py` and item handoffs. No backend, Pi, restore control, merge, watch or child work. Base includes `14a46f0`; no open questions.
+
+GBrain context read: “Visualz full show backup backend merged” (`projects/visualz-backup-backend-pr-15`). The linked HTTP contract and restore guide govern this task.
