@@ -135,3 +135,7 @@ Criteria read from commit `32b888c36629491f8632f99aefb84b09ebbad31b`,
 - **Remaining:** no hardware sharing, negotiation, throughput or deployment was
   performed. Lead must integrate the coordinated T1 UUID flag and T3 assets,
   obtain fresh review, and arrange the operator-run X32/XR18 qualification.
+
+## Review round 2 fix
+
+The required source paths must now be nonempty readable regular files. Before modifying the installation, the script runs the checked-out recorder's CLI help as the existing service user, with bytecode writes disabled, and requires the advertised UUID flag. Off-device tests reject a directory masquerading as any required file and an older backend without the flag, before either recorder tree is copied.

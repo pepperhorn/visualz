@@ -309,6 +309,11 @@ def package_paths(tmp_path):
         (destination / tree).mkdir(parents=True)
     for name in ("__init__", "__main__", "api", "capture", "drives", "service", "sim", "writer"):
         (source / "visualz/recorder" / f"{name}.py").write_text(f"# {name} fixture\n")
+    (source / "visualz/__init__.py").write_text("")
+    (source / "visualz/recorder/__main__.py").write_text(
+        "import argparse\nparser = argparse.ArgumentParser()\n"
+        "parser.add_argument('--expected-uuid')\nparser.parse_args()\n"
+    )
     for name in ("index.html", "recorder.css", "recorder.js"):
         (source / "web/recorder" / name).write_text(f"{name} fixture\n")
     sentinel = destination / "web/index.html"
@@ -322,7 +327,7 @@ def package_command(source, destination, install=False):
             "bash",
             "-eu",
             "-c",
-            'source "$1"; check_recorder_paths "$2" "$3"; '
+            'source "$1"; check_recorder_paths "$2" "$3"; check_recorder_cli "$2"; '
             + ('chown() { :; }; install_recorder_trees "$2" "$3"' if install else ":"),
             "fixture",
             str(DEPLOY / "alsa/install-paths.sh"),
@@ -354,12 +359,27 @@ def test_package_python_and_web_together(package_paths):
         "web/recorder/recorder.css",
     ],
 )
-def test_partial_checkout_never_copies(package_paths, path):
+@pytest.mark.parametrize("replacement", ["missing", "directory"])
+def test_partial_checkout_never_copies(package_paths, path, replacement):
     source, destination = package_paths
     (source / path).unlink()
+    if replacement == "directory":
+        (source / path).mkdir()
     result = package_command(source, destination, install=True)
     assert result.returncode != 0
     assert "incomplete recorder checkout" in result.stderr
+    assert not (destination / "visualz/recorder").exists()
+    assert not (destination / "web/recorder").exists()
+
+
+def test_old_backend_never_copies(package_paths):
+    source, destination = package_paths
+    (source / "visualz/recorder/__main__.py").write_text(
+        "import argparse\nargparse.ArgumentParser().parse_args()\n"
+    )
+    result = package_command(source, destination, install=True)
+    assert result.returncode != 0
+    assert "does not support required --expected-uuid" in result.stderr
     assert not (destination / "visualz/recorder").exists()
     assert not (destination / "web/recorder").exists()
 

@@ -29,6 +29,7 @@ for ((i=0; i<${#args[@]}; i+=2)); do
     esac
 done
 # Check permissions as the recording user and negotiate exact native parameters.
+check_recorder_cli "$source_dir" runuser -u visualz --
 runuser -u visualz -- python3 "$source_dir/deploy/alsa/recorder-config.py" "$@" --probe
 $check && exit 0
 staging=$(mktemp -d)

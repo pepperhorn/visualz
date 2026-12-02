@@ -18,7 +18,7 @@ check_recorder_paths() {
         done
     done
     for path in visualz/recorder/{__main__,__init__,api,capture,drives,service,sim,writer}.py web/recorder/{index.html,recorder.css,recorder.js}; do
-        [[ -s $source_dir/$path && -r $source_dir/$path ]] || { echo "incomplete recorder checkout: $path" >&2; return 1; }
+        [[ -f $source_dir/$path && -s $source_dir/$path && -r $source_dir/$path ]] || { echo "incomplete recorder checkout: $path" >&2; return 1; }
     done
     for path in "$destination/visualz" "$destination/web"; do
         [[ -d $path ]] || { echo "existing Visualz install required: $path" >&2; return 1; }
@@ -31,6 +31,19 @@ check_recorder_paths() {
     for path in "$destination/visualz/recorder" "$destination/web/recorder"; do
         [[ ! -e $path && ! -L $path ]] || { echo "refusing to replace $path; follow rollback guide first" >&2; return 1; }
     done
+}
+
+check_recorder_cli() {
+    local source_dir=$1 usage
+    shift
+    if ! usage=$(cd -- "$source_dir" && "$@" /usr/bin/python3 -E -B -m visualz.recorder --help); then
+        echo 'cannot run the recorder checkout; install its dependencies before continuing' >&2
+        return 1
+    fi
+    if ! grep -Eq '^[[:space:]]+--expected-uuid([[:space:]]|$)' <<<"$usage"; then
+        echo 'recorder checkout does not support required --expected-uuid' >&2
+        return 1
+    fi
 }
 
 install_recorder_trees() {
