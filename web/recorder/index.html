@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Visualz · USB recorder</title>
+  <link rel="stylesheet" href="/recorder/recorder.css">
+  <script src="/recorder/recorder.js" defer></script>
+</head>
+<body>
+  <header class="transport">
+    <div class="status-line"><strong id="state" role="status">Connecting</strong><output id="elapsed" aria-label="Recorded time">00:00:00</output></div>
+    <div class="buttons">
+      <button id="record" disabled>Record</button>
+      <button id="pause" disabled>Pause</button>
+      <button id="stop" disabled>Stop</button>
+    </div>
+    <small id="connection" role="status">Connecting to recorder…</small>
+  </header>
+  <main>
+    <h1>USB recorder</h1>
+    <p>Record the mixer's USB sends directly to the configured USB drive.</p>
+    <p id="request-error" role="alert" hidden></p>
+    <p id="backend-error" role="alert" hidden></p>
+    <section aria-label="Take details" class="panel">
+      <div>Take: <strong id="take">—</strong></div>
+      <div>Dropouts: <output id="dropouts">0</output></div>
+      <small id="format">Waiting for capture details</small>
+    </section>
+    <fieldset id="setup" disabled class="panel">
+      <legend>Next take</legend>
+      <label for="gig-name">Gig name (optional)</label>
+      <input id="gig-name" type="text" maxlength="120" autocomplete="off" placeholder="Rehearsal">
+      <label for="bit-depth">WAV bit depth</label>
+      <select id="bit-depth"><option value="24">24-bit</option><option value="16">16-bit</option></select>
+    </fieldset>
+    <section class="panel" aria-labelledby="tracks-heading">
+      <h2 id="tracks-heading">USB channels</h2>
+      <p>Include channels in the take. Channel numbers match the original USB slots.</p>
+      <div class="selection"><button id="all" disabled>All</button><button id="none" disabled>None</button><output id="selected">0 selected</output></div>
+      <div id="channels"></div>
+    </section>
+  </main>
+</body>
+</html>
