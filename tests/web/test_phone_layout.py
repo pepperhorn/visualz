@@ -609,6 +609,15 @@ async def test_compact_look_rows_disclosures_and_keyboard(api, screen):
         assert exact["y"] == slider["y"]
         assert label["x"] < slider["x"] < exact["x"]
         assert all(r["height"] >= 44 and r["width"] >= 44 for r in [exact, slider])
+        await row.locator('input[type="range"]').focus()
+        assert await row.evaluate("""row => {
+            const slider = row.querySelector('input[type="range"]');
+            const label = document.createRange();
+            label.selectNodeContents(row.querySelector("label span"));
+            const style = getComputedStyle(slider);
+            const inset = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+            return label.getBoundingClientRect().right <= slider.getBoundingClientRect().left - inset;
+        }""")
     for target in await flow.locator(".style-buttons button, summary, .scenes-shortcut").all():
         box = await target.bounding_box()
         assert box["height"] >= 44 and box["width"] >= 44

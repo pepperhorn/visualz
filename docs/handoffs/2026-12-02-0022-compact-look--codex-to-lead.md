@@ -78,3 +78,7 @@ Orch-deslop pass found no redundant code or prose. Ruff and diff checks were cle
 ## Lead follow-up · full saved decimal precision
 
 Addresses review 6151192364. Give exact entries a wider column and compact monospace digits, with the same numeric input, save path and minimum slider target. After save and reopening Look, the regression measures both reported values and a 24-character decimal with a four-pixel allowance. All five focused cases passed. Ruff, diff and full Chromium/Xvfb verification passed (532 tests, one existing warning). Orch-deslop found no additional changes. No Pi work.
+
+## Lead follow-up · focused slider label clearance
+
+Addresses review 6151387413. Compact fractional labels use smaller type so the existing focus outline clears their rendered text. The five viewport regressions now compare the label glyph bounds with the focused slider outline and retain the long-decimal and 44px target checks. Ruff and diff checks passed, all 532 Chromium/Xvfb tests passed with the existing warning, and orch-deslop found no extra cleanup. No Pi work.
