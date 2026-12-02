@@ -99,3 +99,48 @@ GBrain read: “Visualz stage engine merged” and “Visualz Pi installer merge
 Hardware tests are still required: X32 first with a few channels, then increased channel count and XR18; real shared capture, filesystem behaviour and throughput under visuals/webcam load. No Pi access or deployment occurred. Stereo, markers, saved arm sets, auto-record, drive enumeration/speed qualification/time-remaining UI, formatting, shares and eject remain later acceptance. The frontend sticky transport, include checkboxes and navigation remain T3. Free-space enforcement here is a fixed safety reserve, not full AC8's speed qualification or ten-minute warning.
 
 For GBrain (lead to promote): Bookworm-safe full-width capture can reuse the native libasound adapter without constructing pyalsaaudio PCM; pinning USB directory descriptors prevents SD-path fallback after mount removal.
+
+## Review round 1 fixes and operator recovery
+
+Acknowledged the six findings in [review 6146004178](https://github.com/pepperhorn/visualz/pull/17#pullrequestreview-6146004178) and the lead's addendum at `dc49b6717236bcd61cf0553dc94e64f3a7597ad8:docs/handoffs/2026-12-02-0003-t1-recorder-service-review1--lead-to-codex.md`. The owned files and HTTP/WS fields, routes and existing CLI flags remain the same. The lead's UUID coordination at `32b888c` adds optional `--expected-uuid`.
+
+1. Drive validation reads the opened directory FD's kernel `mnt_id`, matches that exact mountinfo entry and its major/minor against `fstat`, then checks USB sysfs backing. Reopening the configured directory must yield the same mount ID, device and inode. Stacked local-over-USB mounts and bind overlays cannot authorize writes using a hidden USB entry.
+2. Capture failure and take publication share the state lock. A capture failure during drive open/initial sync fails Record and waits for take finalization. It cannot clear the failure or publish a permanent recording state with dead capture.
+3. The app tracks WS connections, closes them during `on_shutdown`, and refuses new sockets once shutdown starts. Recorder cleanup therefore runs before the ordinary handler timeout even with an open UI. Cleanup is idempotent.
+4. Mount validation and free-space enforcement are separate operations. Audio reserves 16 MiB plus the next complete multichannel block's size before writing; idle/paused takes also check the reserve. Low space stops capture into that take and uses the reserve to checkpoint the last common fully completed frame. If a block fails halfway through selected tracks, its samples are excluded from the common frame boundary. Missing/replaced mounts prevent further checkpoint writes and retain the preceding checkpoint.
+5. `take.json` is now written and fsynced to `.take.json.tmp`, atomically replaced through the pinned directory FD, and the directory is fsynced. The previous metadata survives a temporary-file write or replace failure. The take parent directory is also synced on creation. Metadata `frames` is the common recovery boundary: metadata is published only after every selected WAV's header and audio have synced. A power cut between individual WAV header updates can leave differing visible header lengths; recover them using the last committed metadata, not by choosing the longest file.
+6. The default logical backlog limit is ten seconds, independently of the five-second audio RAM buffer. Crossing it reports `state:error` with `USB drive too slow: audio backlog exceeded limit`, stops accepting the take's timeline and cancels queued/future audio writes. The writer checkpoints only completed common frames and discards the remaining backlog. Transient overflow within the limit retains exact silence insertion. Stop does not drain an ever-growing silence debt. A currently executing kernel write/fsync can still block on failing hardware; Python cannot cancel a kernel filesystem operation.
+
+### Optional UUID pinning for T2
+
+Add `--expected-uuid ABCD-1234` to the existing command when an installer-selected drive must be retained. UUID strings may contain only ASCII letters, digits and hyphens. The recorder follows `/dev/disk/by-uuid/<UUID>`, requires the result to be a block device, and compares its actual major/minor with the opened USB mount. This check runs on every take and each subsequent identity check. Missing UUID links, changed UUID devices and another USB volume mounted at the same path fail closed. Omitting the flag retains USB-only recording without a UUID requirement. No new HTTP option is introduced.
+
+### Operator recovery contract
+
+After a crash, interrupted checkpoint, disk-full error or lost mount:
+
+1. Stop the recorder service. Restore the original USB volume and copy the take folder before modifying it. Do not restart recording into that take.
+2. Use only the committed `take.json`. Ignore `.take.json.tmp`. Its `frames`, selected `channels` and segment `start_frame` values describe the last common durable boundary. Missing or invalid `take.json` means automatic recovery must stop; keep the folder for manual salvage. Files/segments absent from that metadata are uncommitted and must not be included in an aligned export.
+3. To rewrite the listed WAV headers and truncate their tails to that boundary, run `python -m visualz.recorder.recover /mounted/usb/takes/TAKE`. This helper enforces the normal USB/mount checks, validates that every listed payload is long enough before modifying any header, and fsyncs each repaired WAV. It deliberately discards samples after the checkpoint. Re-running it is safe if interrupted. Unlisted later segments and temporary metadata remain untouched; exclude them from export.
+4. After recovery, listed segments concatenate in metadata order to exactly `frames` frames per selected channel. Do not infer the shared boundary from an individual WAV header or live `written_frames`; live counters are not durability receipts. Free space or fix the drive's throughput before starting a new take. Capture failure requires a service restart.
+
+Deterministic regressions cover real FD mount IDs with stacked mountinfo; same-inode/different-mount path overlays; expected UUID replacement/absence/non-block lookup; the capture-open barrier; shutdown with an active take/socket; reserve reached during and between blocks; partial multitrack ENOSPC; checkpoint interruption between header updates; ENOSPC during metadata write and replace; idempotent common-boundary recovery; and a writer held below capture throughput across repeated steps. No Pi access, merge, monitoring or child work occurred.
+
+### Round 1 verified implementation head and output
+
+**Verified implementation head:** `64558d13e6905d2948c1e9017bc10eccad851c2f`. The following commit updates only this return handoff; its exact final branch tip is in the implementation report and PR comment. The initial milestone verification above is historical.
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+PYTHONPATH=/tmp/visualz-t6-playwright xvfb-run -a .venv/bin/python -m pytest
+303 passed, 1 warning in 49.83s
+VISUALZ_BOOKWORM_ALSA_DIR=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages .venv/bin/pytest tests/recorder tests/audio/test_bookworm_compatibility.py -q
+34 passed in 1.10s
+.venv/bin/python -m visualz.recorder --help
+passed; includes --expected-uuid
+.venv/bin/python -m visualz.recorder.recover --help
+passed
+```
+
+The warning remains pygame's existing pkg_resources deprecation. Bookworm verification used the actual extracted Debian 0.8.4 Python extension, not a mock. `orch-deslop` reviewed the owned diff and prose, kept the failure-handling guards needed by these regressions, and formatted owned Python files before the final full and Bookworm reruns. `git diff --check` passed. The branch still changes only T1's recorder package, recorder tests and task handoffs.
