@@ -9,7 +9,7 @@
 - **Base commit:** 5f82dd900ce4b8e344da4c1948dbbc6c7c62f59b
 - **Implementation commit:** 0d2380f
 - **Port:** 5212 (no dev server started)
-- **Status:** open; ready for review, physical acceptance remains
+- **Status:** closed (PR #12 merged; physical acceptance tracked in ledger)
 
 ## Goal
 

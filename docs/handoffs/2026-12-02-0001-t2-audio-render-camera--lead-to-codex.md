@@ -5,7 +5,7 @@
 - **Ledger:** 0001 · **Spec:** [0001](../specs/0001-audio-reactive-visuals.md) · **Plan:** [T2](../plans/0001-audio-reactive-visuals.md#t2--audio-render-engine-eight-modes-camera-worker)
 - **Branch:** orch/0001-t2-audio-render-camera · **Worktree:** created by T3
 - **PR:** pending · **Base commit:** 5f4fe92 · **Port:** 5212
-- **Status:** open
+- **Status:** closed (PR #12 merged; physical acceptance tracked in ledger)
 
 ## Goal
 
