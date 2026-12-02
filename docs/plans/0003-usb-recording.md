@@ -64,3 +64,7 @@ T1 and T2 in parallel. T3 starts when the T1 HTTP contract is published and merg
 - **Filesystem speed**: an existing Pi recorder project reports overruns at 32 tracks on anything but XFS. Mitigation: the speed check on drive selection, the ext4/XFS recommendation, and AC10 run on the band's actual drive.
 - **Drive power**: bus-powered hard disks can brown out a Pi 2/3. Mitigation: setup guide recommends an SSD or stick, or a powered hub.
 - **No real hardware in development**: everything is verified against a simulated source. AC10 is the real test and should be done at a rehearsal before any gig is relied on.
+
+## T4 — Pi throughput follow-up
+
+The first X32/FAT32 smoke produced aligned files but unacceptable capture loss and finalization latency. See [T4 dispatch](../handoffs/2026-12-02-0003-t4-recorder-pi-throughput--lead-to-codex.md) for evidence, fix scope and retest. Do not mark AC10 complete from off-device tests.
