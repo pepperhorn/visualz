@@ -22,7 +22,7 @@ Next ID: 0018
 
 | 0016 | Optional transparency for animated video logos | proposed | shared web UI work; then spec codec and reconversion path | — | — | — | — | — | — | — | — | 2026-12-02 |
 
-| 0017 | Align the phone UI with the Visualz mockups | changes-requested | human: confirm layout-only split or further ordering work | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0017-t1-phone-live-look | https://github.com/pepperhorn/visualz/pull/22 | /home/t3box/.t3/worktrees/visualz/t3-815b2c39-0dfe225b1e48d347 | 0017-t1-impl-r1 · 0017-t1-review-r1 · 0017-t1-fix-review-1 · 0017-t1-review-r2 · 0017-t1-fix-review-2 · 0017-t1-review-r3 | [spec and audit](../specs/0017-phone-ui-mockup-alignment.md) | [plan](../plans/0017-phone-ui-mockup-alignment.md) | [T1](../handoffs/2026-12-02-0017-t1-phone-live-look--lead-to-codex.md) · [T1 return](https://github.com/pepperhorn/visualz/blob/10ca310837124375b3aa1ca4a00897e3873451c7/docs/handoffs/2026-12-02-0017-t1-phone-live-look--codex-to-lead.md) | 2026-12-02 |
+| 0017 | Align the phone UI with the Visualz mockups | changes-requested | child 0017-t1-layout-split | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0017-t1-phone-live-look | https://github.com/pepperhorn/visualz/pull/22 | /home/t3box/.t3/worktrees/visualz/t3-815b2c39-0dfe225b1e48d347 | 0017-t1-impl-r1 · 0017-t1-review-r1 · 0017-t1-fix-review-1 · 0017-t1-review-r2 · 0017-t1-fix-review-2 · 0017-t1-review-r3 · 0017-t1-layout-split | [spec and audit](../specs/0017-phone-ui-mockup-alignment.md) | [plan](../plans/0017-phone-ui-mockup-alignment.md) | [T1](../handoffs/2026-12-02-0017-t1-phone-live-look--lead-to-codex.md) · [Layout split](../handoffs/2026-12-02-0017-t1-layout-only--lead-to-codex.md) · [T1 return](https://github.com/pepperhorn/visualz/blob/10ca310837124375b3aa1ca4a00897e3873451c7/docs/handoffs/2026-12-02-0017-t1-phone-live-look--codex-to-lead.md) | 2026-12-02 |
 
 ## Done / closed
 
@@ -63,6 +63,7 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+2026-12-02 0017-t1 layout split approved — preserve deployed actions and isolate phone layout/keyboard improvements. Fix task node:delegated-task:command%3Amcp%3A603b5f41-6f8b-44ac-a68f-8b9dd659fc7b%3Athread-send%3A0017-t1-layout-split.
 2026-12-02 0017-t1 changes-requested — #22 R3 at 10ca310 verified R1/R2 fixes but reproduced replay of offline cues, unrelated autosave stalling live cues and backup, and source selection being overtaken by dependent actions. Recommend a layout-first split preserving deployed action paths. No Pi update.
 2026-12-02 0017-t1 in-review — #22 at 10ca310 orders scene-owned actions and committed capture, keeps Blackout independent, and passed 474 Chromium/Xvfb tests. Independent exact-head review by codex/gpt-6.2-sol: node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0017-t1-review-r3; thread:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0017-t1-review-r3.
 2026-12-02 0017-t1 changes-requested — #22 R2 at bd44a3e verified all three R1 fixes but reproduced older cues overriding newer Live changes and scene capture during pending recall. Fix task node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Athread-send%3A0017-t1-fix-review-2. No Pi change.
