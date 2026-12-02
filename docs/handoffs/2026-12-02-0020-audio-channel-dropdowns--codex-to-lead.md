@@ -7,7 +7,7 @@
 - Port: 5400 (temporary off-device preview only)
 - Status: closed · Outcome: done
 - Implementation commit: `ee78811eeaa3be294ace1dbaa8a555d242a67c61`
-- PR: draft creation pending (branch ready for review)
+- PR: https://github.com/pepperhorn/visualz/pull/26 (draft)
 
 ## Goal and scope
 
