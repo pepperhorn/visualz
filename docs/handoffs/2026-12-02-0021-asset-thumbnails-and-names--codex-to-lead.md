@@ -13,7 +13,7 @@
 
 ## Goal and outcome
 
-Images in Assets have lazy thumbnails of their processed local file and an editable display name. Picker labels use the display name while file identity stays unchanged. Implementation complete; independent exact-head review remains with the lead.
+Images and processed still-image logos in Assets have lazy thumbnails of their processed local file and an editable display name. Picker labels use the display name while file identity stays unchanged. Implementation complete; independent exact-head review remains with the lead.
 
 ## Scope
 
@@ -60,7 +60,7 @@ The shared preview browser also checked the real page at 360×640: the thumbnail
 - Keep `name` as the original filename. Reconversion copies a display name to its newly generated asset while retaining its existing behavior of leaving live references untouched.
 - Same-field concurrent saves follow the existing last-save behavior; incoming broadcasts preserve an active local draft.
 - A failed preview remains a fallback until page reload, avoiding repeated requests for an unavailable file.
-- Old backups remain readable by this code. Backups containing display names require code that accepts the additive field; do not assume an older binary can load newer saved state. Keep the normal pre-upgrade data copy for rollback.
+- Old backups remain readable by this code. Ship HTML and the asset schema together. Older code rejects display-name records despite the unchanged schema version and can quarantine both rotating snapshots after later saves. Rollback must restore a separate pre-upgrade data copy before starting the older code; code-only rollback and rotating backups are insufficient.
 - GBrain read: `projects/visualz-phone-layout-pr-22`. Code graph tools returned permission_denied; local callers and reconversion paths were inspected instead. No GBrain writes.
 - Browser validation initially exposed a mismatch between JSON Schema's unanchored regex and HTML's whole-value pattern matching; the final shared pattern accepts complete nonblank names.
 - Initial full-suite collection found duplicate test module basenames; the browser module was renamed to test_asset_library.py.
@@ -74,3 +74,22 @@ None blocking implementation. Lead should arrange independent review of the fina
 - **Outcome:** done; draft PR #27 awaits independent exact-head review.
 - **Commits:** receiver ack `4ca3ac5`; implementation `653345e`; final exact head is reported with the PR return.
 - **For GBrain:** display names are separate from original filename metadata; reconversion must continue using `name`.
+
+## Review fix round 1
+
+Review: https://github.com/pepperhorn/visualz/pull/27#pullrequestreview-6150206499 on head `3036a66`.
+
+- Delayed image errors replaced the preview element and shifted the neighboring details subtree during reconciliation. A keyed preview slot now keeps the name field in place while only preview contents change. The regression reproduces the original unintended save, then verifies input identity, focus, draft text and no PATCH until Tab.
+- Include processed PNG/JPEG/WebP logo assets alongside images. Manifest-backed logo loops and clips stay outside preview/name editing. A real PNG logo upload verifies thumbnail loading, rename/reload, overlay picker labels and unchanged metadata identity; loop/clip metadata exercises exclusion.
+- Exclude asset display names from the shared field's colour-picker inference. Both `#11aacc` and `#11aaccff` remain text without a colour picker after save and reload.
+- Original file metadata, references, schema and backup behavior are unchanged by this round.
+- Focused Chromium browser suite: 5 passed in 10.18s.
+- Full verification before orch-deslop: 526 passed, 1 existing pygame warning in 196.54s.
+- Orch-deslop reviewed the branch diff and prose and removed a redundant alternative selector in the still-logo test. No further behavior changes.
+- Verification rerun after cleanup:
+  ```text
+  git diff --check: clean
+  ruff check: All checks passed!
+  xvfb-run -a .venv/bin/pytest: 526 passed, 1 warning in 197.53s (0:03:17)
+  ```
+  No skips. Final exact head is reported in the agent return. Only this task's UI, browser tests and return handoff changed in this round. No Pi, merge, watch or child work.

@@ -36,7 +36,9 @@ async def test_asset_thumbnails_names_and_sync(api, width, height):
         preview = row.get_by_role("img")
         await preview.scroll_into_view_if_needed()
         await expect(preview).to_have_attribute("loading", "lazy")
-        await page.wait_for_function("document.querySelector('.asset-thumbnail').naturalWidth > 0")
+        await page.wait_for_function(
+            "document.querySelector('img.asset-thumbnail').naturalWidth > 0"
+        )
         assert await preview.get_attribute("src") == "/" + asset["path"]
 
         other = await context.new_page()
@@ -119,3 +121,123 @@ async def test_asset_thumbnails_names_and_sync(api, width, height):
             assert box["height"] >= 44
         assert not errors
         await browser.close()
+
+
+@pytest.fixture
+async def asset_phone(api):
+    playwright = pytest.importorskip("playwright.async_api")
+    async with playwright.async_playwright() as p:
+        browser = await p.chromium.launch()
+        page = await browser.new_page(viewport={"width": 360, "height": 640}, has_touch=True)
+        page.set_default_timeout(5000)
+        await page.goto(str(api[0].make_url("/control")))
+        await page.get_by_text("● Connected", exact=True).wait_for()
+        await page.get_by_role("button", name="Assets", exact=True).click()
+        yield page
+        await browser.close()
+
+
+async def test_delayed_thumbnail_error_preserves_draft(api, asset_phone):
+    import asyncio
+    from playwright.async_api import expect
+
+    page = asset_phone
+    store = api[1]
+    arrived, release = asyncio.Event(), asyncio.Event()
+
+    async def missing(route):
+        arrived.set()
+        await release.wait()
+        await route.fulfill(status=404, body="Missing image")
+
+    await page.route("**/assets/**/image.png", missing)
+    image = BytesIO()
+    Image.new("RGB", (32, 24), "red").save(image, "PNG")
+    await page.get_by_label("Upload image", exact=True).set_input_files(
+        {"name": "delayed.png", "mimeType": "image/png", "buffer": image.getvalue()}
+    )
+    row = page.locator(".asset-entry")
+    await row.scroll_into_view_if_needed()
+    await asyncio.wait_for(arrived.wait(), 5)
+    asset = next(iter(store.get()["assets"].values()))
+    requests = []
+    page.on("request", lambda r: requests.append(r) if r.method == "PATCH" else None)
+    name = row.get_by_label("Display name", exact=True)
+    await name.fill("Unfinished name")
+    await name.evaluate("n => window.assetNameField = n")
+    release.set()
+    await expect(row.get_by_text("Preview unavailable", exact=True)).to_be_visible()
+    assert await name.evaluate("n => n === window.assetNameField && n === document.activeElement")
+    await expect(name).to_have_value("Unfinished name")
+    await page.wait_for_timeout(200)
+    assert not requests
+    assert store.get()["assets"][asset["id"]] == asset
+
+    async with page.expect_response(
+        lambda r: r.url.endswith("/api/assets/" + asset["id"]) and r.request.method == "PATCH"
+    ) as response:
+        await name.press("Tab")
+    assert (await response.value).status == 200
+    assert store.get()["assets"][asset["id"]] == {**asset, "display_name": "Unfinished name"}
+
+
+async def test_still_logo_names_are_plain_text_and_loops_stay_unpreviewed(api, asset_phone):
+    from playwright.async_api import expect
+
+    page = asset_phone
+    store = api[1]
+    image = BytesIO()
+    Image.new("RGB", (32, 24), "blue").save(image, "PNG")
+    await page.get_by_label("Upload logo", exact=True).set_input_files(
+        {"name": "still-logo.png", "mimeType": "image/png", "buffer": image.getvalue()}
+    )
+    await page.get_by_role("heading", name="still-logo.png", exact=True).wait_for()
+    asset = next(iter(store.get()["assets"].values()))
+    assert asset["kind"] == "logo"
+    row = page.locator(f'.asset-entry[data-key="{asset["id"]}"]')
+    await row.scroll_into_view_if_needed()
+    await expect(row.get_by_role("img")).to_have_attribute("src", "/" + asset["path"])
+    await page.wait_for_function("document.querySelector('img.asset-thumbnail').naturalWidth > 0")
+    name = row.get_by_label("Display name", exact=True)
+    await expect(name).to_have_attribute("type", "text")
+    for value in ("#11aacc", "#11aaccff"):
+        async with page.expect_response(
+            lambda r: r.url.endswith("/api/assets/" + asset["id"]) and r.request.method == "PATCH"
+        ):
+            await name.fill(value)
+            await name.press("Tab")
+        await expect(row.get_by_role("heading", name=value, exact=True)).to_be_visible()
+        assert await row.locator('input[type="color"]').count() == 0
+        assert store.get()["assets"][asset["id"]] == {**asset, "display_name": value}
+    await page.reload()
+    await page.get_by_text("● Connected", exact=True).wait_for()
+    await page.get_by_role("button", name="Assets", exact=True).click()
+    await expect(page.get_by_label("Display name", exact=True)).to_have_value("#11aaccff")
+    assert await page.get_by_label("Display name colour picker", exact=True).count() == 0
+
+    for key, kind, path in (
+        ("loop", "logo", "assets/loop/manifest.json"),
+        ("clip", "clip", "assets/clip/clip.mp4"),
+    ):
+        store.patch(
+            {
+                "assets": {
+                    key: dict(id=key, kind=kind, path=path, original=None, name=key, warnings=[])
+                }
+            }
+        )
+        excluded = page.locator(".asset-entry").filter(
+            has=page.get_by_role("heading", name=key, exact=True)
+        )
+        await expect(excluded).to_be_visible()
+        assert await excluded.get_by_role("img").count() == 0
+        assert await excluded.get_by_label("Display name", exact=True).count() == 0
+
+    await page.get_by_role("button", name="Overlays", exact=True).click()
+    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
+    dialog = page.get_by_role("dialog")
+    await dialog.get_by_role("button", name="Add Logo", exact=True).click()
+    await expect(dialog.get_by_label("Asset", exact=True).locator("option:checked")).to_have_text(
+        "#11aaccff"
+    )
+    assert store.get()["overlays"]["lower-third"]["logo"]["asset"] == asset["path"]

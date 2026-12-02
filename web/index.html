@@ -1851,6 +1851,7 @@
           if (schema.anyOf?.some((s) => s.type === "null") && type !== "object")
             wrap.append(button("Unset " + label(path.at(-1)), () => set(null)));
           if (
+            !(path[0] === "assets" && path[2] === "display_name") &&
             typeof value === "string" &&
             /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(value)
           ) {
@@ -2270,7 +2271,13 @@
               const heading = el("div", undefined, "asset-heading"),
                 details = el("div"),
                 name = a.display_name || a.name || a.id;
-              if (a.kind === "image") {
+              if (
+                a.kind === "image" ||
+                (a.kind === "logo" && /\.(png|jpe?g|webp)$/i.test(a.path))
+              ) {
+                const preview = el("div", undefined, "asset-thumbnail");
+                preview.dataset.key = "preview";
+                heading.append(preview);
                 if (missingThumbnails.has(a.path)) {
                   const fallback = el(
                     "span",
@@ -2282,7 +2289,7 @@
                     "aria-label",
                     "Preview unavailable for " + name,
                   );
-                  heading.append(fallback);
+                  preview.append(fallback);
                 } else {
                   const image = el("img", undefined, "asset-thumbnail");
                   image.loading = "lazy";
@@ -2290,7 +2297,7 @@
                   image.dataset.thumbnail = a.path;
                   image.src =
                     "/" + a.path.split("/").map(encodeURIComponent).join("/");
-                  heading.append(image);
+                  preview.append(image);
                 }
                 details.append(
                   el("h3", name),
