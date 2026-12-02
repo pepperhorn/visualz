@@ -15,9 +15,12 @@ queue. See visualz.state.runtime for the initial command/status contract.
 import asyncio
 import json
 import logging
+import math
+from copy import deepcopy
 import sysconfig
 import threading
 import shutil
+import subprocess
 from io import BytesIO
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
@@ -34,7 +37,7 @@ from visualz.media.archive import (
     loop_manifest,
 )
 from visualz.schema import SCHEMAS, validate, scene_asset_paths
-from visualz.schema.profiles import media_options, archive_limit
+from visualz.schema.profiles import media_options, archive_limit, resolve_profile, stage_size
 from visualz.state import COLLECTIONS, merge
 from visualz.state.runtime import CommandQueueFull
 
@@ -69,6 +72,7 @@ def create_app(store, telemetry=None, web_dir=None):
     """Build app; optional telemetry() returns JSON-safe audio/stage status."""
     app = web.Application(client_max_size=MAX_UPLOAD, middlewares=[errors])
     clients = set()
+    scene_preview_busy = False
     telemetry = telemetry or store.runtime.status
     root = store.data_dir
 
@@ -419,6 +423,79 @@ def create_app(store, telemetry=None, web_dir=None):
         image.save(output, "PNG")
         return web.Response(body=output.getvalue(), content_type="image/png")
 
+    async def scene_preview(request):
+        nonlocal scene_preview_busy
+        from visualz.render.preview import render_scene
+
+        if scene_preview_busy:
+            raise web.HTTPServiceUnavailable(
+                text="Scene preview busy", headers={"Retry-After": "1"}
+            )
+        state = store.get()
+        scene = state["scenes"].get(request.match_info["id"])
+        if scene is None and request.method == "GET":
+            raise web.HTTPNotFound(text="Unknown scene")
+        elapsed = float(request.query.get("elapsed", "0"))
+        if not math.isfinite(elapsed) or not 0 <= elapsed <= 86400:
+            raise ValueError("elapsed must be finite seconds between 0 and 86400")
+        if request.method == "POST":
+            body = await request.json()
+            if not isinstance(body, dict) or set(body) != {"scene"}:
+                raise ValueError("Preview expects {scene: <complete scene document>}")
+            scene = validate("scene", body["scene"])
+            if scene["id"] != request.match_info["id"]:
+                raise ValueError("Preview scene ID must match URL")
+        json.dumps(scene, allow_nan=False)
+        paths = scene_asset_paths(scene)
+        if scene.get("source_asset"):
+            paths.add(scene["source_asset"])
+        known = {asset["path"] for asset in state["assets"].values()}
+        if paths - known:
+            raise ValueError("Preview references unknown assets")
+        layers = scene.get("layers", [])
+        if len({layer["id"] for layer in layers}) != len(layers):
+            raise ValueError("Duplicate preview layer IDs")
+        state = deepcopy({key: state[key] for key in ("settings", "picture_sets", "now_playing")})
+        state["overlays"] = {}
+        state["settings"].update(
+            {
+                key: deepcopy(scene[key])
+                for key in ("mode", "look", "source_asset", "picture_set")
+                if key in scene
+            }
+        )
+        state["settings"]["modes"].update(deepcopy(scene["modes"]))
+        validate("settings", state["settings"])
+        state["settings"]["hardware_profile"] = resolve_profile(
+            state["settings"]["hardware_profile"],
+            store.runtime.status().get("stage", {}).get("hardware_profile"),
+        )
+        state["settings"]["blackout"]["enabled"] = False
+        state["live_scene"] = dict(
+            generation=0, background=scene.get("background"), layers=scene.get("layers")
+        )
+        state["active_overlay"] = None
+        if scene_preview_busy:
+            raise web.HTTPServiceUnavailable(text="Scene preview busy", headers={"Retry-After": "1"})
+        scene_preview_busy = True
+        size = stage_size(state["settings"])
+        work = asyncio.create_task(asyncio.to_thread(render_scene, state, store.data_dir, elapsed, size))
+
+        def preview_finished(task):
+            nonlocal scene_preview_busy
+            scene_preview_busy = False
+            if not task.cancelled():
+                task.exception()
+
+        work.add_done_callback(preview_finished)
+        try:
+            payload = await asyncio.shield(work)
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            raise web.HTTPServiceUnavailable(text="Offscreen scene preview unavailable") from exc
+        return web.Response(
+            body=payload, content_type="image/png", headers={"Cache-Control": "no-store"}
+        )
+
     async def stage_command(request):
         try:
             body = await request.json()
@@ -493,6 +570,8 @@ def create_app(store, telemetry=None, web_dir=None):
     app.router.add_post("/api/overlays/{action:next|prev|clear|order}", slides)
     app.router.add_get("/api/overlays/{id}/export", export_template)
     app.router.add_get("/api/overlays/{id}/preview", preview)
+    app.router.add_get("/api/scenes/{id}/preview", scene_preview)
+    app.router.add_post("/api/scenes/{id}/preview", scene_preview)
     app.router.add_post("/api/scenes/{id}/layers/from-template", copy_scene_template)
     app.router.add_post("/api/scenes/{id}/capture", capture_scene)
     app.router.add_post("/api/{collection}/{id}/live", live)

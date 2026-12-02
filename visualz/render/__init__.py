@@ -10,6 +10,7 @@ from visualz.render.shaders import BODIES, fragment, POST
 from visualz.render.control import Cycle, successor
 from visualz.render.motion import Motion
 from visualz.render.sources import Sources, ClipClock
+from visualz.overlay.layout import colour as rgba
 
 
 # Kept for the scaffold's GL lifecycle probe.
@@ -122,10 +123,29 @@ class Engine:
         )
 
     def _gallery(self, state, audio, now, media_mode="gallery"):
-        if media_mode is None:
+        settings = state["settings"]
+        background = state.get("live_scene", {}).get("background") or {}
+        if background.get("type") == "image":
+            self.gallery_key = None
+            self.gallery_waiting = self.gallery_has_frame = False
+            self.clip_clock.reset()
+            item = dict(asset=background["asset"], type="picture")
+            self.clip_positions = {}
+            self.media.request([item], self.size, "fill", {})
+            keep = item["asset"]
+            for key in list(self.textures):
+                if key != keep:
+                    self.textures.pop(key)[1].close()
+            ready = self.media.ready.get(keep)
+            if ready and (keep not in self.textures or self.textures[keep][0] != ready[0]):
+                if keep in self.textures:
+                    self.textures.pop(keep)[1].close()
+                self.textures[keep] = (ready[0], Texture(ready[1].size, ready[1]))
+            texture = self.textures.get(keep, (0, self.blank))[1]
+            return texture, texture, 1.0, 0.0, texture is not self.blank
+        if media_mode is None or background.get("type") == "solid":
             self._release_sources()
             return self.blank, self.blank, 1.0, 0.0, False
-        settings = state["settings"]
         ps = state["picture_sets"].get(settings["picture_set"])
         items = list(ps["items"]) if ps else []
         if ps:
@@ -281,11 +301,29 @@ class Engine:
             gl.glClear(gl.GL_COLOR_BUFFER_BIT)
         target.bind()
         gl.glDisable(gl.GL_BLEND)
-        if name == "gallery" and self.gallery_waiting and self.gallery_has_frame:
+        if (
+            name == "gallery"
+            and self.gallery_waiting
+            and self.gallery_has_frame
+            and (state.get("live_scene", {}).get("background") or {}).get("type", "generator")
+            == "generator"
+        ):
             self.copy.use()
             self.gallery_history[0].texture.bind()
             gl.glUniform1i(gl.glGetUniformLocation(self.copy.id, "image"), 0)
             self.flipped.draw(self.copy)
+            return
+        background = state.get("live_scene", {}).get("background") or {}
+        if background.get("type") == "solid":
+            c = rgba(background["colour"], state["settings"]["theme"])
+            gl.glClearColor(*(v / 255 for v in c[:3]), 1)
+            gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+            return
+        if background.get("type") == "image":
+            self.copy.use()
+            source.bind()
+            gl.glUniform1i(gl.glGetUniformLocation(self.copy.id, "image"), 0)
+            self.quad.draw(self.copy)
             return
         program = self.programs.get(name, self.programs["plasma"])
         look = state["settings"]["look"]
