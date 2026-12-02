@@ -33,3 +33,5 @@ xvfb-run -a .venv/bin/pytest
 Run the real Chromium browser regression with Playwright installed.
 
 ## Receiver ack
+
+Acknowledged: show one-based audio channel numbers and limits in the UI, convert edits back to stored zero-based indexes, and cover 32-channel saves and remote rerenders in Chromium. Ownership is web/index.html, tests/web/** and task handoffs only. No API/schema/capture changes, Pi access or deployment. No open questions.
