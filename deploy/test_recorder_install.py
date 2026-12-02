@@ -307,7 +307,7 @@ def package_paths(tmp_path):
     for tree in ("visualz", "web"):
         (source / tree / "recorder").mkdir(parents=True)
         (destination / tree).mkdir(parents=True)
-    for name in ("__init__", "__main__", "api", "capture", "drives", "service", "sim", "writer"):
+    for name in ("__init__", "__main__", "api", "capture", "drives", "recover", "service", "sim", "writer"):
         (source / "visualz/recorder" / f"{name}.py").write_text(f"# {name} fixture\n")
     (source / "visualz/__init__.py").write_text("")
     (source / "visualz/recorder/__main__.py").write_text(
@@ -354,6 +354,7 @@ def test_package_python_and_web_together(package_paths):
     [
         "visualz/recorder/__main__.py",
         "visualz/recorder/drives.py",
+        "visualz/recorder/recover.py",
         "web/recorder/index.html",
         "web/recorder/recorder.js",
         "web/recorder/recorder.css",

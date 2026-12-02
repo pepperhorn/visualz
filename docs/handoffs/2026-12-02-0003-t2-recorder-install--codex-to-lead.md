@@ -139,3 +139,7 @@ Criteria read from commit `32b888c36629491f8632f99aefb84b09ebbad31b`,
 ## Review round 2 fix
 
 The required source paths must now be nonempty readable regular files. Before modifying the installation, the script runs the checked-out recorder's CLI help as the existing service user, with bytecode writes disabled, and requires the advertised UUID flag. Off-device tests reject a directory masquerading as any required file and an older backend without the flag, before either recorder tree is copied.
+
+## Review round 3 fix
+
+Preflight now requires the recorder recovery module as a nonempty readable regular file. The packaging test rejects a missing module or directory placeholder before writing either installed tree.

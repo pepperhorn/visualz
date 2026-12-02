@@ -17,7 +17,7 @@ check_recorder_paths() {
             ancestor=$(dirname -- "$ancestor")
         done
     done
-    for path in visualz/recorder/{__main__,__init__,api,capture,drives,service,sim,writer}.py web/recorder/{index.html,recorder.css,recorder.js}; do
+    for path in visualz/recorder/{__main__,__init__,api,capture,drives,recover,service,sim,writer}.py web/recorder/{index.html,recorder.css,recorder.js}; do
         [[ -f $source_dir/$path && -s $source_dir/$path && -r $source_dir/$path ]] || { echo "incomplete recorder checkout: $path" >&2; return 1; }
     done
     for path in "$destination/visualz" "$destination/web"; do
