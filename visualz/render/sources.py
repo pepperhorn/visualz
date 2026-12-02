@@ -17,6 +17,29 @@ def clip_position(elapsed, duration, playback, beat=False, previous=0.0, rng=Non
     return min(phase, 2 * duration - phase) if playback == "ping-pong" else phase
 
 
+class ClipClock:
+    """Integrate playback rate, retaining ping-pong direction in the phase."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.key, self.last, self.phase = None, None, 0.0
+
+    def position(self, key, now, duration, playback, speed, beat, rng, waiting=False):
+        if key != self.key:
+            self.key, self.phase = key, 0.0
+        elif not waiting:
+            self.phase += max(0.0, now - self.last) * speed
+        self.last = now
+        position = clip_position(self.phase, duration, playback, beat, self.phase, rng)
+        if playback == "beat-jump":
+            self.phase = position
+        else:
+            self.phase %= duration * (2 if playback == "ping-pong" else 1)
+        return position
+
+
 def fit_image(image, size, fit):
     image = image.convert("RGBA")
     if fit == "blurred-fill":
@@ -50,16 +73,26 @@ class Sources:
         self._thread = Thread(target=self._run, name="gallery-decoder", daemon=True)
         self._thread.start()
 
+    @staticmethod
+    def request_key(items, size, fit):
+        return (
+            tuple(
+                (item["asset"], item["type"], item.get("playback"), item.get("audio_speed"))
+                for item in items
+            ),
+            size,
+            fit,
+        )
+
+    def matches_request(self, generation, items, size, fit):
+        with self._condition:
+            return generation == self._generation and self._wanted == self.request_key(
+                items, size, fit
+            )
+
     def request(self, items, size, fit, positions):
         with self._condition:
-            wanted = (
-                tuple(
-                    (item["asset"], item["type"], item.get("playback"), item.get("audio_speed"))
-                    for item in items
-                ),
-                size,
-                fit,
-            )
+            wanted = self.request_key(items, size, fit)
             if wanted != self._wanted:
                 self._generation += 1
                 self._wanted = wanted

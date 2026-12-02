@@ -40,10 +40,20 @@ class ReadySources:
         self.ready, self.durations, self.requests = {}, {}, []
         self.failed = (-1, {})
         self.generation = 1
+        self.wanted = None
 
     def request(self, items, size, fit, positions):
         self.requests.append((items, positions))
+        wanted = Sources.request_key(items, size, fit)
+        if self.wanted is not None and wanted != self.wanted:
+            self.generation += 1
+        self.wanted = wanted
         return self.generation
+
+    def matches_request(self, generation, items, size, fit):
+        return self.generation == generation and self.wanted == Sources.request_key(
+            items, size, fit
+        )
 
     def close(self):
         pass
@@ -328,3 +338,123 @@ def test_duplicate_clip_uses_current_slot_settings_in_both_directions(stage, mon
     assert engine.gallery_index == 0
     assert engine.media.requests[-1][1][path] == 0.0
     assert len(jumps) == 1
+
+
+def test_queued_corrupt_skip_cannot_advance_new_manual_gallery(stage, tmp_path):
+    engine, state, store = stage
+    directory = tmp_path / "assets" / "test"
+    directory.mkdir(parents=True)
+    for colour in ("red", "green", "blue", "yellow"):
+        Image.new("RGB", (32, 24), colour).save(directory / (colour + ".png"))
+    (directory / "broken.mp4").write_bytes(b"corrupt clip")
+    paths = {name: "assets/test/" + name + ".png" for name in ("red", "green", "blue", "yellow")}
+    bad = "assets/test/broken.mp4"
+    automatic = picture_set(
+        [
+            dict(asset=paths["red"], type="picture"),
+            dict(asset=bad, type="clip"),
+            dict(asset=paths["green"], type="picture"),
+        ]
+    )
+    automatic.update(order="sequential")
+    manual = picture_set([dict(asset=paths[name], type="picture") for name in ("blue", "yellow")])
+    manual.update(id="manual", trigger="manual", order="sequential")
+    state["settings"]["fade_seconds"] = 0.2
+    store.patch(
+        {"settings": state["settings"], "picture_sets": {"test": automatic, "manual": manual}}
+    )
+    state = store.get()
+    engine.media = Sources(store, None)
+
+    def wait_for(predicate):
+        with engine.media._condition:
+            assert engine.media._condition.wait_for(predicate, timeout=3)
+
+    pixels(engine, state, 0.0)
+    wait_for(lambda: paths["red"] in engine.media.ready)
+    pixels(engine, state, 0.1)
+    pixels(engine, state, 0.5)
+    pixels(engine, state, 1.2)
+    assert engine.gallery_index == 1
+    wait_for(lambda: bad in engine.media.failed[1] and paths["green"] in engine.media.ready)
+    pixels(engine, state, 1.3)
+    assert engine.recovery is not None
+    assert engine.manual == 0
+    store.patch({"settings": {"picture_set": "manual"}})
+    state = store.get()
+    pixels(engine, state, 1.4)
+    assert engine.gallery_index == 0
+    assert engine.recovery is None
+    wait_for(lambda: paths["blue"] in engine.media.ready)
+    pixels(engine, state, 1.5)
+    visible = pixels(engine, state, 1.8)
+    assert engine.gallery_index == 0
+    assert visible[:, :, 2].mean() > 240
+    assert visible[:, :, :2].mean() < 5
+
+
+@pytest.mark.parametrize("change", ["trigger", "fit", "slot"])
+def test_pending_recovery_is_revalidated_before_advance(stage, change):
+    engine, state, _ = stage
+    bad = "assets/test/broken.mp4"
+    ps = picture_set(
+        [dict(asset=bad, type="clip"), dict(asset="assets/test/next.png", type="picture")]
+    )
+    ps["order"] = "sequential"
+    state["picture_sets"]["test"] = ps
+    engine.media.failed = (1, {bad: "corrupt"})
+    pixels(engine, state, 0.0)
+    assert engine.recovery is not None
+    if change == "trigger":
+        ps["trigger"] = "manual"
+    elif change == "fit":
+        ps["fit"] = "blurred-fill"
+    else:
+        ps["items"][0] = dict(asset="assets/test/replacement.png", type="picture")
+    pixels(engine, state, 0.1)
+    assert engine.gallery_index == 0
+    assert engine.manual == 0
+    assert engine.recovery is None
+
+
+@pytest.mark.parametrize("playback", ["loop", "ping-pong"])
+def test_audio_speed_integrates_frame_delta_after_long_hold(stage, playback):
+    engine, state, store = stage
+    path = "assets/test/shared.mp4"
+    ps = picture_set(
+        [
+            dict(asset=path, type="clip", playback=playback, audio_speed=True),
+            dict(asset=path, type="clip", playback="beat-jump", audio_speed=False),
+        ]
+    )
+    ps.update(trigger="manual", order="sequential")
+    store.patch({"picture_sets": {"test": ps}})
+    state["picture_sets"]["test"] = store.get()["picture_sets"]["test"]
+    engine.media.durations[path] = 60.0
+    engine.media.ready[path] = (1.0, Image.new("RGBA", (96, 64), "red"))
+    pixels(engine, state, 0.0, dict(neutral(), level=0.0))
+    pixels(engine, state, 20.0, dict(neutral(), level=0.0))
+    before = engine.media.requests[-1][1][path]
+    assert before == pytest.approx(10.0)
+    pixels(engine, state, 20.0 + 1 / 30, dict(neutral(), level=1.0))
+    after = engine.media.requests[-1][1][path]
+    assert after - before == pytest.approx(0.05)
+    assert after == pytest.approx(10.05)
+
+
+def test_audio_speed_retains_ping_pong_reverse_direction(stage):
+    engine, state, _ = stage
+    path = "assets/test/ping.mp4"
+    ps = picture_set([dict(asset=path, type="clip", playback="ping-pong", audio_speed=True)])
+    ps.update(trigger="manual")
+    state["picture_sets"]["test"] = ps
+    engine.media.durations[path] = 60.0
+    engine.media.ready[path] = (1.0, Image.new("RGBA", (96, 64), "red"))
+    pixels(engine, state, 0.0, dict(neutral(), level=0.0))
+    pixels(engine, state, 140.0, dict(neutral(), level=0.0))
+    before = engine.media.requests[-1][1][path]
+    assert before == pytest.approx(50.0)
+    pixels(engine, state, 140.0 + 1 / 30, dict(neutral(), level=1.0))
+    after = engine.media.requests[-1][1][path]
+    assert after == pytest.approx(49.95)
+    assert before - after == pytest.approx(0.05)

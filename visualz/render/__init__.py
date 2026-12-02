@@ -8,7 +8,7 @@ from visualz.gl import Program, Quad, Framebuffer, Texture, api
 from visualz.schema.profiles import profile_defaults, resolve_profile
 from visualz.render.shaders import BODIES, fragment, POST
 from visualz.render.control import Cycle, successor
-from visualz.render.sources import Sources, clip_position
+from visualz.render.sources import Sources, ClipClock
 
 
 # Kept for the scaffold's GL lifecycle probe.
@@ -72,9 +72,9 @@ class Engine:
         self.gallery_changed = 0.0
         self.transition = 0
         self.manual = 0
+        self.recovery = None
         self.blackout = 0.0
-        self.clip_start = 0.0
-        self.source_time = None
+        self.clip_clock = ClipClock()
         self.clip_positions = {}
         self.beat_sequence = 0
         self.rng = random.Random()
@@ -142,22 +142,36 @@ class Engine:
             self.gallery_key = gallery_key
             self.gallery_waiting = True
             self.gallery_index, self.gallery_old = 0, None
-            self.gallery_changed = self.clip_start = now
+            self.gallery_changed = now
+            self.recovery = None
+            self.clip_clock.reset()
         self.gallery_index %= len(items)
+        pending, self.recovery = self.recovery, None
+        recover = False
+        if pending and ps and ps["trigger"] != "manual":
+            key, failed_slot, generation, trigger_name = pending
+            requested = [items[self.gallery_index], items[(self.gallery_index + 1) % len(items)]]
+            recover = (
+                key == gallery_key
+                and failed_slot == self.gallery_index
+                and trigger_name == ps["trigger"]
+                and self.media.matches_request(generation, requested, self.size, ps["fit"])
+            )
         trigger = (
             ps
             and not self.gallery_waiting
             and ps["trigger"] != "manual"
             and self.gallery_cycle.tick(ps, now, audio["beat"], audio.get("beat_sequence"))
         )
-        if self.manual or trigger:
+        if self.manual or trigger or recover:
             self.gallery_old = keys[self.gallery_index]
             if ps and ps["order"] == "shuffle" and trigger:
                 self.gallery_index = successor(list(range(len(items))), self.gallery_index, True)
             else:
                 self.gallery_index = (self.gallery_index + (self.manual or 1)) % len(items)
             self.gallery_waiting = True
-            self.gallery_changed = self.clip_start = now
+            self.gallery_changed = now
+            self.clip_clock.reset()
             name = ps["transition"] if ps else "random"
             names = [
                 "flow-warp",
@@ -170,26 +184,26 @@ class Engine:
             self.manual = 0
         current = items[self.gallery_index]
         upcoming = items[(self.gallery_index + 1) % len(items)]
-        elapsed = 0.0 if self.gallery_waiting else now - self.clip_start
-        source_dt = 0 if self.source_time is None else max(0, now - self.source_time)
-        self.source_time = now
-        playback_items = [current]
-        if upcoming["asset"] != current["asset"]:
-            playback_items.append(upcoming)
-        for item in playback_items:
-            if item["type"] == "clip":
-                # Converted clips are bounded to sixty seconds; duration probing is worker-owned.
-                duration = self.media.durations.get(item["asset"], 60.0)
-                speed = 0.5 + audio["level"] if item.get("audio_speed") else 1.0
-                previous = self.clip_positions.get(item["asset"], 0.0)
-                self.clip_positions[item["asset"]] = clip_position(
-                    elapsed * speed,
-                    duration,
-                    item.get("playback", "loop"),
-                    audio["beat"],
-                    previous + source_dt * speed,
-                    self.rng,
-                )
+        self.clip_positions = {}
+        if current["type"] == "clip":
+            duration = self.media.durations.get(current["asset"], 60.0)
+            speed = 0.5 + audio["level"] if current.get("audio_speed") else 1.0
+            playback = current.get("playback", "loop")
+            clock_key = (gallery_key, self.gallery_index, current["asset"], playback)
+            self.clip_positions[current["asset"]] = self.clip_clock.position(
+                clock_key,
+                now,
+                duration,
+                playback,
+                speed,
+                audio["beat"],
+                self.rng,
+                waiting=self.gallery_waiting,
+            )
+        else:
+            self.clip_clock.reset()
+        if upcoming["type"] == "clip" and upcoming["asset"] != current["asset"]:
+            self.clip_positions[upcoming["asset"]] = 0.0
         generation = self.media.request(
             [current, upcoming], self.size, ps["fit"] if ps else "fill", self.clip_positions.copy()
         )
@@ -215,7 +229,7 @@ class Engine:
         old = self.textures.get(self.gallery_old, (0, texture))[1]
         if self.gallery_waiting and texture is not self.blank:
             self.gallery_waiting = False
-            self.gallery_changed = self.clip_start = now
+            self.gallery_changed = now
             self.gallery_cycle = Cycle()
             if ps:
                 self.gallery_cycle.tick(ps, now, audio["beat"], audio.get("beat_sequence"))
@@ -227,7 +241,7 @@ class Engine:
             and failed_generation == generation
             and current["asset"] in failures
         ):
-            self.manual = 1
+            self.recovery = (gallery_key, self.gallery_index, generation, ps["trigger"])
         progress = (
             0.0
             if self.gallery_waiting
@@ -243,6 +257,8 @@ class Engine:
             texture.close()
         self.textures.clear()
         self.clip_positions.clear()
+        self.clip_clock.reset()
+        self.recovery = None
         self.gallery_key = None
         self.gallery_waiting = self.gallery_has_frame = False
         self.manual = 0

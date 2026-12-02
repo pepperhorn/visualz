@@ -167,3 +167,26 @@ Both runs include all 13 Chromium browser tests, zero skips. There are eight add
 Cleanup retained the native resource-release guards, named stable ALSA enum constants, corrected the void return signature and kept current-slot selection explicit. The source failure path reports ffprobe diagnostics instead of a secondary JSON key error. Prior negotiated-format, onset, decoder-lifetime, delayed-transition and camera-shutdown regressions remain passing.
 
 No Pi access, deployment, merge or watch. Physical acceptance and shared-main auto output sizing remain separate. Ready for independent review at the reported pushed head.
+
+## Review round 3 — scoped recovery and continuous clip speed
+
+Fourth implementation round, addressing both findings in https://github.com/pepperhorn/visualz/pull/12#pullrequestreview-6142012712 at `107baaca46e774e950e2df436bb00dac992a18f9`. Changes stay within render, render tests and this return handoff. Audio and Bookworm compatibility code are unchanged.
+
+1. **Queued recovery cannot become manual input:** corrupt-source recovery has its own pending token containing gallery key, slot index, source request generation and automatic trigger. The token is cleared on gallery changes/source release and revalidated against the current slot, source request (including fit/resolution/playback settings) and automatic trigger before consumption. Next/Previous commands retain their own field. A real-worker, Store-validated regression queues recovery from red / corrupt MP4 / green, selects a separate blue / yellow manual set before the next draw, and verifies slot zero and visible blue output without any Next command. Three further cases change trigger, fit or slot content between scheduling and consumption and require that no advance or stale recovery remains. Stable automatic-corrupt-source recovery from the prior round still passes.
+2. **Speed changes advance phase instead of rescaling history:** `ClipClock` integrates the current speed times the draw delta, keyed to the active gallery/slot/asset/playback mode. Ping-pong retains its unfolded phase modulo twice the duration so reverse motion survives speed changes. The clock resets on a new selection or inactive clip and pauses while an incoming texture is unavailable. Upcoming clips are prepared at their initial position without advancing the active slot's clock; beat-jump seeks remain intentional. Store-validated duplicate-clip regressions hold an audio-speed loop and ping-pong at level zero for 20 seconds, then raise the level for one 30 fps tick: each advances from 10.000 to 10.050 seconds. A reverse ping-pong case moves from 50.000 to 49.950 seconds after the same speed change. Prior distinct duplicate-slot, retained-onset and delayed-full-fade regressions remain passing.
+
+### Verification and cleanup
+
+```bash
+.venv/bin/ruff check .
+PYTHONPATH=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages VISUALZ_BOOKWORM_ALSA_DIR=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages xvfb-run -a .venv/bin/pytest
+```
+
+```text
+All checks passed!
+271 passed, 1 warning in 49.68s
+```
+
+The full suite passed before and after orch-deslop with the actual Bookworm 0.8.4 extension active, its compatibility subprocess and all 13 Chromium browser tests. Zero skips; the sole warning remains pygame's pkg_resources deprecation. Seven new regression cases bring T2 coverage to 45 tests. The newer-binding focused audio/render/camera suite also passed all 45 cases before cleanup.
+
+Cleanup removed the obsolete whole-elapsed-time playback fields, kept recovery separate from command input, named the failed slot and playback clock key separately, and made the source test double advance generations when a request changes. No dependency or shared-main change. Package provenance/reproduction details from round 2 remain valid. Physical ARM/USB, UVC, VideoCore/projector acceptance and shared-main auto output sizing remain separate. No Pi access, deployment, merge or watch. Ready for independent review at the pushed head reported by the implementer.
