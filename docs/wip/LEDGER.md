@@ -5,7 +5,7 @@
 > Waiting on: `child <taskId>` · `review <taskId>` · `ci` · `human: <why>` · `lead: <next action>`. Set it on every status change. A row needs the lead when it starts with `lead`, or when it's empty and Status is dispatched, in-review, changes-requested, ready, or merged. The lead's Stop hook won't let the lead end its turn while any row needs it.
 > Type: normal items have a spec and plan. Quick items have the title prefix `[quick]` (no spec or plan, a short handoff). PRs adopted by `orch-sweep` have the prefix `[pr]`.
 
-Next ID: 0013
+Next ID: 0014
 
 ## Active
 
@@ -18,6 +18,8 @@ Next ID: 0013
 
 
 | 0012 | [quick] Sliders for bounded fractional controls | dispatched | child 0012-impl-r1 (run ID below) | codex/gpt-6.1-sol | orch/0012-fractional-control-sliders | — | — | — | — | — | [dispatch](../handoffs/2026-12-02-0012-fractional-control-sliders--lead-to-codex.md) | 2026-12-02 |
+
+| 0013 | [quick] Live overlay on/off toggle and clearer fade settings | proposed | child 0012: wait for shared web UI file before dispatch | — | — | — | — | — | — | — | — | 2026-12-02 |
 
 ## Done / closed
 
@@ -56,6 +58,7 @@ Next ID: 0013
 Last health scan: never
 
 ## Log
+2026-12-02 0013 proposed — user requested Live overlay on/off. Tapping an inactive overlay activates it; tapping the current one clears it; tapping another switches to it. Show On/Off and aria-pressed from shared stage state. Expose existing per-overlay Enter, Leave and shared duration clearly (fade recommended; no global setting or API change). Verify both transition directions and two-client sync in Chromium. Wait for 0012 because both edit web/index.html.
 2026-12-02 0012 dispatched — fractional control sliders; task node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0012-impl-r1; thread thread:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0012-impl-r1.
 2026-12-02 0011 in-review→closed — PR #13 merged and Pi UI updated; audio settings unchanged.
 2026-12-02 0011 — review r1 identified blank field sending index -1. Lead fixed at 361e22086364f4e9b7e52f4a48c07c52dcfc7f00; all 273 tests passed with Chromium. Re-review task 0011-review-r2.
