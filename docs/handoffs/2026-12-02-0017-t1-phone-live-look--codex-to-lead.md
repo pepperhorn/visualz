@@ -9,7 +9,7 @@
 - **Base:** `2094a1c` (includes backup control `671b64b`)
 - **Port:** 5371 (temporary local fixture only; no Pi)
 - **Status:** complete; review pending
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/22 (draft)
 
 ## Goal and scope
 
