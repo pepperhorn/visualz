@@ -1237,11 +1237,19 @@
           field.append(el("span", label(path.at(-1))));
           const opts = actual.enum || choices(path, value);
           let input;
+          const finishDraft = (node) => {
+            const draft = drafts.get(node);
+            drafts.delete(node);
+            if (draft && node.closest(".fractional-control")) {
+              if (editing && $("editor").contains(node)) editing.revision = "";
+              queueMicrotask(render);
+            }
+            return draft;
+          };
           const save = (value, node) => {
-            const draft = drafts.get(node),
+            const draft = finishDraft(node),
               authoredPath = draft?.path || path,
               authored = draft?.array || arrayContext(authoredPath);
-            drafts.delete(node);
             if (
               authoredPath.includes("items") &&
               authoredPath.at(-1) === "asset"
@@ -1347,12 +1355,16 @@
               gain = key === "gain" && path[1] === "audio",
               intervalTrigger =
                 key === "interval" && at(state, path.slice(0, -1)).trigger,
+              cameraInterval =
+                key === "interval" &&
+                path[0] === "picture_sets" &&
+                path.length === 4 &&
+                path[2] === "camera",
               seconds =
                 key.endsWith("seconds") ||
                 key === "duration" ||
-                (key === "interval" &&
-                  (path.includes("camera") ||
-                    intervalTrigger === "seconds")),
+                cameraInterval ||
+                intervalTrigger === "seconds",
               unit = gain
                 ? "×"
                 : seconds
@@ -1412,21 +1424,7 @@
             sliderLabel.append(output, slider);
             wrap.append(sliderLabel);
             display(input, value);
-            const discard = (event) => {
-              const node = event.currentTarget,
-                draft = drafts.get(node);
-              drafts.delete(node);
-              if (draft) {
-                const saved = at(state, draft.path);
-                if (Number.isFinite(saved)) {
-                  node
-                    .closest(".fractional-control")
-                    .querySelector('[type="number"]').value = saved;
-                  display(node, saved);
-                }
-              }
-              queueMicrotask(render);
-            };
+            const discard = (event) => finishDraft(event.currentTarget);
             const draftInput = input.oninput;
             input.oninput = (event) => {
               draftInput(event);

@@ -71,3 +71,7 @@ None. Lead should review and merge under repository policy; no deployment was pe
 ## Review round 1 fixes
 
 Canceled gestures discard their draft, so a delayed native change cannot overwrite a newer remote value. After a rejected numeric edit, blur restores both controls from current state, including in an unchanged collection editor. Manual picture sets no longer show a beats unit. Chromium covers all three cases.
+
+## Review round 2 fixes
+
+Reconcile a fractional control from the current projection whenever its draft ends, even when editor state was already rendered while the control was protected. Chromium covers rejected Size after a remote reorder, canceled Interval after a remote trigger change, and separate gallery/camera units for a document named `camera`.
