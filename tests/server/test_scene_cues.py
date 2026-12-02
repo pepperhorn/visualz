@@ -216,3 +216,46 @@ async def test_empty_template_copy_retains_legacy_recall(api):
     assert response.status == 200
     assert store.get()["active_overlay"] == "title-card"
     assert store.get()["live_scene"]["layers"] is None
+
+
+async def test_guarded_live_patch_compares_generation_at_commit(api):
+    client, store = api
+    await client.post("/api/scenes", json=scene(layers=[]))
+    headers = {"If-Scene-Generation": "0"}
+    assert (await client.patch("/api/state", headers=headers,
+                              json={"settings": {"look": {"brightness": 0.4}}})).status == 200
+    await client.post("/api/scenes/act/live")
+    before = store.get()
+    assert (await client.post("/api/scenes/act/live", headers=headers)).status == 400
+    assert store.get() == before
+    response = await client.patch("/api/state", headers=headers,
+                                  json={"settings": {"mode": "liquid"}, "live_scene": {"layers": []}})
+    assert response.status == 400
+    assert "Scene changed" in (await response.json())["error"]
+    assert store.get() == before
+    # Blackout and old clients retain the existing unguarded contract.
+    assert (await client.patch("/api/state", json={"settings": {"blackout": {"enabled": True}}})).status == 200
+    assert (await client.patch("/api/state", headers={"If-Scene-Generation": "bad"}, json={})).status == 400
+    assert (await client.patch("/api/state", headers={"If-Scene-Generation": "1"},
+                              json={"settings": {"mode": "liquid"}})).status == 200
+    assert store.get()["scenes"]["act"]["mode"] == "plasma"
+
+
+def test_scene_guard_is_inside_store_transaction(tmp_path):
+    store = Store(tmp_path)
+    try:
+        store.patch({"scenes": {"act": scene(layers=[])}})
+        transaction = store.transaction
+
+        def intervening_cue(change):
+            store.transaction = transaction
+            store.recall_scene("act")
+            return transaction(change)
+
+        store.transaction = intervening_cue
+        with pytest.raises(ValueError, match="Scene changed"):
+            store.patch({"settings": {"mode": "liquid"}}, scene_generation=0)
+        assert store.get()["live_scene"]["generation"] == 1
+        assert store.get()["settings"]["mode"] == "plasma"
+    finally:
+        store.close()

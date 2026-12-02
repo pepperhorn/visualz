@@ -870,15 +870,15 @@
           };
           ws.onerror = () => ws.close();
         }
-        async request(path, method = "GET", body, signal) {
+        async request(path, method = "GET", body, signal, headers = {}) {
           const raw = body instanceof FormData || body instanceof Blob;
           const response = await this.fetcher(path, {
             method,
             signal,
             headers:
               body !== undefined && !raw
-                ? { "Content-Type": "application/json" }
-                : {},
+                ? { ...headers, "Content-Type": "application/json" }
+                : headers,
             body:
               body === undefined
                 ? undefined
@@ -955,6 +955,18 @@
           noticeSource,
           invalidationGeneration = 0,
           mutationGeneration = 0;
+        let sceneDraft = null,
+          sceneOriginal = null,
+          sceneNew = false,
+          sceneRevision = 0,
+          sceneElapsed = 0,
+          scenePreviewURL = null,
+          scenePreviewTimer = null,
+          scenePreviewRunning = false,
+          scenePreviewDirty = false,
+          sceneSaving = false,
+          connectionEpoch = 0,
+          liveSceneSelection = null;
         function dismissNotice() {
           clearTimeout(noticeTimer);
           noticeSource = undefined;
@@ -997,10 +1009,17 @@
           onState: receive,
           onTelemetry: telemetry,
           onConnection: (online) => {
-            if (!online && connected) previewEpoch++;
+            const wasConnected = connected;
+            if (!online && connected) {
+              previewEpoch++;
+              connectionEpoch++;
+            }
             connected = online;
             if (!online) suspendRefresh();
-            else refreshProtected();
+            else {
+              refreshProtected();
+              if (sceneDraft && !wasConnected) scheduleScenePreview();
+            }
             $("connection").textContent = online
               ? "● Connected"
               : "○ Reconnecting…";
@@ -1086,6 +1105,7 @@
                 : "Changes saved";
           confirmedState = confirmedView();
           state = copy(confirmedState);
+          state.scene_draft = sceneDraft;
           for (const job of pendingEdits) {
             if (job.cancelled || !resourceExists(state, job.path)) continue;
             state = updateAt(state, job.path, () => job.preview);
@@ -1192,6 +1212,11 @@
             if (refreshDirty) queueMicrotask(pumpRefresh);
           }
         }
+        const sceneSetting = (path) =>
+          path[0] === "settings" &&
+          ["mode", "modes", "look", "source_asset", "picture_set"].includes(
+            path[1],
+          );
         function edit(
           path,
           apply,
@@ -1199,8 +1224,27 @@
           authored = arrayContext(path),
           guard,
         ) {
+          if (path[0] === "scene_draft") {
+            sceneDraft = updateAt(sceneDraft, path.slice(1), apply);
+            state.scene_draft = sceneDraft;
+            sceneRevision++;
+            scheduleScenePreview();
+            render();
+            return Promise.resolve();
+          }
           if (!connected)
             throw Error("Stage disconnected. Changes were not sent.");
+          const authoredGeneration = state.live_scene.generation,
+            authoredConnection = connectionEpoch,
+            sceneBound = sceneSetting(path);
+          const checkScene = (current) => {
+            if (
+              authoredConnection !== connectionEpoch ||
+              (sceneBound &&
+                current.live_scene.generation !== authoredGeneration)
+            )
+              throw Error("Scene or connection changed. Review and try again.");
+          };
           guard?.(state);
           if (authored && !same(at(state, authored.path), authored.value)) {
             saveFailed = true;
@@ -1235,7 +1279,11 @@
                 throw Error(
                   "An earlier array edit failed. Review the rows and try again.",
                 );
+              checkScene(state);
               const latest = await client.request("/api/state");
+              if (!connected)
+                throw Error("Stage disconnected. Changes were not sent.");
+              checkScene(latest);
               guard?.(latest);
               if (
                 job.authored &&
@@ -1266,6 +1314,10 @@
                     endpoint,
                     "PATCH",
                     nested(job.path.slice(prefix), value),
+                    undefined,
+                    sceneBound
+                      ? { "If-Scene-Generation": String(authoredGeneration) }
+                      : {},
                   );
               } finally {
                 mutationGeneration++;
@@ -1311,13 +1363,44 @@
             throw Error("Stage disconnected. Changes were not sent.");
           mutationGeneration++;
           try {
-            await client.patch(value);
+            await client.request(
+              "/api/state",
+              "PATCH",
+              value,
+              undefined,
+              value.settings && !value.settings.blackout
+                ? { "If-Scene-Generation": String(state.live_scene.generation) }
+                : {},
+            );
           } finally {
             mutationGeneration++;
             queueMicrotask(refreshProtected);
           }
         }
         function receive(value) {
+          if (serverState && serverState.active_scene !== value.active_scene)
+            liveSceneSelection = value.active_scene;
+          if (
+            sceneDraft &&
+            serverState &&
+            !same(
+              [
+                serverState.settings.theme,
+                serverState.now_playing,
+                serverState.assets,
+                serverState.settings.palettes,
+              ],
+              [
+                value.settings.theme,
+                value.now_playing,
+                value.assets,
+                value.settings.palettes,
+              ],
+            )
+          ) {
+            sceneRevision++;
+            scheduleScenePreview();
+          }
           invalidationGeneration++;
           serverState = value;
           project();
@@ -1488,7 +1571,10 @@
                 .filter((a) =>
                   key === "font_asset"
                     ? a.kind === "font"
-                    : path.includes("logo")
+                    : path.includes("logo") ||
+                        (path[0] === "scene_draft" &&
+                          (path.includes("background") ||
+                            path.includes("image")))
                       ? ["image", "logo"].includes(a.kind)
                       : ["image", "clip"].includes(a.kind),
                 )
@@ -1571,6 +1657,11 @@
           const wrap = el("div");
           wrap.dataset.key = JSON.stringify(path);
           let actual = schema;
+          if (schema.oneOf)
+            actual =
+              schema.oneOf.find(
+                (s) => s.properties?.type?.const === value?.type,
+              ) || schema.oneOf[0];
           if (schema.anyOf)
             actual =
               schema.anyOf.find((s) => s.type === typeof value) ||
@@ -1595,7 +1686,11 @@
               );
             else
               for (const [key, child] of Object.entries(actual.properties)) {
-                if (key === "id" || (path.length === 2 && key === "camera"))
+                if (
+                  key === "id" ||
+                  (key === "type" && path[0] === "scene_draft") ||
+                  (path.length === 2 && key === "camera")
+                )
                   continue;
                 if (!(key in value)) {
                   box.append(
@@ -1751,6 +1846,15 @@
                 false,
                 authored,
               );
+            if (
+              sceneSetting(path) &&
+              draft &&
+              (draft.sceneGeneration !== state.live_scene.generation ||
+                draft.connectionEpoch !== connectionEpoch)
+            )
+              throw Error(
+                "Scene or connection changed while editing. Try again.",
+              );
             const guard =
               draft?.trigger === undefined
                 ? undefined
@@ -1783,11 +1887,20 @@
             input.onchange = run((event) =>
               save(JSON.parse(event.currentTarget.value), event.currentTarget),
             );
-          } else if (type === "object") {
+          } else if (
+            type === "object" ||
+            (path[0] === "scene_draft" && path.at(-1) === "text")
+          ) {
             input = el("textarea");
-            input.value = JSON.stringify(value, null, 2);
+            input.value =
+              type === "object" ? JSON.stringify(value, null, 2) : value;
             input.onchange = run((event) =>
-              save(JSON.parse(event.currentTarget.value), event.currentTarget),
+              save(
+                type === "object"
+                  ? JSON.parse(event.currentTarget.value)
+                  : event.currentTarget.value,
+                event.currentTarget,
+              ),
             );
           } else {
             input = el("input");
@@ -1831,6 +1944,8 @@
                 path: [...path],
                 array: arrayContext(path),
                 trigger: intervalTrigger,
+                sceneGeneration: state.live_scene.generation,
+                connectionEpoch,
               });
           };
           input.onblur = (event) => {
@@ -2126,6 +2241,7 @@
           root.append(el("h2", page));
           if (page === "Live") {
             const grid = el("div", undefined, "grid");
+            liveScenes(root);
             root.append(grid);
             const modes = card("Visual mode", grid);
             const buttons = el("div", undefined, "mode-grid");
@@ -2348,8 +2464,9 @@
             renderProblems(problems);
           }
           if (page === "Scenes") {
-            root.append(button("Save current scene", () => create("scenes")));
+            root.append(button("New scene from live", () => create("scenes")));
             collectionList(root, "scenes");
+            if (sceneDraft) sceneBuilder(root);
           }
           if (page === "Assets") {
             // Remove vanished rows before reconciliation can move a surviving input.
@@ -2428,11 +2545,11 @@
                 }
                 details.append(
                   el("h3", name),
-                  inputField(
-                    schemas.asset.properties.display_name,
-                    name,
-                    ["assets", a.id, "display_name"],
-                  ),
+                  inputField(schemas.asset.properties.display_name, name, [
+                    "assets",
+                    a.id,
+                    "display_name",
+                  ]),
                 );
               } else details.append(el("h3", name));
               heading.append(details);
@@ -2505,6 +2622,476 @@
           reconcile($("main"), root);
           if (editing) syncEditor();
         }
+        function requireConnected() {
+          if (!connected)
+            throw Error("Stage disconnected. Changes were not sent.");
+        }
+        async function recallScene(id) {
+          requireConnected();
+          if (!state.scenes[id]) throw Error("Scene no longer exists.");
+          // Recall bypasses unrelated autosaves; their generation guards reject late writes.
+          receive(
+            await client.request(
+              `/api/scenes/${id}/live`,
+              "POST",
+              undefined,
+              undefined,
+              { "If-Scene-Generation": String(state.live_scene.generation) },
+            ),
+          );
+        }
+        function liveScenes(root) {
+          const c = card("Scene", root),
+            select = el("select");
+          select.id = "live-scene";
+          select.setAttribute("aria-label", "Live scene");
+          select.append(el("option", "Choose scene"));
+          select.firstChild.value = "";
+          for (const scene of ordered(state.scenes)) {
+            const option = el("option", scene.name);
+            option.value = scene.id;
+            select.append(option);
+          }
+          select.value = liveSceneSelection ?? state.active_scene ?? "";
+          select.onchange = (event) => {
+            liveSceneSelection = event.currentTarget.value;
+          };
+          c.append(
+            select,
+            button("Recall scene", () => recallScene($("live-scene").value)),
+          );
+          const saved = state.scenes[state.active_scene];
+          if (saved) {
+            const overrides =
+              ["mode", "look", "source_asset", "picture_set"].some(
+                (key) => key in saved && !same(saved[key], state.settings[key]),
+              ) ||
+              Object.entries(saved.modes).some(
+                ([key, value]) => !same(value, state.settings.modes[key]),
+              ) ||
+              ["background", "layers"].some(
+                (key) =>
+                  key in saved && !same(saved[key], state.live_scene[key]),
+              );
+            c.append(
+              el(
+                "small",
+                overrides
+                  ? "Live overrides · saved scene unchanged"
+                  : "Saved scene recalled",
+              ),
+            );
+          }
+        }
+        function releaseScenePreview() {
+          clearTimeout(scenePreviewTimer);
+          if (scenePreviewURL) URL.revokeObjectURL(scenePreviewURL);
+          scenePreviewURL = null;
+        }
+        function beginScene(value, isNew) {
+          if (sceneSaving) throw Error("Wait for the scene save to finish.");
+          if (
+            sceneDraft &&
+            !same(sceneDraft, sceneOriginal) &&
+            !confirm("Discard unsaved scene edits?")
+          )
+            return;
+          releaseScenePreview();
+          sceneDraft = copy(value);
+          sceneOriginal = copy(value);
+          sceneNew = isNew;
+          sceneElapsed = 0;
+          sceneRevision++;
+          state.scene_draft = sceneDraft;
+          scheduleScenePreview();
+          render();
+        }
+        function scheduleScenePreview() {
+          scenePreviewDirty = true;
+          clearTimeout(scenePreviewTimer);
+          scenePreviewTimer = setTimeout(pumpScenePreview, 350);
+        }
+        async function pumpScenePreview() {
+          if (
+            scenePreviewRunning ||
+            !scenePreviewDirty ||
+            !sceneDraft ||
+            !connected
+          )
+            return;
+          scenePreviewRunning = true;
+          scenePreviewDirty = false;
+          const revision = sceneRevision,
+            epoch = connectionEpoch;
+          try {
+            const response = await client.fetcher(
+              `/api/scenes/${sceneDraft.id}/preview?elapsed=${sceneElapsed}`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ scene: sceneDraft }),
+              },
+            );
+            if (
+              revision !== sceneRevision ||
+              epoch !== connectionEpoch ||
+              !sceneDraft
+            )
+              return;
+            if (response.status === 503) {
+              scenePreviewDirty = true;
+              return;
+            }
+            if (!response.ok)
+              throw Error((await response.json()).error || "Preview failed");
+            const blob = await response.blob();
+            if (
+              revision !== sceneRevision ||
+              epoch !== connectionEpoch ||
+              !sceneDraft
+            )
+              return;
+            if (scenePreviewURL) URL.revokeObjectURL(scenePreviewURL);
+            scenePreviewURL = URL.createObjectURL(blob);
+            render();
+          } catch (error) {
+            if (revision === sceneRevision)
+              notify("Scene preview: " + error.message, true);
+          } finally {
+            scenePreviewRunning = false;
+            if (scenePreviewDirty)
+              scenePreviewTimer = setTimeout(pumpScenePreview, 700);
+          }
+        }
+        async function saveScene() {
+          requireConnected();
+          if (sceneSaving) return;
+          const value = copy(sceneDraft),
+            revision = sceneRevision;
+          sceneSaving = true;
+          render();
+          try {
+            await client.request(
+              sceneNew ? "/api/scenes" : `/api/scenes/${value.id}`,
+              sceneNew ? "POST" : "PUT",
+              value,
+            );
+            receive(await client.request("/api/state"));
+            if (sceneDraft?.id === value.id) {
+              sceneOriginal = value;
+              sceneNew = false;
+              if (revision === sceneRevision) notify("Scene saved");
+            }
+          } finally {
+            sceneSaving = false;
+            render();
+          }
+        }
+        function addSceneLayer(type) {
+          const schema = schemas.scene.properties.layers.items.oneOf.find(
+            (s) => s.properties.type.const === type,
+          );
+          const layer = seed(schema);
+          Object.assign(layer, { id: uid(), visible: true });
+          if (type === "text") {
+            layer.texts = [formSeed(schema.properties.texts.items)];
+            layer.timing = {
+              enter: { preset: "fade", seconds: 0.4 },
+              exit: { preset: "fade", seconds: 0.4 },
+              playback: "stay",
+              hold_seconds: 10,
+              gap_seconds: 5,
+            };
+          } else if (type === "credits") {
+            layer.text = formSeed(schema.properties.text);
+            layer.speed = 60;
+          } else layer.image = formSeed(schema.properties.image, "logo");
+          return edit(["scene_draft", "layers"], (layers) => [
+            ...(layers || []),
+            layer,
+          ]);
+        }
+        function copySceneTemplate(id) {
+          const template = copy(state.overlays[id]);
+          if (!template) throw Error("Choose a template first.");
+          const layers = copy(sceneDraft.layers || []),
+            animation = template.animation,
+            presets = {
+              cut: "none",
+              fade: "fade",
+              slide: "slide-left",
+              mtv: "scale",
+            };
+          if (template.logo)
+            layers.push({
+              id: uid(),
+              type: "image",
+              visible: true,
+              image: template.logo,
+            });
+          if (template.texts.length)
+            layers.push({
+              id: uid(),
+              type: "text",
+              visible: true,
+              texts: template.texts,
+              variables: template.variables,
+              timing: {
+                enter: {
+                  preset: presets[animation.enter],
+                  seconds: animation.duration,
+                },
+                exit: {
+                  preset: presets[animation.leave],
+                  seconds: animation.duration,
+                },
+                playback: animation.repeat_minutes
+                  ? "loop"
+                  : animation.show_seconds
+                    ? "once"
+                    : "stay",
+                hold_seconds: animation.show_seconds,
+                gap_seconds: animation.repeat_minutes * 60,
+              },
+            });
+          if (layers.length) return setField(["scene_draft", "layers"], layers);
+        }
+        function sceneBuilder(root) {
+          const c = card("Scene draft", root);
+          c.id = "scene-builder";
+          c.append(
+            el(
+              "p",
+              "Edits stay in this draft. Save or Update to persist; Recall starts the saved scene.",
+            ),
+          );
+          const row = el("div", undefined, "row");
+          row.append(
+            button(sceneNew ? "Save scene" : "Update scene", saveScene),
+            button("Close draft", () => {
+              if (sceneSaving)
+                throw Error("Wait for the scene save to finish.");
+              if (
+                !same(sceneDraft, sceneOriginal) &&
+                !confirm("Discard unsaved scene edits?")
+              )
+                return;
+              sceneDraft = null;
+              sceneRevision++;
+              releaseScenePreview();
+              render();
+            }),
+            button("Use current live values", () => {
+              requireConnected();
+              const s = state.settings;
+              for (const key of [
+                "mode",
+                "modes",
+                "look",
+                "picture_set",
+                "source_asset",
+              ])
+                sceneDraft[key] = copy(s[key]);
+              for (const key of ["background", "layers"]) {
+                if (state.live_scene[key] === null) delete sceneDraft[key];
+                else sceneDraft[key] = copy(state.live_scene[key]);
+              }
+              sceneRevision++;
+              scheduleScenePreview();
+              render();
+            }),
+          );
+          row.firstChild.disabled = sceneSaving;
+          c.append(
+            row,
+            el(
+              "small",
+              sceneSaving
+                ? "Saving scene…"
+                : same(sceneDraft, sceneOriginal)
+                  ? "Draft unchanged"
+                  : "Unsaved scene edits",
+            ),
+          );
+          for (const key of ["name", "mode", "look"])
+            c.append(
+              inputField(schemas.scene.properties[key], sceneDraft[key], [
+                "scene_draft",
+                key,
+              ]),
+            );
+          const sources = disclosure(
+            c,
+            "scene-sources",
+            "Generator sources and mode parameters",
+          );
+          for (const key of ["source_asset", "picture_set", "modes"]) {
+            if (key in sceneDraft)
+              sources.append(
+                inputField(schemas.scene.properties[key], sceneDraft[key], [
+                  "scene_draft",
+                  key,
+                ]),
+              );
+            else
+              sources.append(
+                button("Add " + label(key), () =>
+                  setField(["scene_draft", key], null),
+                ),
+              );
+          }
+          const bg = el("select");
+          bg.setAttribute("aria-label", "Scene background");
+          for (const [value, title] of [
+            ["legacy", "Keep live background (legacy)"],
+            ["generator", "Generator"],
+            ["image", "Fixed image"],
+            ["solid", "Solid colour"],
+          ]) {
+            const o = el("option", title);
+            o.value = value;
+            bg.append(o);
+          }
+          bg.value = sceneDraft.background?.type || "legacy";
+          bg.onchange = run((event) => {
+            const type = event.currentTarget.value;
+            return edit(["scene_draft"], (draft) => {
+              if (type === "legacy") delete draft.background;
+              else if (type === "solid")
+                draft.background = { type, colour: "#112233" };
+              else if (type === "image") {
+                const asset = Object.values(state.assets).find(
+                  (a) => a.kind === "image",
+                );
+                if (!asset) throw Error("Upload an image first.");
+                draft.background = { type, asset: asset.path };
+              } else draft.background = { type };
+              return draft;
+            });
+          });
+          c.append(bg);
+          if (sceneDraft.background)
+            c.append(
+              inputField(
+                schemas.scene.properties.background,
+                sceneDraft.background,
+                ["scene_draft", "background"],
+              ),
+            );
+          const stack = card("Layers · back to front", c);
+          stack.append(
+            el(
+              "p",
+              sceneDraft.layers === undefined
+                ? "Legacy: recall keeps the live overlays."
+                : sceneDraft.layers.length
+                  ? "Each layer is a scene-owned copy."
+                  : "Empty stack: recall clears overlays.",
+            ),
+          );
+          const actions = el("div", undefined, "row");
+          for (const type of ["text", "image", "credits"])
+            actions.append(
+              button("Add " + type + " layer", () => addSceneLayer(type)),
+            );
+          actions.append(
+            button("Clear layers", () =>
+              setField(["scene_draft", "layers"], []),
+            ),
+            button("Keep live overlays (legacy)", () =>
+              edit(["scene_draft"], (draft) => {
+                delete draft.layers;
+                return draft;
+              }),
+            ),
+          );
+          stack.append(actions);
+          const templates = el("select");
+          templates.id = "scene-template";
+          templates.setAttribute("aria-label", "Reusable template");
+          for (const template of ordered(state.overlays)) {
+            const o = el("option", template.name);
+            o.value = template.id;
+            templates.append(o);
+          }
+          stack.append(
+            templates,
+            button("Copy template into draft", () =>
+              copySceneTemplate($("scene-template").value),
+            ),
+          );
+          (sceneDraft.layers || []).forEach((layer, i) => {
+            const box = el("section", undefined, "card scene-layer");
+            box.dataset.key = layer.id;
+            box.append(el("h3", `${i + 1} · ${layer.type}`));
+            const schema = schemas.scene.properties.layers.items.oneOf.find(
+              (s) => s.properties.type.const === layer.type,
+            );
+            box.append(inputField(schema, layer, ["scene_draft", "layers", i]));
+            const controls = el("div", undefined, "row");
+            for (const [title, offset] of [
+              ["Move layer back", -1],
+              ["Move layer forward", 1],
+            ]) {
+              const b = button(title, () =>
+                edit(["scene_draft", "layers"], (layers) => {
+                  [layers[i], layers[i + offset]] = [
+                    layers[i + offset],
+                    layers[i],
+                  ];
+                  return layers;
+                }),
+              );
+              b.disabled =
+                i + offset < 0 || i + offset >= sceneDraft.layers.length;
+              controls.append(b);
+            }
+            controls.append(
+              button("Remove layer", () =>
+                edit(["scene_draft", "layers"], (layers) =>
+                  layers.filter((v) => v.id !== layer.id),
+                ),
+              ),
+            );
+            box.append(controls);
+            stack.append(box);
+          });
+          const preview = card("Composite preview", c),
+            elapsed = el("input");
+          elapsed.type = "number";
+          elapsed.min = 0;
+          elapsed.max = 86400;
+          elapsed.step = "any";
+          elapsed.value = sceneElapsed;
+          elapsed.setAttribute("aria-label", "Preview elapsed seconds");
+          elapsed.onchange = () => {
+            const node = $("scene-builder").querySelector(
+              '[aria-label="Preview elapsed seconds"]',
+            );
+            if (!node.reportValidity()) return;
+            sceneElapsed = Number(node.value);
+            sceneRevision++;
+            scheduleScenePreview();
+          };
+          preview.append(
+            el(
+              "p",
+              "Preview the draft at a chosen time after recall. Audio and camera are excluded.",
+            ),
+            elapsed,
+            button("Refresh scene preview", () => {
+              sceneRevision++;
+              scheduleScenePreview();
+            }),
+          );
+          if (scenePreviewURL) {
+            const img = el("img", undefined, "preview");
+            img.alt = "Unsaved scene composite preview";
+            img.src = scenePreviewURL;
+            preview.append(img);
+          }
+        }
+
         const names = {
           overlays: "overlay",
           scenes: "scene",
@@ -2545,6 +3132,13 @@
               brightness: 0,
             });
           }
+          if (collection === "scenes") {
+            for (const key of ["background", "layers"])
+              if (state.live_scene[key] !== null)
+                value[key] = copy(state.live_scene[key]);
+            beginScene(value, true);
+            return;
+          }
           await client.request("/api/" + collection, "POST", value);
           state[collection][value.id] = value;
           openEditor(collection, value.id);
@@ -2558,8 +3152,13 @@
             const row = el("div", undefined, "row");
             if (collection !== "picture_sets")
               row.append(
-                button("Take live", () =>
-                  client.request(`/api/${collection}/${value.id}/live`, "POST"),
+                button(collection === "scenes" ? "Recall" : "Take live", () =>
+                  collection === "scenes"
+                    ? recallScene(value.id)
+                    : client.request(
+                        `/api/${collection}/${value.id}/live`,
+                        "POST",
+                      ),
                 ),
               );
             else
@@ -2603,6 +3202,10 @@
           parent.append(list);
         }
         function openEditor(collection, id) {
+          if (collection === "scenes") {
+            beginScene(state.scenes[id], false);
+            return;
+          }
           editing = { collection, id, revision: "" };
           syncEditor();
           $("editor").showModal();
@@ -2805,7 +3408,7 @@
         });
         async function start() {
           try {
-            schemas = await client.request("/api/schemas");
+            schemas = await client.request("/api/schemas?scene_builder=1");
             client.connect();
           } catch (e) {
             notify("Cannot load controls: " + e.message + ". Retrying…", true);

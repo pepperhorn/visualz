@@ -380,9 +380,15 @@ class Store:
                     logging.exception("State subscriber failed")
             return deepcopy(candidate)
 
-    def recall_scene(self, key):
+    @staticmethod
+    def _check_scene_generation(state, generation):
+        if generation is not None and state["live_scene"]["generation"] != generation:
+            raise ValueError("Scene changed. Review the live controls and try again.")
+
+    def recall_scene(self, key, *, scene_generation=None):
         """Publish one independent cue; consumers restart on generation changes."""
         def recall(state):
+            self._check_scene_generation(state, scene_generation)
             scene = state["scenes"][key]
             state["active_scene"] = key
             for field in ("mode", "modes", "look", "picture_set", "source_asset"):
@@ -446,11 +452,14 @@ class Store:
                     scene[field] = deepcopy(value)
         return self.transaction(capture)
 
-    def patch(self, patch):
+    def patch(self, patch, *, scene_generation=None):
         if (isinstance(patch, dict) and isinstance(patch.get("live_scene"), dict)
                 and "generation" in patch["live_scene"]):
             raise ValueError("live_scene.generation is owned by scene recall")
-        return self.transaction(lambda state: merge(state, patch))
+        def guarded(state):
+            self._check_scene_generation(state, scene_generation)
+            merge(state, patch)
+        return self.transaction(guarded)
 
     def submit(self, patch):
         """Queue a JSON patch without taking the state/disk lock (render-safe)."""

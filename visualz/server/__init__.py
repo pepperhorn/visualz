@@ -153,9 +153,17 @@ def create_app(store, telemetry=None, web_dir=None):
 
     app.cleanup_ctx.append(lifecycle)
 
+    def scene_generation(request):
+        generation = request.headers.get("If-Scene-Generation")
+        if generation is not None:
+            if not generation.isdecimal():
+                raise ValueError("Invalid scene generation")
+            generation = int(generation)
+        return generation
+
     async def state(request):
         if request.method == "PATCH":
-            store.patch(await request.json())
+            store.patch(await request.json(), scene_generation=scene_generation(request))
         return web.json_response(store.get())
 
     async def section(request):
@@ -231,7 +239,7 @@ def create_app(store, telemetry=None, web_dir=None):
             raise web.HTTPNotFound()
 
         if name == "scenes":
-            return web.json_response(store.recall_scene(key))
+            return web.json_response(store.recall_scene(key, scene_generation=scene_generation(request)))
         return web.json_response(store.patch({"active_overlay": key}))
 
     async def copy_scene_template(request):
