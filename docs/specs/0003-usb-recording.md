@@ -1,6 +1,6 @@
 # 0003 — Stereo and multitrack recording to a USB drive
 
-- **Status:** draft
+- **Status:** approved for implementation and hardware testing (2026-12-02)
 - **Ledger:** 0003 · **Plan:** ../plans/0003-usb-recording.md
 - **Author:** lead · **Date:** 2026-11-14
 
@@ -78,5 +78,9 @@ The Pi is already connected to the XR18 by USB and receives all of the mixer's c
 - `jajito/X32-Recorder` (Python, no licence): a Pi 4 recording 32 tracks from an X32 with no overruns using sox, W64/CAF files, and an XFS-formatted stick. Its author reports overruns with other formats, which is the evidence behind the format recommendation above. It builds on Peter Dikant's XR18-on-Pi recorder (https://dikant.de/2018/02/28/raspberry-xr18-recorder/).
 
 ## Open questions
-1. **File layout for multitrack**: I assumed one mono WAV per track, which every DAW imports directly. The alternative is a single multichannel file per take. Say if you prefer that.
-2. **Which drive?** A USB SSD or a good USB stick is fine; a spinning hard disk powered from the Pi 2/3 may brown out the board and would need a powered hub. Confirm what you plan to use so the setup guide covers it.
+
+None for the first hardware test. Use one mono WAV per selected channel and the existing 32 GB USB thumb drive. Start on the X32 currently connected to videopi, then qualify the XR18 separately.
+
+## First test milestone
+
+Ship USB-only multitrack PCM WAV at 16/24-bit, original one-based channel labels, a meter and include checkbox for each channel, optional gig name, and sticky Record/Pause/Resume/Stop, status and elapsed time. Use a pre-mounted, explicitly selected USB filesystem without formatting it. Test a short take on videopi, starting with a few channels before increasing the count. Keep shared-capture configuration reversible. Stereo, markers, saved arm sets, automatic recording, formatting, shares and web eject remain follow-up acceptance, not prerequisites for the first take. Keep the safety and alignment requirements for the core recorder.
