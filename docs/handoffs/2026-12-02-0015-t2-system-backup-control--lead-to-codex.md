@@ -4,7 +4,7 @@
 - **Branch:** `orch/0015-t2-system-backup-control` · Base: merged main including `8d2cd2e`
 - **Worktree:** isolated T3 worktree · **Dev port:** 5352
 - **Spec/plan:** [Spec](../specs/0015-system-backup.md), [plan](../plans/0015-system-backup.md)
-- **Status:** open
+- **Status:** acked
 
 ## Goal
 
