@@ -62,7 +62,9 @@ AC2–AC6 and AC8 need the physical machine. Implementers deliver the code and d
 ## Decisions (human, 2026-12-02)
 1. **Recorder storage:** support both, with internal storage as the default. A USB 3 drive stays an option.
 2. **Qualification mixer:** XR18 first (18 tracks). X32 follows with 0004.
-3. **Hardware:** Core i7, 8 GB RAM. Use the 250 GB SSD as the system disk, with a recordings partition on it: about 200 GB free, roughly 20 h of 18-track 48 kHz/24-bit WAV (about 9.3 GB/h). The 500 GB HDD is optional extra take storage if it fits in the SFF chassis.
+3. **Hardware:** Core i7, 8 GB RAM.
+   - **System disk:** the 128 GB Toshiba KBG40ZNS128G NVMe (M.2 2230) in the 7040's M.2 slot, booting UEFI.
+   - **Recordings disk:** a whole second SATA drive labelled `VZREC`. Either the 250 GB SSD (recommended on stage: no moving parts, about 25 h of 18-track 48 kHz/24-bit WAV at roughly 9.3 GB/h) or the 500 GB 7200 rpm HDD (about 50 h). The operator picks one at install time. *Amended 2026-12-02, replacing "SSD with a recordings partition".*
 4. **Hostname:** `videopc`. The Pi keeps `videopi` and stays usable as a fallback.
 
 ## Open questions

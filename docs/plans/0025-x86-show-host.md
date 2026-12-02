@@ -11,7 +11,7 @@ Reuse the existing Ubuntu Server 24.04 x86 path (`deploy/install.sh` platform `u
 - a hardware qualification run
 
 **Internal recordings filesystem contract.** T1 documents it and T2 consumes it:
-- an ext4 partition on the system SSD, label `VZREC`
+- ext4 on a whole second SATA drive (250 GB SSD recommended, or the 500 GB 7200 rpm HDD), label `VZREC`. The OS boots from the 128 GB M.2 NVMe
 - mounted at `/srv/visualz-recordings` through an `/etc/fstab` entry by `UUID=` with `nofail`
 - owned by `visualz:visualz`, mode `0750`
 
@@ -32,8 +32,7 @@ The recorder pins that filesystem by UUID, exactly as it pins a USB drive today.
 - **Notes / gotchas:**
   - Hostname `videopc`, set in the Ubuntu installer and documented.
   - BIOS (Dell F2 setup): AC Recovery = Power On, Deep Sleep off, UEFI boot, SATA AHCI.
-  - Partitioning of the 250 GB SSD: EFI, root ≈ 40 GB ext4, and the rest as `VZREC`.
-  - An optional 7200 rpm 500 GB HDD can carry `VZREC` instead.
+  - Disks: the OS on the 128 GB M.2 2230 NVMe, using the whole disk (EFI + root). `VZREC` is the whole second SATA drive (SSD or HDD). The 7040's M.2 slot expects a 2280 card, so a 2230 card needs a 2230-to-2280 extender or standoff. NVMe boot needs UEFI mode and current Dell BIOS.
   - The display may be on DisplayPort, so connector names are DP-1, DP-2 or HDMI-A-1. Check `/sys/class/drm/*/status`.
   - No desktop, no display manager, no Xvfb.
   - Write in plain steps for a first-time Ubuntu Server user.
