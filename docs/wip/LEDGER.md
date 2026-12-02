@@ -16,7 +16,7 @@ Next ID: 0012
 | 0003 | Stereo and multitrack recording to a USB drive | planned | human: approve spec 0003 and answer its 2 open questions; build starts after 0001 T1, T2, T4, T5 | — | — | — | — | — | [spec](../specs/0003-usb-recording.md) | [plan](../plans/0003-usb-recording.md) | — | 2026-11-14 |
 | 0004 | X32 Rack support (X-USB card, S16 stage box): mixer profile and 32-track recording | specced | human: approve spec 0004 and answer its 3 open questions; plan and build follow 0002 and 0003 | — | — | — | — | — | [spec](../specs/0004-x32-support.md) | — | — | 2026-11-14 |
 
-| 0011 | [quick] One-based audio channel numbers in the web UI | in-review | review PR #13 (run ID below) | codex/gpt-6.1-sol | orch/0011-one-based-audio-channels | — | — | — | — | — | [dispatch](../handoffs/2026-12-02-0011-one-based-audio-channels--lead-to-codex.md) | 2026-12-02 |
+| 0011 | [quick] One-based audio channel numbers in the web UI | in-review | review PR #13 r2 (run ID below) | codex/gpt-6.1-sol | orch/0011-one-based-audio-channels | — | — | — | — | — | [dispatch](../handoffs/2026-12-02-0011-one-based-audio-channels--lead-to-codex.md) | 2026-12-02 |
 
 ## Done / closed
 
@@ -54,6 +54,7 @@ Next ID: 0012
 Last health scan: never
 
 ## Log
+2026-12-02 0011 — review r1 identified blank field sending index -1. Lead fixed at 361e22086364f4e9b7e52f4a48c07c52dcfc7f00; all 273 tests passed with Chromium. Re-review task 0011-review-r2.
 2026-12-02 0011 dispatched→in-review — PR #13 at aeccc2b7355dc799ff6979172adf28408db4e08a, 273 passing tests; review task node:delegated-task:command%3Amcp%3A04bb3d4a-63e3-4523-95ce-d2a60c073f9c%3Adelegate-task%3A0011-review-r1.
 2026-12-02 0003 — recorder requirements clarified: USB-thumb-drive only, WAV 16/24 bit, original one-based channel numbers, inclusion checkboxes, untouched USB sends, sticky transport and elapsed recorded time.
 2026-12-02 0011 dispatched — one-based audio UI; task node:delegated-task:command%3Amcp%3A04bb3d4a-63e3-4523-95ce-d2a60c073f9c%3Adelegate-task%3A0011-impl-r1; thread thread:delegated-task:command%3Amcp%3A04bb3d4a-63e3-4523-95ce-d2a60c073f9c%3Adelegate-task%3A0011-impl-r1.
