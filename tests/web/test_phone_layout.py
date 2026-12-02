@@ -136,7 +136,7 @@ async def test_look_exact_entry_scene_recall_and_sync(api, screen):
     await other.get_by_role("button", name="prism", exact=True).click()
     await expect(brightness).to_be_focused()
     await expect(brightness).to_have_value("1.111")
-    assert not await advanced.evaluate("n => n.open")
+    assert await advanced.evaluate("n => n.open")
     await brightness.press("Tab")
     await expect(page.locator("#save-status")).to_have_text("Changes saved")
     await fits(page)
@@ -586,7 +586,132 @@ async def test_live_palette_selection_persistence_and_advanced_editor(api, scree
     await shot(page, width, "live-palettes")
     await page.get_by_role("button", name="Look", exact=True).click()
     await expect(picker).to_have_count(0)
-    advanced = page.locator('details[data-key="advanced-look"]')
+    advanced = page.locator('details[data-key="look-palettes"]')
     if not await advanced.evaluate("n => n.open"):
         await advanced.locator("summary").click()
     await expect(advanced.get_by_role("group", name="Palettes", exact=True)).to_be_visible()
+
+
+@pytest.mark.parametrize(
+    "screen", [360, 412, 1280, (360, 568), (412, 640), (345, 568)], indirect=True
+)
+async def test_compact_look_rows_disclosures_and_keyboard(api, screen):
+    from playwright.async_api import expect
+
+    page, width = screen
+    await page.get_by_role("button", name="Look", exact=True).click()
+    flow = page.locator(".compact-look")
+    await expect(flow.locator(".card:not(details)")).to_have_count(0)
+    await expect(page.get_by_label("Palette", exact=True)).to_have_count(0)
+    await expect(flow.locator("output:visible")).to_have_count(0)
+    for row in await flow.locator(".quick-look .fractional-control").all():
+        label = await row.locator("label span").bounding_box()
+        exact = await row.locator('input[type="number"]').bounding_box()
+        slider = await row.locator('input[type="range"]').bounding_box()
+        assert exact["y"] == slider["y"]
+        assert slider["x"] < exact["x"]
+        if width == 345:
+            assert label["y"] + label["height"] < slider["y"]
+        else:
+            assert label["x"] <= slider["x"]
+        assert all(r["height"] >= 44 and r["width"] >= 44 for r in [exact, slider])
+        await row.locator('input[type="range"]').focus()
+        assert await row.evaluate("""row => {
+            const slider = row.querySelector('input[type="range"]');
+            const label = document.createRange();
+            label.selectNodeContents(row.querySelector("label span"));
+            const style = getComputedStyle(slider);
+            const inset = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+            const text = label.getBoundingClientRect();
+            const control = slider.getBoundingClientRect();
+            return text.bottom <= control.top - inset || text.right <= control.left - inset;
+        }""")
+    for target in await flow.locator(".style-buttons button, summary, .scenes-shortcut").all():
+        box = await target.bounding_box()
+        assert box["height"] >= 44 and box["width"] >= 44
+
+    async def saved(action):
+        async with page.expect_response(
+            lambda r: r.request.method == "PATCH" and r.url.endswith("/api/state")
+        ) as response:
+            await action()
+        assert (await response.value).status == 200
+        await expect(page.locator("#save-status")).to_have_text("Changes saved")
+
+    exact = flow.get_by_label("Brightness", exact=True)
+    slider = flow.get_by_label("Brightness slider", exact=True)
+    for value in ["1.2345678901234567", "0.30000000000000004", "0.0000012345678901234567"]:
+        await exact.fill(value)
+        await saved(lambda: exact.press("Tab"))
+        await expect(slider).to_be_focused()
+        assert api[1].get()["settings"]["look"]["brightness"] == float(value)
+        await page.get_by_role("button", name="Live", exact=True).click()
+        await page.get_by_role("button", name="Look", exact=True).click()
+        await expect(exact).to_have_value(value)
+        measurement = await exact.evaluate("""input => {
+            const style = getComputedStyle(input);
+            const ctx = document.createElement("canvas").getContext("2d");
+            ctx.font = style.font;
+            const available = input.clientWidth
+              - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            return { unfocused: document.activeElement !== input,
+                     text: ctx.measureText(input.value).width, available };
+        }""")
+        assert measurement["unfocused"] and measurement["text"] + 4 <= measurement["available"], (
+            value, measurement
+        )
+    await slider.focus()
+    await saved(lambda: slider.press("ArrowRight"))
+    assert api[1].get()["settings"]["look"]["brightness"] == float(await exact.input_value())
+    await expect(slider).to_be_focused()
+    await saved(lambda: flow.get_by_label("Dither", exact=True).uncheck())
+    assert not api[1].get()["settings"]["look"]["dither"]
+    await fits(page)
+    await shot(page, width, "compact-look")
+
+    for key, group in [
+        ("advanced-look", "Halftone"),
+        ("look-theme", "Theme"),
+        ("look-palettes", "Palettes"),
+        ("look-modes", "Modes"),
+    ]:
+        details = flow.locator(f'details[data-key="{key}"]')
+        assert not await details.evaluate("n => n.open")
+        await details.locator("summary").focus()
+        await page.keyboard.press("Enter")
+        await page.evaluate("new Promise(requestAnimationFrame)")
+        await expect(details.get_by_role("group", name=group, exact=True)).to_be_visible()
+        # Walk each disclosure with native Tab scrolling at short phone heights.
+        count = await details.locator(
+            "input:visible:enabled, select:visible:enabled, "
+            "textarea:visible:enabled, button:visible:enabled"
+        ).count()
+        for _ in range(count):
+            await page.keyboard.press("Tab")
+            await page.evaluate("new Promise(requestAnimationFrame)")
+            assert await page.evaluate("""() => {
+                const n = document.activeElement, r = n.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+                return !!n.closest('.compact-look details') && (n === hit || n.contains(hit));
+            }"""), (key, await page.evaluate("document.activeElement.outerHTML"))
+        if key == "advanced-look":
+            contrast = details.get_by_label("Contrast", exact=True)
+            await contrast.fill("1.123456")
+            await saved(lambda: contrast.press("Tab"))
+            assert api[1].get()["settings"]["look"]["contrast"] == 1.123456
+            assert await details.evaluate("n => n.open")
+        await fits(page)
+        await details.locator("summary").focus()
+        await page.keyboard.press("Enter")
+        await page.evaluate("new Promise(requestAnimationFrame)")
+        assert not await details.evaluate("n => n.open")
+
+    await flow.get_by_role("button", name="Pixel", exact=True).focus()
+    for _ in range(await flow.locator(".style-buttons button, .scenes-shortcut, .quick-look input, summary").count() - 1):
+        await page.keyboard.press("Tab")
+        await page.evaluate("new Promise(requestAnimationFrame)")
+        assert await page.evaluate("""() => {
+            const n = document.activeElement, r = n.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+            return n.closest('.compact-look') && (n === hit || n.contains(hit));
+        }""")

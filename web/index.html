@@ -200,10 +200,94 @@
         border: 1px solid #aab4c7;
         border-radius: 6px;
       }
+      .compact-look {
+        max-width: 760px;
+      }
+      .compact-look .card,
+      .compact-look fieldset {
+        background: transparent;
+        border: 0;
+        border-radius: 0;
+        padding: 8px 0;
+        margin: 0;
+      }
+      .compact-look summary {
+        min-height: 44px;
+        padding-block: 12px;
+        cursor: pointer;
+      }
+      .compact-look .scenes-shortcut {
+        background: transparent;
+        border: 0;
+        color: var(--accent);
+        text-decoration: underline;
+        margin-bottom: 8px;
+      }
       .quick-look {
+        container-type: inline-size;
+      }
+      .quick-look > div {
+        margin-bottom: 8px;
+      }
+      .quick-look label.field {
+        grid-template-columns: minmax(0, 1fr) 100px;
+        align-items: center;
+        margin: 0;
+      }
+      .quick-look label.check {
+        min-height: 44px;
+      }
+      .quick-look .fractional-control {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-        gap: 12px;
+        grid-template-columns: 72px minmax(44px, 1fr) minmax(160px, 208px);
+        align-items: center;
+        gap: 6px;
+      }
+      .quick-look .fractional-control label {
+        display: contents;
+      }
+      .quick-look .fractional-control label > span {
+        font-size: 12px;
+      }
+      .quick-look .fractional-control input[type="number"] {
+        grid-column: 3;
+        grid-row: 1;
+        padding-inline: 2px;
+        font: 13px monospace;
+        appearance: textfield;
+      }
+      .quick-look .fractional-control input[type="number"]::-webkit-inner-spin-button,
+      .quick-look .fractional-control input[type="number"]::-webkit-outer-spin-button {
+        appearance: none;
+        margin: 0;
+      }
+      .quick-look .fractional-control input[type="range"] {
+        grid-column: 2;
+        grid-row: 1;
+        padding-inline: 0;
+        min-width: 44px;
+      }
+      @container (max-width: 332px) {
+        .quick-look .fractional-control {
+          grid-template-columns: minmax(44px, 1fr) minmax(0, 208px);
+        }
+        .quick-look .fractional-control label > span {
+          grid-column: 1 / -1;
+          font-size: inherit;
+        }
+        .quick-look .fractional-control input[type="range"],
+        .quick-look .fractional-control input[type="number"] {
+          grid-row: 2;
+        }
+        .quick-look .fractional-control input[type="range"] {
+          grid-column: 1;
+        }
+        .quick-look .fractional-control input[type="number"] {
+          grid-column: 2;
+        }
+      }
+      .quick-look output {
+        display: none;
       }
       .style-buttons {
         display: flex;
@@ -1978,6 +2062,13 @@
           },
           true,
         );
+        $("main").addEventListener("focusin", (event) => {
+          if (event.target.closest(".compact-look"))
+            requestAnimationFrame(() => {
+              if (event.target === document.activeElement)
+                event.target.scrollIntoView({ block: "nearest" });
+            });
+        });
         function audioMeter(parent) {
           const meter = el("meter");
           meter.id = "level";
@@ -2108,6 +2199,8 @@
             );
           }
           if (page === "Look") {
+            const flow = el("div", undefined, "compact-look");
+            root.append(flow);
             const styles = el("div", undefined, "style-buttons");
             for (const [value, name] of [
               ["pixel", "Pixel"],
@@ -2123,21 +2216,15 @@
               );
               styles.append(choice);
             }
-            root.append(styles);
-            const scenes = card("Scenes", root);
-            scenes.append(
-              el(
-                "p",
-                "Recall and save scenes on the Scenes page. On phones, open More → Scenes.",
-                "hint",
-              ),
-              button("Open Scenes", () => {
-                page = "Scenes";
-                render();
-              }),
-            );
-            const quick = card("Quick look", root);
+            flow.append(styles);
+            const scenes = button("Open Scenes", () => {
+              page = "Scenes";
+              render();
+            });
+            scenes.classList.add("scenes-shortcut");
+            flow.append(scenes);
             const controls = el("div", undefined, "quick-look");
+            flow.append(controls);
             const common = [
               "pixel_size",
               "colour_depth",
@@ -2155,12 +2242,12 @@
                   ["settings", "look", key],
                 ),
               );
-            quick.append(controls);
             const advanced = disclosure(
-              root,
+              flow,
               "advanced-look",
-              "Advanced look and palette editing",
+              "Contrast and halftone",
             );
+            advanced.open = disclosures.get("advanced-look") ?? false;
             for (const key of ["contrast", "halftone"])
               advanced.append(
                 inputField(
@@ -2169,14 +2256,20 @@
                   ["settings", "look", key],
                 ),
               );
-            settingsForm(advanced, [
-              "theme",
-              "palettes",
-              "modes",
-              "source_asset",
-              "picture_set",
-            ]);
-            root.append(
+            for (const [key, title, fields] of [
+              ["look-theme", "Theme colours", ["theme"]],
+              ["look-palettes", "Custom palettes", ["palettes"]],
+              [
+                "look-modes",
+                "Mode and source settings",
+                ["modes", "source_asset", "picture_set"],
+              ],
+            ]) {
+              const details = disclosure(flow, key, title);
+              details.open = disclosures.get(key) ?? false;
+              settingsForm(details, fields);
+            }
+            flow.append(
               el(
                 "p",
                 "Mode parameters follow the stage mode contract. Palette colours accept hex with optional alpha; overlay colours also accept @primary, @accent, @text and @background.",

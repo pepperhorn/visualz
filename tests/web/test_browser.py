@@ -49,6 +49,7 @@ async def test_phone_editors_sync_camera_and_reconnect(api):
         ):
             await page.get_by_label("Colour depth", exact=True).press("Tab")
         assert store.get()["settings"]["look"]["colour_depth"] == "full"
+        await page.locator('details[data-key="look-palettes"] > summary').click()
         page.once("dialog", lambda dialog: dialog.accept("Custom"))
         await (
             page.get_by_role("group", name="Palettes", exact=True)
