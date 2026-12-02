@@ -5,7 +5,7 @@
 - **Ledger:** 0003 · **Spec:** [USB recording](../specs/0003-usb-recording.md) · **Plan:** [USB recording](../plans/0003-usb-recording.md) (T2)
 - **Branch:** `orch/0003-t2-recorder-install`
 - **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-8d0b1115-aa93dea105359cbf`
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/16
 - **Base commit:** `c042b91`
 - **Implementation commit:** `d667674320685c8a493fd984a7f6d2d6206ed2c9`
 - **Port:** recorder 5212; no server started
