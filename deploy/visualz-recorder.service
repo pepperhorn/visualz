@@ -1,0 +1,38 @@
+[Unit]
+Description=Visualz USB recorder
+After=sound.target @MOUNT_UNIT@
+RequiresMountsFor=@RECORD_DIR@
+BindsTo=@MOUNT_UNIT@
+ConditionPathIsMountPoint=@MOUNT@
+
+[Service]
+Type=simple
+User=visualz
+Group=visualz
+SupplementaryGroups=audio
+WorkingDirectory=/opt/visualz
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=/usr/bin/python3 /usr/local/lib/visualz-recorder/recorder-config.py --hardware @HARDWARE@ --channels @CHANNELS@ --rate @RATE@ --record-dir @RECORD_DIR@ --expected-uuid @UUID@ --expected-mount @MOUNT@ --expected-device @DEVICE@
+ExecStart=/usr/bin/python3 -m visualz.recorder --host 0.0.0.0 --port @PORT@ --device visualz_capture --channels @CHANNELS@ --rate @RATE@ --record-dir @RECORD_DIR@ --expected-uuid @UUID@
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=@RECORD_DIR@
+TemporaryFileSystem=/tmp:ro /var/tmp:ro
+Nice=-5
+PrivateIPC=no
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+LimitRTPRIO=10
+
+[Install]
+WantedBy=multi-user.target
