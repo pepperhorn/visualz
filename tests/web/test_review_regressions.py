@@ -20,7 +20,7 @@ async def phone(api):
             browser = await p.chromium.launch()
         except playwright.Error:
             pytest.skip("Optional Playwright Chromium is not installed")
-        page = await browser.new_page(viewport={"width": 390, "height": 844})
+        page = await browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True)
         await page.add_init_script("""
             window.testSockets=[];
             const Original=WebSocket;
@@ -853,3 +853,131 @@ async def test_audio_channels_use_mixer_numbers_and_keep_stored_indexes(api, pho
     assert await right.input_value() == "32"
     assert store.get()["settings"]["audio"]["left_channel"] == 0
     assert store.get()["settings"]["audio"]["right_channel"] == 31
+
+
+async def test_fractional_gain_keyboard_precision_and_remote_sync(api, phone):
+    _, store = api
+    page = phone
+    await page.get_by_role("button", name="Audio", exact=True).click()
+    gain = page.get_by_role("slider", name="Gain slider", exact=True)
+    exact = page.get_by_label("Gain", exact=True)
+    output = exact.locator("xpath=../..").locator("output")
+    assert await output.text_content() == "1× (unity)"
+    assert await gain.get_attribute("aria-valuemax") == "32"
+    async with page.expect_response(
+        lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH"
+    ):
+        await gain.focus()
+        await gain.press("ArrowRight")
+    await saved(page)
+    assert store.get()["settings"]["audio"]["gain"] == 1.01
+    assert await exact.input_value() == "1.01"
+    assert await output.text_content() == "1.01×"
+    await gain.press("Tab")
+
+    # Exact entry keeps precision that is finer than the slider step.
+    await exact.fill("1.23456789")
+    await exact.press("Tab")
+    await saved(page)
+    assert store.get()["settings"]["audio"]["gain"] == 1.23456789
+    await page.reload()
+    await page.get_by_role("button", name="Audio", exact=True).click()
+    assert await exact.input_value() == "1.23456789"
+    assert await output.text_content() == "1.23456789×"
+    store.patch({"settings": {"audio": {"gain": 32}}})
+    await page.wait_for_function("document.querySelector('[aria-label=Gain]').value === '32'")
+    assert await gain.input_value() == "500"
+    assert await output.text_content() == "32×"
+    await exact.fill("1.3456789")
+    store.patch({"settings": {"audio": {"gain": 0, "smoothing": 0.7}}})
+    await page.wait_for_function("document.querySelector('[aria-label=Smoothing]').value === '0.7'")
+    assert await exact.input_value() == "1.3456789"
+    assert await output.text_content() == "1.3456789×"
+    await exact.press("Tab")
+    await saved(page)
+    assert store.get()["settings"]["audio"]["gain"] == 1.3456789
+    assert await page.get_by_label("Left channel", exact=True).get_attribute("type") == "number"
+    assert await page.get_by_role("slider", name="Left channel slider").count() == 0
+
+
+async def test_fractional_touch_drag_commits_once_and_preserves_draft(api, phone):
+    _, store = api
+    page = phone
+    await page.get_by_role("button", name="Audio", exact=True).click()
+    slider = page.get_by_role("slider", name="Gain slider", exact=True)
+    writes = []
+    page.on("request", lambda r: writes.append(r.post_data_json)
+            if r.method == "PATCH" and r.url.endswith("/api/state") else None)
+    await slider.evaluate("n => n.scrollIntoView({block: 'center'})")
+    box = await slider.bounding_box()
+    cdp = await page.context.new_cdp_session(page)
+
+    async def touch(kind, fraction):
+        await cdp.send("Input.dispatchTouchEvent", {
+            "type": kind,
+            "touchPoints": [] if kind == "touchEnd" else [{
+                "x": box["x"] + 21 + (box["width"] - 42) * fraction,
+                "y": box["y"] + box["height"] / 2,
+            }],
+        })
+
+    await touch("touchStart", 0.2)
+    for fraction in (0.22, 0.24, 0.26):
+        await touch("touchMove", fraction)
+    await page.wait_for_function("document.querySelector('[aria-label=Gain]').value !== '1'")
+    draft = await page.get_by_label("Gain", exact=True).input_value()
+    assert float(draft) > 1
+    assert writes == []
+    store.patch({"settings": {"audio": {"gain": 7, "smoothing": 0.8}}})
+    await page.wait_for_function("document.querySelector('[aria-label=Smoothing]').value === '0.8'")
+    assert await page.get_by_label("Gain", exact=True).input_value() == draft
+    assert await slider.get_attribute("aria-valuetext") == draft + "×"
+    await touch("touchEnd", 0)
+    await saved(page)
+    assert writes == [{"settings": {"audio": {"gain": float(draft)}}}]
+    assert store.get()["settings"]["audio"]["gain"] == float(draft)
+    store.patch({"settings": {"audio": {"gain": 2}}})
+    await page.wait_for_function("document.querySelector('[aria-label=Gain]').value === '2'")
+    assert await slider.get_attribute("aria-valuetext") == "2×"
+    assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+async def test_fractional_collection_and_camera_controls(api, phone):
+    _, store = api
+    page = phone
+    await page.get_by_role("button", name="Overlays", exact=True).click()
+    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
+    dialog = page.get_by_role("dialog")
+    slider = dialog.get_by_role("slider", name="Duration slider", exact=True)
+    await slider.focus()
+    await slider.press("ArrowRight")
+    await slider.press("Tab")
+    await saved(page)
+    assert store.get()["overlays"]["lower-third"]["animation"]["duration"] == 0.5
+    await dialog.get_by_label("Size", exact=True).first.fill("12.345")
+    await dialog.get_by_label("Size", exact=True).first.press("Tab")
+    await saved(page)
+    assert store.get()["overlays"]["lower-third"]["texts"][0]["size"] == 12.345
+    await dialog.get_by_role("button", name="Close", exact=True).click()
+    await page.get_by_role("button", name="Scenes", exact=True).click()
+    page.once("dialog", lambda d: d.accept("Fractional scene"))
+    await page.get_by_role("button", name="Save current scene", exact=True).click()
+    await dialog.get_by_role("slider", name="Contrast slider", exact=True).focus()
+    await dialog.get_by_role("slider", name="Contrast slider", exact=True).press("ArrowRight")
+    await dialog.get_by_role("slider", name="Contrast slider", exact=True).press("Tab")
+    await saved(page)
+    assert next(iter(store.get()["scenes"].values()))["look"]["contrast"] == 1.01
+    await dialog.get_by_role("button", name="Close", exact=True).click()
+    await page.get_by_role("button", name="Assets", exact=True).click()
+    page.once("dialog", lambda d: d.accept("Fractional gallery"))
+    await page.get_by_role("button", name="New picture set", exact=True).click()
+    await dialog.get_by_role("slider", name="Amount slider", exact=True).wait_for()
+    store.runtime.publish_status("camera", {"present": True, "devices": []})
+    await page.locator("#camera-controls").wait_for(state="visible")
+    camera = dialog.locator("#camera-controls")
+    brightness = camera.get_by_role("slider", name="Brightness slider", exact=True)
+    await brightness.focus()
+    await brightness.press("ArrowLeft")
+    await brightness.press("Tab")
+    await saved(page)
+    assert next(iter(store.get()["picture_sets"].values()))["camera"]["brightness"] == -0.01

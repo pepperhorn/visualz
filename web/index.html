@@ -147,6 +147,10 @@
       textarea {
         width: 100%;
       }
+      input[type="range"] {
+        touch-action: none;
+        accent-color: var(--accent);
+      }
       input[type="checkbox"] {
         width: 22px;
         height: 22px;
@@ -898,6 +902,13 @@
               if (current.data !== node.data) current.data = node.data;
               return;
             }
+            if (
+              current.classList.contains("fractional-control") &&
+              [...current.querySelectorAll("input")].some((input) =>
+                drafts.has(input),
+              )
+            )
+              return;
             for (const attr of [...current.attributes])
               if (!node.hasAttribute(attr.name))
                 current.removeAttribute(attr.name);
@@ -1323,6 +1334,111 @@
           input.setAttribute("aria-label", label(path.at(-1)));
           field.append(input);
           wrap.append(field);
+          if (
+            input.type === "number" &&
+            type === "number" &&
+            Number.isFinite(actual.minimum) &&
+            Number.isFinite(actual.maximum)
+          ) {
+            wrap.classList.add("fractional-control");
+            const key = path.at(-1),
+              gain = key === "gain" && path[1] === "audio",
+              seconds =
+                key.endsWith("seconds") ||
+                key === "duration" ||
+                (key === "interval" &&
+                  (path.includes("camera") ||
+                    at(state, path.slice(0, -1)).trigger === "seconds")),
+              unit = gain
+                ? "×"
+                : seconds
+                  ? " s"
+                  : key.endsWith("minutes")
+                    ? " min"
+                    : key === "interval"
+                      ? " beats"
+                      : key === "angle"
+                        ? "°"
+                        : [
+                              "x",
+                              "y",
+                              "size",
+                              "margin",
+                              "letter_spacing",
+                              "padding",
+                              "outline_width",
+                              "shadow_x",
+                              "shadow_y",
+                              "dot_size",
+                            ].includes(key)
+                          ? " px"
+                          : "",
+              toSlider = (v) =>
+                gain ? (v <= 2 ? v * 100 : 200 + (v - 2) * 10) : v,
+              fromSlider = (v) =>
+                gain ? (v <= 200 ? v / 100 : (v - 180) / 10) : v;
+            const sliderLabel = el("label", undefined, "field"),
+              output = el("output"),
+              slider = el("input");
+            slider.type = "range";
+            slider.min = gain ? 0 : actual.minimum;
+            slider.max = gain ? 500 : actual.maximum;
+            slider.setAttribute("aria-valuemin", String(actual.minimum));
+            slider.setAttribute("aria-valuemax", String(actual.maximum));
+            slider.step = gain
+              ? 1
+              : actual.maximum - actual.minimum <= 10
+                ? 0.01
+                : actual.maximum - actual.minimum <= 200
+                  ? 0.1
+                  : 1;
+            slider.setAttribute("aria-label", label(key) + " slider");
+            const display = (node, v) => {
+              const group = node.closest(".fractional-control"),
+                range = group.querySelector('[type="range"]');
+              range.value = toSlider(v);
+              range.setAttribute("aria-valuenow", String(v));
+              range.setAttribute(
+                "aria-valuetext",
+                v + unit + (gain && v === 1 ? " (unity)" : ""),
+              );
+              group.querySelector("output").textContent =
+                v + unit + (gain && v === 1 ? " (unity)" : "");
+            };
+            sliderLabel.append(output, slider);
+            wrap.append(sliderLabel);
+            display(input, value);
+            const draftInput = input.oninput;
+            input.oninput = (event) => {
+              draftInput(event);
+              if (
+                event.currentTarget.value !== "" &&
+                event.currentTarget.validity.valid
+              )
+                display(event.currentTarget, Number(event.currentTarget.value));
+            };
+            slider.oninput = (event) => {
+              const node = event.currentTarget,
+                v = fromSlider(Number(node.value));
+              draftInput(event);
+              node
+                .closest(".fractional-control")
+                .querySelector('[type="number"]').value = v;
+              display(node, v);
+            };
+            slider.onchange = run((event) => {
+              const node = event.currentTarget;
+              return save(fromSlider(Number(node.value)), node);
+            });
+            slider.onblur = input.onblur;
+            if (gain)
+              wrap.append(
+                el(
+                  "small",
+                  "Linear gain: 1× is unity. Slider: 0–2× in 0.01× steps, then 2–32× in 0.1× steps.",
+                ),
+              );
+          }
           if (schema.anyOf?.some((s) => s.type === "null") && type !== "object")
             wrap.append(button("Unset " + label(path.at(-1)), () => set(null)));
           if (
