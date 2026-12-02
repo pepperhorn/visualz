@@ -6,7 +6,7 @@
 - **Branch:** orch/0012-fractional-control-sliders
 - **Base commit:** 4df6db9
 - **Port:** 5320
-- **Status:** open
+- **Status:** closed
 
 ## Goal
 

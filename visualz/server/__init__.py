@@ -24,6 +24,7 @@ from zipfile import BadZipFile, ZipFile
 
 from aiohttp import WSMsgType, web
 
+from visualz.server.backup import download_handler
 from visualz import overlay
 from visualz.media import MAX_UPLOAD, ingest
 from visualz.media.archive import (
@@ -468,6 +469,7 @@ def create_app(store, telemetry=None, web_dir=None):
     async def index(request):
         return web.FileResponse(static / "index.html")
 
+    app.router.add_get("/control/backup.zip", download_handler(store), allow_head=False)
     app.router.add_get("/api/stage/result/{id}", command_result)
     app.router.add_get("/api/stage/status", stage_status)
     app.router.add_post("/api/stage/command", stage_command)

@@ -39,7 +39,7 @@ PYTHONPATH=/tmp/visualz-t6-playwright xvfb-run -a .venv/bin/python -m pytest
 
 ```text
 All checks passed!
-294 passed, 1 warning in 66.49s (0:01:06)
+334 passed, 1 warning in 70.03s (0:01:10)
 ```
 
 The warning is pygame's existing pkg_resources deprecation. All tests ran, including Chromium and GL tests; no skips. Orch-deslop replaced a dynamic test import with a normal import; final code and prose review required no further cleanup. Full verification passed before and after review; the output above is the final run.
@@ -58,7 +58,7 @@ Default overlay order is Logo bug, Lower third, Title card. Logo bug starts empt
 
 ## Open questions and follow-ups
 
-None. Lead should review the exact PR head and route it through the normal review/merge process. No merge, watch, deployment or new child was started.
+None. Lead should review the exact PR head and route it through the normal review/merge process. No PR merge, watch, deployment or new child was started.
 
 ## Review round 1 fixes
 
@@ -73,3 +73,7 @@ Both findings in [review 6146163502](https://github.com/pepperhorn/visualz/pull/
 No new endpoint, persisted field or dependency. Only slides() changed in the server; other routes are untouched. The validator import is local to slides() to honor the approved server edit scope.
 
 Verification note: the first full revision run passed 294 tests in 67.85 seconds. One post-cleanup rerun had 293 passes and an existing renderer regression failed with `OpenGL.error.Error: Attempt to retrieve context when no valid context` at `glVertexAttribPointer`, alongside EGL device permission warnings. The unchanged `test_queued_skip_keeps_clip_if_same_decode_request_recovers` passed alone on immediate rerun (0.47 seconds). No renderer changes were made. The full suite was then rerun; see final verification above.
+
+## Main integration
+
+PR #19 reported a conflict after main advanced during verification. Merged main commit `8ed20932b35ccdc08bcc4bbf3d1657aefc9beed0` into the task branch. The only conflict was add/add in the review addendum: the brief was identical, and this branch also had the receiver acknowledgment. Kept the brief and acknowledgment. Source merged cleanly, including the independent backup route; no lockfiles or manifests changed. Verification was rerun against the integrated branch.

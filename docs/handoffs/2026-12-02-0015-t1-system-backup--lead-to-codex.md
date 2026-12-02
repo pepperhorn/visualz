@@ -7,7 +7,7 @@
 - **PR:** pending
 - **Base commit:** `98e80bf`
 - **Port:** 5351
-- **Status:** open
+- **Status:** closed
 
 ## Goal
 
@@ -45,8 +45,6 @@ GBrain read: “Visualz web controls merged”, “Visualz stage engine merged�
 None.
 
 ---
-## Receiver ack
-
 ## Review round 1 (lead addendum)
 
 [Review on PR #15](https://github.com/pepperhorn/visualz/pull/15#pullrequestreview-6145896960) identified four blockers. This addendum expands ownership only to the camera writer and one camera test file listed in the plan. Keep the same PR.
@@ -57,3 +55,10 @@ None.
 4. Preserve chronological order when restoring saved photos. Store mtime with enough precision for captures close together, document a timestamp-preserving extraction method, and verify restore with filenames deliberately out of chronological order.
 
 The T2 success contract still uses a native ZIP download. Document any changed error status/body so the System UI can present it. No live Pi access or deployment.
+
+---
+## Receiver ack
+
+Codex: implement AC1–AC4 from local main bdacbeb in the assigned branch/worktree. Own only backup.py, server/__init__.py, test_backup.py and task handoffs. Capture one Store.get snapshot, archive registered media and current camera photos safely, serve a bounded internal download, and record the T2 contract. No UI, Pi, restore, or dependency changes. No open questions. GBrain read: Visualz web controls merged; Visualz stage engine merged; Visualz overlay integration merged.
+
+Fix-round ack: address all four review blockers within the expanded camera writer/test ownership. Preserve the original acknowledgement. No new child, UI, Pi, merge of the PR or watch.

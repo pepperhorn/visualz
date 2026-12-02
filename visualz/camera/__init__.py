@@ -175,7 +175,15 @@ class Worker:
         directory = self.store.data_dir / "camera" / set_id
         if config["save"]:
             directory.mkdir(parents=True, exist_ok=True)
-            (directory / (key + ".jpg")).write_bytes(content.getvalue())
+            temporary = directory / (key + ".tmp")
+            try:
+                with temporary.open("xb") as file:
+                    file.write(content.getvalue())
+                    file.flush()
+                    os.fsync(file.fileno())
+                temporary.replace(directory / (key + ".jpg"))
+            finally:
+                temporary.unlink(missing_ok=True)
         if directory.exists():
             keep = {key + ".jpg" for key, _ in photos} if config["save"] else set()
             for file in directory.glob("*.jpg"):
@@ -186,7 +194,7 @@ class Worker:
         directory = self.store.data_dir / "camera" / set_id
         photos = []
         if config["save"] and directory.exists():
-            files = sorted(directory.glob("*.jpg"), key=lambda p: p.stat().st_mtime)
+            files = sorted(directory.glob("*.jpg"), key=lambda p: p.stat().st_mtime_ns)
             for file in files[-config["keep_count"] :]:
                 try:
                     with Image.open(file) as image:
