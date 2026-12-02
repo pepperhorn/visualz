@@ -95,3 +95,7 @@ None.
 - **Out-of-scope issues found:** none.
 - **Follow-ups:** lead re-review; T2 native System download with visible 409/500/507 errors; lead restore guide. No Pi, PR merge, watch or new child.
 - **For GBrain (lead to promote):** saved camera photos must be published atomically, and restoration must reapply manifest nanoseconds to preserve photo chronology.
+
+## Review round 2 fix
+
+Spool directory creation, temporary file creation, and actual writes now report capacity errors as HTTP 507 even when the free-space check passed. Other I/O errors still return HTTP 500. Endpoint regressions cover disk full, quota exhaustion and generic I/O during temporary file creation and writes, including cleanup and retry.

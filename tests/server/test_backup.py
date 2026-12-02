@@ -1,5 +1,6 @@
 import asyncio
 from concurrent.futures import CancelledError
+from errno import EDQUOT, EIO, ENOSPC
 from io import BytesIO
 import json
 import os
@@ -538,6 +539,51 @@ async def test_low_or_changing_space_fails_before_consuming_reserve(api, monkeyp
         ),
     )
     monkeypatch.setattr(backup.ReservedWriter, "write", original_write)
+    response = await client.get("/control/backup.zip")
+    assert response.status == 200
+    await response.read()
+
+
+@pytest.mark.parametrize("stage", ["create", "write"])
+@pytest.mark.parametrize("code, status", [(ENOSPC, 507), (EDQUOT, 507), (EIO, 500)])
+async def test_spool_allocation_failure_returns_matching_error(api, monkeypatch, stage, code, status):
+    client, store = api
+    original = backup.TemporaryFile
+    files = []
+
+    class FailingSpool:
+        def __init__(self, file):
+            self.file = file
+
+        def __getattr__(self, name):
+            return getattr(self.file, name)
+
+        def write(self, data):
+            raise OSError(code, os.strerror(code))
+
+    def temporary(**kwargs):
+        if stage == "create":
+            raise OSError(code, os.strerror(code))
+        file = original(**kwargs)
+        files.append(file)
+        return FailingSpool(file)
+
+    monkeypatch.setattr(
+        backup.os,
+        "fstatvfs",
+        lambda _: SimpleNamespace(f_frsize=4096, f_bavail=2 * backup.RESERVE_BYTES // 4096),
+    )
+    monkeypatch.setattr(backup, "TemporaryFile", temporary)
+    response = await client.get("/control/backup.zip")
+    assert response.status == status
+    assert "Content-Disposition" not in response.headers
+    message = (await response.json())["error"]
+    assert ("more free data storage" in message) == (status == 507)
+    assert len(files) == (stage == "write")
+    assert all(file.closed for file in files)
+    assert not list((store.data_dir / ".backup-spool").iterdir())
+
+    monkeypatch.setattr(backup, "TemporaryFile", original)
     response = await client.get("/control/backup.zip")
     assert response.status == 200
     await response.read()

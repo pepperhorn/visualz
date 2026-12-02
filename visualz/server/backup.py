@@ -4,6 +4,7 @@ import asyncio
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from errno import EDQUOT, ENOSPC
 import json
 import os
 from pathlib import PurePosixPath
@@ -76,6 +77,15 @@ class LowBackupSpace(OSError):
     pass
 
 
+def spool_io(operation, *args, **kwargs):
+    try:
+        return operation(*args, **kwargs)
+    except OSError as exc:
+        if exc.errno in (ENOSPC, EDQUOT):
+            raise LowBackupSpace(exc.errno, exc.strerror) from exc
+        raise
+
+
 def require_space(fd, amount):
     usage = os.fstatvfs(fd)
     allocated = ((amount + usage.f_frsize - 1) // usage.f_frsize) * usage.f_frsize
@@ -96,7 +106,7 @@ class ReservedWriter:
         if self.stopped.is_set():
             raise CancelledError()
         require_space(self.file.fileno(), len(data))
-        written = self.file.write(data)
+        written = spool_io(self.file.write, data)
         if written != len(data):
             raise OSError("Incomplete backup spool write")
         return written
@@ -137,7 +147,7 @@ def build_archive(root, snapshot, captured_at, stopped):
     try:
         require_space(root_fd, 4096)
         try:
-            os.mkdir(".backup-spool", mode=0o700, dir_fd=root_fd)
+            spool_io(os.mkdir, ".backup-spool", mode=0o700, dir_fd=root_fd)
         except FileExistsError:
             pass
         spool_fd = os.open(
@@ -145,7 +155,8 @@ def build_archive(root, snapshot, captured_at, stopped):
         )
         try:
             require_space(spool_fd, 0)
-            output = TemporaryFile(
+            output = spool_io(
+                TemporaryFile,
                 prefix="visualz-backup-",
                 suffix=".zip",
                 buffering=0,
