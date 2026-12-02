@@ -537,6 +537,9 @@
           connected = false,
           previewEpoch = 0,
           editing = null,
+          overlayPending = false,
+          overlaySelection = null,
+          overlayDirty = true,
           noticeTimer,
           invalidationGeneration = 0,
           mutationGeneration = 0;
@@ -668,9 +671,11 @@
           clearTimeout(retryTimer);
           retryTimer = null;
           refreshController?.abort();
+          overlayDirty = true;
+          render();
         }
         function refreshProtected() {
-          refreshDirty = protectedScopes.length > 0;
+          refreshDirty = overlayDirty || protectedScopes.length > 0;
           pumpRefresh();
         }
         async function pumpRefresh() {
@@ -710,6 +715,8 @@
             for (const job of jobs)
               if (pendingEdits.includes(job))
                 pendingEdits.splice(pendingEdits.indexOf(job), 1);
+            overlaySelection = latest.active_overlay;
+            overlayDirty = false;
             refreshDirty = false;
             retryDelay = 250;
             if (syncError) notify("State synchronized");
@@ -877,6 +884,7 @@
               String(serverState.settings.blackout.enabled),
             );
           }
+          overlayDirty = true;
           render();
           queueMicrotask(refreshProtected);
         }
@@ -1041,6 +1049,12 @@
         }
         function choiceLabel(path, value) {
           const key = path.at(-1);
+          if (
+            path[0] === "overlays" &&
+            path[2] === "animation" &&
+            value === "fade"
+          )
+            return key === "enter" ? "Fade in" : "Fade out";
           if (key === "device") {
             const device = (
               status[path.includes("audio") ? "audio" : "camera"]?.devices || []
@@ -1366,6 +1380,17 @@
           field.append(input);
           wrap.append(field);
           if (
+            path[0] === "overlays" &&
+            path[2] === "animation" &&
+            path[3] === "duration"
+          )
+            wrap.append(
+              el(
+                "small",
+                "Duration in seconds for both Enter and Leave. This template's Leave animation controls clearing it or switching away from it.",
+              ),
+            );
+          if (
             input.type === "number" &&
             type === "number" &&
             Number.isFinite(actual.minimum) &&
@@ -1541,6 +1566,28 @@
             hash = Math.imul(hash ^ content.charCodeAt(i), 16777619);
           return `/api/overlays/${overlay.id}/preview?t=${(hash >>> 0).toString(16)}-${previewEpoch}`;
         }
+        const overlayBlocked = () =>
+          overlayPending || overlayDirty || !canRefresh();
+        async function toggleOverlay(id) {
+          if (overlayBlocked()) return;
+          const active = overlaySelection === id;
+          overlayPending = true;
+          mutationGeneration++;
+          suspendRefresh();
+          try {
+            await client.request(
+              active ? "/api/overlays/clear" : `/api/overlays/${id}/live`,
+              "POST",
+              active ? { expected_overlay: id } : undefined,
+            );
+          } finally {
+            mutationGeneration++;
+            overlayPending = false;
+            overlayDirty = true;
+            refreshProtected();
+            render();
+          }
+        }
         function slides(parent) {
           const list = el("div", undefined, "grid");
           for (const overlay of ordered(state.overlays)) {
@@ -1549,15 +1596,20 @@
             img.src = previewURL(overlay);
             img.alt = overlay.name + " preview";
             img.loading = "lazy";
-            c.append(
+            const active = overlaySelection === overlay.id,
+              toggle = button("", () => toggleOverlay(overlay.id));
+            toggle.setAttribute("aria-pressed", String(active));
+            toggle.setAttribute("aria-disabled", String(overlayBlocked()));
+            toggle.setAttribute("aria-busy", String(overlayBlocked()));
+            toggle.setAttribute("aria-label", overlay.name);
+            toggle.append(
               img,
-              button(
-                (state.active_overlay === overlay.id ? "● " : "") +
-                  overlay.name,
-                () =>
-                  client.request(`/api/overlays/${overlay.id}/live`, "POST"),
+              el(
+                "span",
+                `${overlay.name} · ${active ? "On" : "Off"}${overlayBlocked() ? " · Updating…" : ""}`,
               ),
             );
+            c.append(toggle);
             list.append(c);
           }
           parent.append(list);

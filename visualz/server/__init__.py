@@ -240,7 +240,23 @@ def create_app(store, telemetry=None, web_dir=None):
 
     async def slides(request):
         action = request.match_info["action"]
-        body = await request.json() if action == "order" else None
+        body = (
+            await request.json()
+            if action == "order" or (action == "clear" and request.can_read_body)
+            else {}
+        )
+        expected = None
+        if action == "clear":
+            from jsonschema import Draft202012Validator
+
+            if not isinstance(body, dict) or set(body) - {"expected_overlay"}:
+                raise ValueError("Clear expects an object with optional expected_overlay")
+            if "expected_overlay" in body:
+                expected = body["expected_overlay"]
+                if not Draft202012Validator(SCHEMAS["overlay"]["properties"]["id"]).is_valid(
+                    expected
+                ):
+                    raise ValueError("expected_overlay must be a valid overlay ID")
 
         def change(state):
             ordered = sorted(state["overlays"], key=lambda k: (state["overlays"][k]["order"], k))
@@ -253,7 +269,10 @@ def create_app(store, telemetry=None, web_dir=None):
                     raise ValueError("Order must contain every overlay ID exactly once")
                 for n, key in enumerate(body):
                     state["overlays"][key]["order"] = n
-            elif action == "clear" or not ordered:
+            elif action == "clear":
+                if expected is None or state["active_overlay"] == expected:
+                    state["active_overlay"] = None
+            elif not ordered:
                 state["active_overlay"] = None
             else:
                 current = state["active_overlay"]

@@ -10,3 +10,7 @@
 2. Serialize or visibly gate pending tile commands so rapid taps are not silently classified from stale stage state and cannot arrive out of order from the same browser. Keep keyboard focus and establish the next action from authoritative acknowledged/shared state. If you intentionally ignore clicks during a pending command, show that state until the command and current stage selection are reconciled. Test delayed delivery, rapid same-tile clicks and switching. Preserve other footer controls and the outgoing overlay's Leave fade.
 
 **Scope expansion:** only `slides()` in `visualz/server/__init__.py` and focused server tests in a new `tests/server/test_overlay_toggle.py`, in addition to original owned files. The backup change under review touches a separate route in that module, not `slides()`; do not edit the backup route. Keep the same PR. Re-run Chromium/GL verification and orch-deslop, update return handoff and report exact head. No live Pi access, merge, or new child work.
+
+## Receiver ack
+
+I will bind tile Off to the overlay identity with a transaction-local comparison, validate optional IDs, preserve unconditional footer clear, and visibly gate tile actions until the request and a current state refresh complete. Native button focus must survive the gate. I will add delayed two-client and rapid-action regressions, run full Chromium/GL verification and orch-deslop, update the return handoff and push the same PR. No open questions.
