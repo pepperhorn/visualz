@@ -17,12 +17,15 @@ class Recorder:
         drive_factory=USBDrive,
         buffer_seconds=5,
         segment_bytes=1_000_000_000,
+        backlog_seconds=10,
     ):
         self.source, self.record_dir, self.drive_factory = source, record_dir, drive_factory
         self.segment_bytes = segment_bytes
         self.lock, self.operation = threading.Lock(), threading.Lock()
         self.queue = queue.Queue()
         self.capacity = max(1, int(source.rate * buffer_seconds))
+        self.backlog_limit = max(1, int(source.rate * backlog_seconds))
+        self.abort_write = threading.Event()
         self.queued = 0
         self.state, self.error, self.take = "idle", None, None
         self.capture_error = None
@@ -84,9 +87,14 @@ class Recorder:
                     raise ValueError("Stop the current take first")
             self._request("start", (sorted(channels), bit_depth, gig_name))
             with self.lock:
-                self.channels, self.depth = sorted(channels), bit_depth
-                self.frames = self.written = self.dropouts = 0
-                self.error, self.state = None, "recording"
+                failed = self.capture_error or self.error
+                if not failed:
+                    self.channels, self.depth = sorted(channels), bit_depth
+                    self.frames = self.written = self.dropouts = 0
+                    self.error, self.state = None, "recording"
+            if failed:
+                self._request("stop", None)
+                raise ValueError(failed + "; restart the recorder service")
         return self.status()
 
     def pause(self):
@@ -109,7 +117,7 @@ class Recorder:
                 if self.state not in ("recording", "paused", "error"):
                     raise ValueError("Recorder has no take to stop")
                 self.state = "stopping"
-                frames = self.frames
+                frames = self.frames if not self.error else None
             self._request("stop", frames)
             with self.lock:
                 self.state = "error" if self.error else "idle"
@@ -126,6 +134,11 @@ class Recorder:
                 return
             position = self.frames
             count = 0 if samples is None else len(samples)
+            if self.frames + missing + count - self.written > self.backlog_limit:
+                self.error, self.state = "USB drive too slow: audio backlog exceeded limit", "error"
+                self.abort_write.set()
+                self.queue.put(("abort", None, None, None))
+                return
             self.frames += missing + count
             if missing:
                 self.dropouts += 1
@@ -145,7 +158,7 @@ class Recorder:
         except Exception as error:
             with self.lock:
                 self.capture_error = str(error)
-            self._fail(error)
+                self.error, self.state = str(error), "error"
             self.queue.put(("capture_error", None, None, None))
 
     def _fail(self, error):
@@ -160,11 +173,11 @@ class Recorder:
             except queue.Empty:
                 try:
                     if drive:
-                        drive.check()
+                        drive.check_space()
                 except OSError as error:
                     self._fail(error)
                     if take:
-                        take.close(flush=False)
+                        self._finish_failed_take(take)
                     take = None
                     drive.close()
                     drive = None
@@ -179,23 +192,29 @@ class Recorder:
                     if drive:
                         drive.close()
                         drive = None
+                    with self.lock:
+                        if self.capture_error:
+                            raise ValueError(self.capture_error)
+                        self.error = None
+                        self.abort_write.clear()
                     channels, depth, gig = data
                     drive = self.drive_factory(self.record_dir)
                     take = TakeWriter(
                         drive, channels, self.source.rate, depth, gig, self.segment_bytes
                     )
+                    take.abort_event = self.abort_write
                     with self.lock:
                         self.take = take.name
                 elif kind == "audio":
                     position, samples = data
                     with self.lock:
                         self.queued -= len(samples)
-                    if take:
+                    if take and not self.abort_write.is_set():
                         take.gap(position - take.frames, self.source.channels)
                         take.write(samples)
                         with self.lock:
                             self.written = take.frames
-                elif kind == "capture_error":
+                elif kind in ("capture_error", "abort"):
                     if take:
                         take.close()
                         take = None
@@ -204,7 +223,8 @@ class Recorder:
                         drive = None
                 elif kind == "stop":
                     if take:
-                        take.gap(data - take.frames, self.source.channels)
+                        if data is not None:
+                            take.gap(max(0, data - take.frames), self.source.channels)
                         take.close()
                         with self.lock:
                             self.written = take.frames
@@ -217,7 +237,7 @@ class Recorder:
                 if result is not None:
                     result.append(str(error))
                 if take:
-                    take.close(flush=False)
+                    self._finish_failed_take(take)
                     take = None
                 if drive:
                     drive.close()
@@ -227,7 +247,18 @@ class Recorder:
                     event.set()
                 self.queue.task_done()
 
+    def _finish_failed_take(self, take):
+        try:
+            take.close()
+        except OSError:
+            # A missing mount or failed checkpoint retains the prior atomic metadata.
+            pass
+        with self.lock:
+            self.written = take.frames
+
     def close(self):
+        if not self.writer.is_alive():
+            return
         self.quit.set()
         if self.capture.is_alive():
             self.capture.join(timeout=5)

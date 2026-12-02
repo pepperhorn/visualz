@@ -45,11 +45,12 @@ class TakeWriter:
             raise ValueError("Segment size is smaller than one sample")
         self.frames, self.segment_frames, self.segment = 0, 0, 0
         self.files, self.fd = [], None
+        self.abort_event = None
         self.dropouts, self.segments = [], []
         self.started = datetime.now().astimezone().isoformat()
         slug = re.sub(r"[^\w .-]", "_", gig_name).strip(" .-")[:80]
         base = (slug + "-" if slug else "") + datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        drive.check()
+        drive.check_space()
         for suffix in range(10000):
             self.name = base + (f"-{suffix}" if suffix else "")
             try:
@@ -64,6 +65,7 @@ class TakeWriter:
         try:
             self._open_segment()
             self.flush()
+            os.fsync(drive.fd)
         except Exception:
             self.close(flush=False)
             raise
@@ -93,7 +95,9 @@ class TakeWriter:
     def write(self, samples):
         offset = 0
         while offset < len(samples):
-            self.drive.check()
+            if self.abort_event is not None and self.abort_event.is_set():
+                raise OSError("USB drive too slow: audio backlog exceeded limit")
+            self.drive.check_space()
             if self.segment_frames == self.limit:
                 self.flush()
                 for stream in self.files:
@@ -101,6 +105,7 @@ class TakeWriter:
                 self.files = []
                 self._open_segment()
             count = min(len(samples) - offset, self.limit - self.segment_frames)
+            self.drive.check_space(count * self.width * len(self.channels))
             for channel, stream in zip(self.channels, self.files):
                 data = memoryview(
                     pcm_bytes(samples[offset : offset + count, channel - 1], self.depth)
@@ -139,11 +144,15 @@ class TakeWriter:
             rate=self.rate,
             bit_depth=self.depth,
             frames=self.frames,
-            dropouts=self.dropouts,
+            dropouts=[
+                dict(frame=d["frame"], frames=min(d["frames"], self.frames - d["frame"]))
+                for d in self.dropouts
+                if d["frame"] < self.frames
+            ],
             segments=self.segments,
         )
         fd = os.open(
-            "take.json",
+            ".take.json.tmp",
             os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
             0o644,
             dir_fd=self.fd,
@@ -152,6 +161,7 @@ class TakeWriter:
             json.dump(metadata, stream, indent=2)
             stream.flush()
             os.fsync(stream.fileno())
+        os.replace(".take.json.tmp", "take.json", src_dir_fd=self.fd, dst_dir_fd=self.fd)
         os.fsync(self.fd)
         self.last_flush = time.monotonic()
 

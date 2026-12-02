@@ -29,6 +29,9 @@ class TestDrive:
             raise OSError("USB mount removed")
         return 100_000_000
 
+    def check_space(self, required_bytes=0):
+        return self.check()
+
     def close(self):
         os.close(self.fd)
 
@@ -125,7 +128,8 @@ def test_usb_only_and_replaced_mount_guard(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="USB"):
         drives.USBDrive(tmp_path)
     mount = ("42", "8:1", tmp_path, "vfat")
-    monkeypatch.setattr(drives, "selected_mount", lambda path: mount)
+    monkeypatch.setattr(drives, "selected_mount", lambda fd: mount)
+    monkeypatch.setattr(drives, "mount_id", lambda fd: "42")
     drive = drives.USBDrive(tmp_path)
     try:
         monkeypatch.setattr(drives, "selected_mount", lambda path: ("43", *mount[1:]))
@@ -246,6 +250,7 @@ from visualz.recorder.writer import TakeWriter
 class Drive:
     def __init__(self): self.fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
     def check(self): return 100000000
+    def check_space(self, required_bytes=0): return self.check()
 writer = TakeWriter(Drive(), [1, 3], 44100, 24)
 writer.write(np.full((4410, 3), 65536, dtype=np.int32))
 writer.flush()
@@ -322,3 +327,327 @@ def test_slow_writer_does_not_block_capture_and_gap_stays_aligned(tmp_path, monk
     finally:
         release.set()
         recorder.close()
+
+
+def test_stacked_local_mount_over_usb_uses_kernel_fd_identity(tmp_path, monkeypatch):
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        identity = os.fstat(fd)
+        mount_id = drives.mount_id(fd)
+        local_device = f"{os.major(identity.st_dev)}:{os.minor(identity.st_dev)}"
+    finally:
+        os.close(fd)
+    monkeypatch.setattr(
+        drives,
+        "mounts",
+        lambda: [
+            ("90001", "8:1", tmp_path, "vfat"),
+            (mount_id, local_device, tmp_path, "ext4"),
+        ],
+    )
+    with pytest.raises(OSError, match="USB"):
+        drive = drives.USBDrive(tmp_path)
+        TakeWriter(drive, [1], 44100, 24)
+    assert not list(tmp_path.iterdir())
+    monkeypatch.setattr(drives, "mounts", lambda: [(mount_id, "8:1", tmp_path, "vfat")])
+    with pytest.raises(OSError, match="different device"):
+        drives.USBDrive(tmp_path)
+
+
+def test_expected_uuid_rejects_other_usb_at_same_path(tmp_path, monkeypatch):
+    mount = ("42", "8:1", tmp_path, "vfat")
+    monkeypatch.setattr(drives, "selected_mount", lambda fd: mount)
+    monkeypatch.setattr(drives, "mount_id", lambda fd: "42")
+    monkeypatch.setattr(drives, "uuid_device", lambda uuid: "8:1")
+    drive = drives.USBDrive(tmp_path, expected_uuid="ABCD-1234")
+    try:
+        drive.check()
+        monkeypatch.setattr(drives, "selected_mount", lambda fd: ("43", "8:2", tmp_path, "vfat"))
+        with pytest.raises(OSError):
+            drive.check()
+        with pytest.raises(OSError, match="UUID"):
+            drives.USBDrive(tmp_path, expected_uuid="ABCD-1234")
+        assert not list(tmp_path.iterdir())
+    finally:
+        drive.close()
+
+
+def test_uuid_lookup_fails_closed(tmp_path, monkeypatch):
+    import stat
+    from types import SimpleNamespace
+    from pathlib import Path
+
+    with pytest.raises(ValueError):
+        drives.uuid_device("../wrong")
+    monkeypatch.setattr(Path, "stat", lambda self: SimpleNamespace(st_mode=stat.S_IFREG, st_rdev=0))
+    with pytest.raises(OSError, match="block device"):
+        drives.uuid_device("ABCD-1234")
+    monkeypatch.setattr(
+        Path, "stat", lambda self: SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=os.makedev(8, 1))
+    )
+    assert drives.uuid_device("ABCD-1234") == "8:1"
+
+    def missing(self):
+        raise FileNotFoundError("UUID absent")
+
+    monkeypatch.setattr(Path, "stat", missing)
+    with pytest.raises(FileNotFoundError):
+        drives.uuid_device("ABCD-1234")
+
+
+def test_capture_failure_while_record_opens_take(tmp_path):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    opening, release, fail_capture = threading.Event(), threading.Event(), threading.Event()
+
+    class FailingSource(SimCapture):
+        def read(self):
+            assert fail_capture.wait(5)
+            raise OSError("capture disconnected during Record")
+
+    def drive_factory(path):
+        opening.set()
+        assert release.wait(5)
+        return TestDrive(path)
+
+    recorder = Recorder(FailingSource(channels=2), tmp_path, drive_factory)
+    recorder.start_capture()
+    try:
+        with ThreadPoolExecutor() as pool:
+            recording = pool.submit(recorder.record)
+            assert opening.wait(5)
+            fail_capture.set()
+            recorder.capture.join(5)
+            assert not recorder.capture.is_alive()
+            release.set()
+            with pytest.raises(ValueError, match="capture disconnected"):
+                recording.result(timeout=5)
+        recorder.queue.join()
+        assert recorder.status()["state"] == "error"
+        assert recorder.status()["error"]
+        for path in tmp_path.glob("*/*.wav"):
+            with wave.open(str(path)) as audio:
+                assert audio.getnframes() == 0
+    finally:
+        fail_capture.set()
+        release.set()
+        recorder.close()
+
+
+async def test_active_websocket_shutdown_finalizes_take(tmp_path):
+    import asyncio
+
+    recorder = Recorder(SimCapture(channels=2), tmp_path, TestDrive)
+    recorder.record()
+    recorder.submit(np.zeros((12, 2), np.int32))
+    runner = web.AppRunner(create_app(recorder), shutdown_timeout=2)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    try:
+        async with ClientSession() as client:
+            async with client.ws_connect(f"http://127.0.0.1:{port}/ws") as socket:
+                assert (await socket.receive_json())["state"] == "recording"
+                await asyncio.wait_for(runner.cleanup(), timeout=1)
+        for path in tmp_path.glob("*/*.wav"):
+            with wave.open(str(path)) as audio:
+                assert audio.getnframes() == 12
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.parametrize("between_blocks", [False, True])
+def test_low_space_uses_reserve_for_common_checkpoint(tmp_path, between_blocks):
+    import threading
+
+    reserve_seen = threading.Event()
+
+    class LowSpaceDrive(TestDrive):
+        low = False
+
+        def check_space(self, required_bytes=0):
+            self.check()
+            if self.low:
+                reserve_seen.set()
+                raise OSError("USB reserve reached")
+
+    drive = LowSpaceDrive(tmp_path)
+    recorder = Recorder(SimCapture(channels=2), tmp_path, lambda path: drive)
+    try:
+        recorder.record()
+        recorder.submit(np.zeros((7, 2), np.int32))
+        recorder.queue.join()
+        drive.low = True
+        if not between_blocks:
+            recorder.submit(np.zeros((5, 2), np.int32))
+        assert reserve_seen.wait(3)
+        # Stop is serialized behind in-flight checkpoint work, including the idle check.
+        recorder.stop()
+        assert recorder.status()["state"] == "error"
+        metadata = json.loads((tmp_path / recorder.take / "take.json").read_text())
+        assert metadata["frames"] == 7
+        for path in (tmp_path / recorder.take).glob("*.wav"):
+            with wave.open(str(path)) as audio:
+                assert audio.getnframes() == 7
+    finally:
+        recorder.close()
+
+
+@pytest.mark.parametrize("fault", ["headers", "metadata-write", "metadata-replace"])
+def test_interrupted_checkpoint_retains_common_recoverable_boundary(tmp_path, monkeypatch, fault):
+    from visualz.recorder.recover import recover
+
+    drive = TestDrive(tmp_path)
+    take = TakeWriter(drive, [1, 3], 44100, 24)
+    take.write(np.full((10, 3), 65536, np.int32))
+    take.flush()
+    old_metadata = (tmp_path / take.name / "take.json").read_bytes()
+    take.write(np.full((10, 3), 131072, np.int32))
+    real_pwrite = os.pwrite
+    calls = 0
+
+    def interrupted_header(fd, data, offset):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise KeyboardInterrupt("power cut between WAV header updates")
+        return real_pwrite(fd, data, offset)
+
+    def full_metadata(data, stream, **kwargs):
+        stream.write('{"partial":')
+        stream.flush()
+        raise OSError(errno.ENOSPC, "No space for metadata")
+
+    def failed_replace(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space for rename")
+
+    try:
+        with monkeypatch.context() as patch:
+            if fault == "headers":
+                patch.setattr(os, "pwrite", interrupted_header)
+            elif fault == "metadata-write":
+                patch.setattr(json, "dump", full_metadata)
+            else:
+                patch.setattr(os, "replace", failed_replace)
+            with pytest.raises((KeyboardInterrupt, OSError)):
+                take.flush()
+        assert (tmp_path / take.name / "take.json").read_bytes() == old_metadata
+        take.close(flush=False)
+        assert recover(drive, take.name) == 10
+        assert recover(drive, take.name) == 10  # Idempotent after interruption during recovery.
+        for channel in (1, 3):
+            with wave.open(str(tmp_path / take.name / f"ch-{channel:02d}.wav")) as audio:
+                assert audio.getnframes() == 10
+                assert audio.readframes(10) == b"\x00\x01\x00" * 10
+    finally:
+        take.close(flush=False)
+        drive.close()
+
+
+def test_enospc_mid_block_checkpoints_only_common_completed_frames(tmp_path, monkeypatch):
+    drive = TestDrive(tmp_path)
+    take = TakeWriter(drive, [1, 2], 44100, 24)
+    take.write(np.zeros((4, 2), np.int32))
+    original = take.files[1]
+
+    class FullStream:
+        def write(self, data):
+            raise OSError(errno.ENOSPC, "Full midway through selected tracks")
+
+        def __getattr__(self, name):
+            return getattr(original, name)
+
+    take.files[1] = FullStream()
+    try:
+        with pytest.raises(OSError):
+            take.write(np.zeros((4, 2), np.int32))
+        take.close()
+        metadata = json.loads((tmp_path / take.name / "take.json").read_text())
+        assert metadata["frames"] == 4
+        for path in (tmp_path / take.name).glob("*.wav"):
+            with wave.open(str(path)) as audio:
+                assert audio.getnframes() == 4
+    finally:
+        take.close(flush=False)
+        drive.close()
+
+
+def test_sustained_slow_writer_bounds_timeline_and_stop(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    steps = threading.Semaphore(0)
+    entered = threading.Semaphore(0)
+    original = TakeWriter.write
+
+    def continuously_slow(take, samples):
+        entered.release()
+        assert steps.acquire(timeout=5)
+        original(take, samples)
+
+    monkeypatch.setattr(TakeWriter, "write", continuously_slow)
+    recorder = Recorder(
+        SimCapture(channels=2, rate=10), tmp_path, TestDrive, buffer_seconds=0.2, backlog_seconds=1
+    )
+    block = np.zeros((2, 2), np.int32)
+    try:
+        recorder.record()
+        recorder.submit(block)
+        # Each disk step allows capture twice as much audio as the writer can consume.
+        for _ in range(3):
+            assert entered.acquire(timeout=5)
+            recorder.submit(block)
+            recorder.submit(block)
+            steps.release()
+        assert entered.acquire(timeout=5)
+        while recorder.status()["state"] == "recording":
+            recorder.submit(block)
+        assert "too slow" in recorder.status()["error"]
+        assert recorder.status()["frames"] - recorder.status()["written_frames"] <= 10
+        steps.release()
+        with ThreadPoolExecutor() as pool:
+            state = pool.submit(recorder.stop).result(timeout=2)
+        assert state["state"] == "error"
+        metadata = json.loads((tmp_path / recorder.take / "take.json").read_text())
+        for path in (tmp_path / recorder.take).glob("*.wav"):
+            with wave.open(str(path)) as audio:
+                assert audio.getnframes() == metadata["frames"]
+    finally:
+        steps.release()
+        recorder.close()
+
+
+def test_path_overlay_same_device_and_inode_but_different_mount_is_rejected(tmp_path, monkeypatch):
+    mount = ("42", "8:1", tmp_path, "vfat")
+    monkeypatch.setattr(drives, "selected_mount", lambda fd: mount)
+    monkeypatch.setattr(drives, "mount_id", lambda fd: "42")
+    drive = drives.USBDrive(tmp_path)
+    try:
+        # Reopening a bind mount can have identical stat identity but a new mount ID.
+        monkeypatch.setattr(drives, "mount_id", lambda fd: "42" if fd == drive.fd else "43")
+        with pytest.raises(OSError, match="mount was replaced"):
+            drive.check()
+        assert not list(tmp_path.iterdir())
+    finally:
+        drive.close()
+
+
+def test_low_space_check_reserves_next_block_bytes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    mount = ("42", "8:1", tmp_path, "vfat")
+    monkeypatch.setattr(drives, "selected_mount", lambda fd: mount)
+    monkeypatch.setattr(drives, "mount_id", lambda fd: "42")
+    drive = drives.USBDrive(tmp_path)
+    try:
+        monkeypatch.setattr(
+            os, "fstatvfs", lambda fd: SimpleNamespace(f_bavail=16 * 1024 * 1024 + 10, f_frsize=1)
+        )
+        drive.check_space(10)
+        with pytest.raises(OSError, match="16 MiB"):
+            drive.check_space(11)
+        drive.check()  # Metadata checkpoint remains allowed inside the reserve.
+    finally:
+        drive.close()
