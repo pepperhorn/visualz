@@ -67,7 +67,7 @@ Layers 4 and 5 touch `visualz/schema/**` and `web/index.html`, which 0024 (scene
 - **Acceptance:** spec AC9.
 
 ### T5 — API and Lights UI
-- **Depends on:** T4, and 0014 and 0024-T3 merged (or suggestion S19, the `web/index.html` split, accepted and done)
+- **Depends on:** T4 and 0028 (the control UI split into ES modules). T5 owns a new `web/js/lights.js` module rather than `web/index.html`.
 - **Owns:** DMX routes in `visualz/server/__init__.py`, the Lights section in `web/**`, and their tests
 - **Acceptance:** spec AC3–AC6 end to end, plus the user-visible behaviour section.
 
