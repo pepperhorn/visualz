@@ -213,7 +213,7 @@ def create_app(store, telemetry=None, web_dir=None):
             elif request.method == "PUT":
                 state[name][key] = body
             elif request.method == "PATCH":
-                merge(state[name][key], body)
+                merge(state[name][key], body, (name, key))
 
         if request.method != "GET":
             store.transaction(change)

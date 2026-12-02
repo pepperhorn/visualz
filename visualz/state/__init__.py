@@ -27,13 +27,27 @@ COLLECTIONS = {
 }
 
 
-def merge(target, patch):
-    """Recursive object merge; arrays/scalars replace. Null is a stored value."""
+def same_json(left, right):
+    """Compare JSON values without Python's bool/number equality coercion."""
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(same_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list):
+        return len(left) == len(right) and all(same_json(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def merge(target, patch, path=()):
+    """Recursive merge; scene backgrounds and arrays/scalars replace. Null is stored."""
     if not isinstance(patch, dict):
         raise ValueError("patch must be an object")
     for key, value in patch.items():
-        if isinstance(value, dict) and isinstance(target.get(key), dict):
-            merge(target[key], value)
+        background = key == "background" and (
+            path == ("live_scene",) or (len(path) == 2 and path[0] == "scenes")
+        )
+        if isinstance(value, dict) and isinstance(target.get(key), dict) and not background:
+            merge(target[key], value, (*path, key))
         else:
             target[key] = deepcopy(value)
     return target
@@ -228,7 +242,7 @@ class Store:
             for name, message, kind, key, live in entries[:50]:
                 if key not in resolved_ids:
                     resolved_ids[key] = (live in self._disk_documents and
-                                        state[collection].get(key) == self._disk_documents[live])
+                                        same_json(state[collection].get(key), self._disk_documents[live]))
                 problems.append(dict(file=name, error=message, kind=kind,
                                      resolved=kind != "conflict" and resolved_ids[key]))
             values = {
@@ -280,13 +294,13 @@ class Store:
         except (TypeError, ValueError) as exc:
             raise ValueError(f"State must contain finite JSON values: {exc}") from exc
         for key in ("settings", "now_playing", "live_scene"):
-            if previous is None or state[key] != previous[key]:
+            if previous is None or not same_json(state[key], previous[key]):
                 validate(key, state[key])
         for collection, schema in COLLECTIONS.items():
             if not isinstance(state[collection], dict):
                 raise ValueError(f"{collection}: expected object")
             for key, value in state[collection].items():
-                if previous is None or previous[collection].get(key) != value:
+                if previous is None or not same_json(previous[collection].get(key), value):
                     validate(schema, value)
                 if value["id"] != key:
                     raise ValueError(f"{collection}: key must match id")
@@ -382,6 +396,8 @@ class Store:
         def copy(state):
             scene = state["scenes"][key]
             template = state["overlays"][template_id]
+            if template["logo"] is None and not template["texts"]:
+                return
             layers = scene.setdefault("layers", [])
             if template["logo"] is not None:
                 layers.append({
@@ -459,7 +475,7 @@ class Store:
                             def apply(state):
                                 for collection in ("picture_sets", "scenes", "overlays"):
                                     for key, value in loaded[collection].items():
-                                        if before[collection].get(key) != value:
+                                        if not same_json(before[collection].get(key), value):
                                             state[collection][key] = value
 
                             self.transaction(apply)
@@ -480,11 +496,11 @@ class Store:
         with self._flush_lock:
             with self._lock:
                 current = self._data  # Published dictionaries are never mutated again.
-            if current == self._persisted:
+            if same_json(current, self._persisted):
                 return
             previous = self._persisted or {}
             for collection in COLLECTIONS:
-                if current[collection] == previous.get(collection):
+                if same_json(current[collection], previous.get(collection)):
                     continue
                 directory = self.data_dir / collection
                 directory.mkdir(exist_ok=True)
@@ -503,15 +519,15 @@ class Store:
                     if documents:
                         try:
                             value = json.loads(old.read_text())
-                            unchanged = old in self._disk_documents and self._disk_documents[old] == value
+                            unchanged = old in self._disk_documents and same_json(self._disk_documents[old], value)
                             if not unchanged:
                                 candidate = self._document_candidate(old, current, collection)
                                 memory = current[collection].get(old.stem)
                                 baseline = self._document_values.get((collection, old.stem))
-                                if value == memory:
+                                if same_json(value, memory):
                                     self._disk_documents[old] = value
                                     self._document_values[collection, old.stem] = value
-                                elif (memory is not None and memory != baseline) or (
+                                elif (memory is not None and not same_json(memory, baseline)) or (
                                     memory is None and (collection, old.stem) in self._document_values
                                 ):
                                     self._reject_document(old, ValueError(
@@ -521,11 +537,11 @@ class Store:
                                 elif memory is not None:
                                     # Apply only if a concurrent writer has not changed this id.
                                     def adopt(state):
-                                        if state[collection].get(old.stem) == memory:
+                                        if same_json(state[collection].get(old.stem), memory):
                                             state[collection][old.stem] = candidate[collection][old.stem]
 
                                     committed = self._transaction(adopt, closing=True)
-                                    if committed[collection].get(old.stem) == value:
+                                    if same_json(committed[collection].get(old.stem), value):
                                         current = deepcopy(current)
                                         current[collection][old.stem] = value
                                         self._disk_documents[old] = value
@@ -544,7 +560,7 @@ class Store:
                         continue
                     baseline = (self._document_values.get((collection, key)) if documents
                                 else old_values.get(key))
-                    if baseline != value or (documents and not path.exists()
+                    if not same_json(baseline, value) or (documents and not path.exists()
                                              and path not in self._disk_documents
                                              and key not in old_values
                                              and self._persisted is None):
@@ -563,7 +579,7 @@ class Store:
                 atomic_write(self.data_dir / "state.json.bak", self._last_good)
             atomic_write(self.data_dir / "state.json", encoded)
             self._last_good = encoded
-            if current["settings"] != previous.get("settings"):
+            if not same_json(current["settings"], previous.get("settings")):
                 atomic_write(
                     self.data_dir / "settings.json", json.dumps(current["settings"]).encode()
                 )

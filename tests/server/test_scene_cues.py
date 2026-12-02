@@ -1,6 +1,9 @@
 """Wire cue contract and scene media protection through existing API paths."""
 
+from copy import deepcopy
 from io import BytesIO
+
+import pytest
 import json
 from threading import Event
 from zipfile import ZipFile
@@ -117,3 +120,99 @@ async def test_builder_contract_is_opt_in_for_existing_schema_editor(api):
     assert "background" not in legacy["scene"]["properties"]
     assert {"background", "layers"} <= builder["scene"]["properties"].keys()
     assert legacy["overlay"] == builder["overlay"]
+
+
+async def patch_scene_path(client, path, patch):
+    if path == "item":
+        return await client.patch("/api/scenes/act", json=patch)
+    owner = {"scenes": {"act": patch}} if path.endswith("saved") else {"live_scene": patch}
+    if path.startswith("ws"):
+        async with client.ws_connect("/ws") as ws:
+            await ws.receive_json(timeout=2)  # Initial state precedes this edit.
+            await ws.send_json({"type": "patch", "patch": owner})
+            while True:
+                message = await ws.receive_json(timeout=2)
+                if message["type"] == "error":
+                    return message
+                if message["type"] == "state":
+                    config = message["state"]["scenes"]["act"] if path.endswith("saved") else message["state"]["live_scene"]
+                    if all(json.dumps(config.get(k), sort_keys=True) == json.dumps(v, sort_keys=True)
+                           for k, v in patch.items()):
+                        return message
+    return await client.patch("/api/state", json=owner)
+
+
+
+@pytest.mark.parametrize("path", ["item", "state-saved", "state-live", "ws-saved", "ws-live"])
+@pytest.mark.parametrize("invalid", ["visibility", "duration"])
+async def test_type_coercion_edits_are_rejected_and_restart_cleanly(api, path, invalid):
+    client, store = api
+    store.debounce = 3600
+    await client.post("/api/scenes", json=scene())
+    await client.post("/api/scenes/act/layers/from-template", json={"template_id": "lower-third"})
+    layers = store.get()["scenes"]["act"]["layers"]
+    layers[0]["timing"]["hold_seconds"] = 1
+    store.patch({"scenes": {"act": {"layers": layers}}})
+    store.recall_scene("act")
+    store.flush()
+    expected = store.get()
+    if invalid == "visibility":
+        layers[0]["visible"] = 1  # Python equality used to skip validation.
+    else:
+        layers[0]["timing"]["hold_seconds"] = True
+    result = await patch_scene_path(client, path, {"layers": layers})
+    if path.startswith("ws"):
+        assert result["type"] == "error"
+    else:
+        assert result.status == 400
+    assert store.get() == expected
+    store.flush()
+    reopened = Store(store.data_dir)
+    try:
+        assert reopened.get() == expected
+        assert not reopened.runtime.status()["stage"]["state_recovered"]
+        assert not list(store.data_dir.glob("*.corrupt-*"))
+        assert not list((store.data_dir / "scenes").glob("*.invalid*.json"))
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("path", ["item", "state-saved", "state-live", "ws-saved", "ws-live"])
+async def test_background_patch_replaces_each_tagged_kind_atomically(api, path):
+    client, store = api
+    store.patch({"assets": {"image": dict(id="image", path="assets/image/file.png", original=None,
+                                          kind="image", name="Image", warnings=[])},
+                 "scenes": {"act": scene(background={"type": "solid", "colour": "#112233"})}})
+    store.recall_scene("act")
+    backgrounds = [{"type": "generator"}, {"type": "image", "asset": "assets/image/file.png"},
+                   {"type": "solid", "colour": "#334455"}]
+    published = []
+    store.subscribe(published.append)
+    # Every ordered pair of background kinds, including same-kind replacement.
+    for original in backgrounds:
+        for replacement in backgrounds:
+            await patch_scene_path(client, path, {"background": original})
+            published.clear()
+            result = await patch_scene_path(client, path, {"background": replacement})
+            assert result["type"] == "state" if path.startswith("ws") else result.status == 200
+            assert len(published) == 1
+            config = published[0]["scenes"]["act"] if path.endswith("saved") or path == "item" else published[0]["live_scene"]
+            assert config["background"] == replacement
+    before = deepcopy(store.get())
+    result = await patch_scene_path(client, path, {"background": {"type": "image"}})
+    assert result["type"] == "error" if path.startswith("ws") else result.status == 400
+    assert store.get() == before
+
+
+async def test_empty_template_copy_retains_legacy_recall(api):
+    client, store = api
+    store.patch({"scenes": {"act": scene()}, "active_overlay": "title-card"})
+    expected = store.get()["scenes"]["act"]
+    response = await client.post("/api/scenes/act/layers/from-template", json={"template_id": "logo-bug"})
+    assert response.status == 200
+    assert store.get()["scenes"]["act"] == expected
+    assert "layers" not in store.get()["scenes"]["act"]
+    response = await client.post("/api/scenes/act/live")
+    assert response.status == 200
+    assert store.get()["active_overlay"] == "title-card"
+    assert store.get()["live_scene"]["layers"] is None

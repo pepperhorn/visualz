@@ -190,3 +190,108 @@ def test_asset_like_text_is_content_not_a_reference(tmp_path):
         assert store.get()["live_scene"]["layers"] == [layer]
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("patch", [
+    {"settings": {"look": {"dither": 1}}},
+    {"settings": {"look": {"brightness": True}}},
+    {"overlays": {"logo-bug": {"order": False}}},
+    {"scenes": {"act": {"look": {"dither": 1}}}},
+])
+def test_adjacent_schema_type_changes_do_not_skip_validation(tmp_path, patch):
+    store = Store(tmp_path, debounce=3600)
+    try:
+        store.patch({"scenes": {"act": scene()}})
+        store.flush()
+        before = store.get()
+        with pytest.raises(ValueError):
+            store.patch(patch)
+        assert store.get() == before
+    finally:
+        store.close()
+    reopened = Store(tmp_path)
+    try:
+        assert reopened.get() == before
+        assert not reopened.runtime.status()["stage"]["state_recovered"]
+    finally:
+        reopened.close()
+
+
+def test_valid_number_boolean_changes_persist_in_free_params(tmp_path):
+    store = Store(tmp_path, debounce=3600)
+    # Params deliberately allow both JSON types; both writes must reach disk.
+    try:
+        saved = scene()
+        saved["modes"] = {"plasma": {"params": {"flag": True}, "quality": "auto"}}
+        store.patch({"scenes": {"act": saved},
+                     "settings": {"modes": {"plasma": {"params": {"flag": True}}}}})
+        store.flush()
+        store.patch({"scenes": {"act": {"modes": {"plasma": {"params": {"flag": 1}}}}},
+                     "settings": {"modes": {"plasma": {"params": {"flag": 1}}}}})
+        store.flush()
+        state = json.loads((tmp_path / "state.json").read_text())
+        projection = json.loads((tmp_path / "scenes/act.json").read_text())
+        settings = json.loads((tmp_path / "settings.json").read_text())
+        assert type(state["scenes"]["act"]["modes"]["plasma"]["params"]["flag"]) is int
+        assert type(projection["modes"]["plasma"]["params"]["flag"]) is int
+        assert type(settings["modes"]["plasma"]["params"]["flag"]) is int
+    finally:
+        store.close()
+    reopened = Store(tmp_path)
+    try:
+        assert type(reopened.get()["scenes"]["act"]["modes"]["plasma"]["params"]["flag"]) is int
+        assert not reopened.runtime.status()["stage"]["state_recovered"]
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("operation", ["reload", "flush"])
+def test_type_only_invalid_hand_edit_is_quarantined(tmp_path, operation):
+    store = Store(tmp_path, debounce=3600)
+    try:
+        store.patch({"scenes": {"act": scene(layers=[text_layer()])}})
+        store.flush()
+        before = store.get()["scenes"]["act"]
+        invalid = deepcopy(before)
+        invalid["layers"][0]["visible"] = 1
+        path = tmp_path / "scenes/act.json"
+        path.write_text(json.dumps(invalid))
+        if operation == "reload":
+            store.reload_documents()
+            store._pending.join()
+        else:
+            store.patch({"scenes": {"another": scene("another")}})
+            store.flush()
+        assert store.get()["scenes"]["act"] == before
+        rejected = tmp_path / "scenes/act.invalid.json"
+        assert rejected.exists()
+        assert type(json.loads(rejected.read_text())["layers"][0]["visible"]) is int
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("operation", ["reload", "flush"])
+def test_valid_type_only_hand_edit_is_adopted(tmp_path, operation):
+    store = Store(tmp_path, debounce=3600)
+    try:
+        saved = scene()
+        saved["modes"] = {"plasma": {"params": {"flag": True}, "quality": "auto"}}
+        store.patch({"scenes": {"act": saved}})
+        store.flush()
+        saved["modes"]["plasma"]["params"]["flag"] = 1
+        (tmp_path / "scenes/act.json").write_text(json.dumps(saved))
+        if operation == "reload":
+            store.reload_documents()
+            store._pending.join()
+        else:
+            store.patch({"scenes": {"another": scene("another")}})
+            store.flush()
+        assert type(store.get()["scenes"]["act"]["modes"]["plasma"]["params"]["flag"]) is int
+    finally:
+        store.close()
+    reopened = Store(tmp_path)
+    try:
+        assert type(reopened.get()["scenes"]["act"]["modes"]["plasma"]["params"]["flag"]) is int
+        assert not reopened.runtime.status()["stage"]["state_recovered"]
+    finally:
+        reopened.close()
