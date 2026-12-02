@@ -5,7 +5,7 @@
 > Waiting on: `child <taskId>` · `review <taskId>` · `ci` · `human: <why>` · `lead: <next action>`. Set it on every status change. A row needs the lead when it starts with `lead`, or when it's empty and Status is dispatched, in-review, changes-requested, ready, or merged. The lead's Stop hook won't let the lead end its turn while any row needs it.
 > Type: normal items have a spec and plan. Quick items have the title prefix `[quick]` (no spec or plan, a short handoff). PRs adopted by `orch-sweep` have the prefix `[pr]`.
 
-Next ID: 0015
+Next ID: 0016
 
 ## Active
 
@@ -22,6 +22,8 @@ Next ID: 0015
 | 0013 | [quick] Live overlay on/off toggle and clearer fade settings | proposed | child 0012: wait for shared web UI file before dispatch | — | — | — | — | — | — | — | — | 2026-12-02 |
 
 | 0014 | Overlay font popup with live type samples | proposed | child 0012 and queued 0013: shared web UI file | — | — | — | — | — | — | — | 2026-12-02 |
+
+| 0015 | Full Visualz backup ZIP in System | dispatched | lead: delegate T1 archive; T2 waits for T1 and shared UI work | T1: codex/gpt-6.1-sol | T1: orch/0015-t1-system-backup | — | — | — | [spec](../specs/0015-system-backup.md) | [plan](../plans/0015-system-backup.md) | [T1 dispatch](../handoffs/2026-12-02-0015-t1-system-backup--lead-to-codex.md) | 2026-12-02 |
 
 ## Done / closed
 
@@ -60,6 +62,7 @@ Next ID: 0015
 Last health scan: never
 
 ## Log
+2026-12-02 0015 dispatched — user requested a System ZIP of current Visualz config and assets. T1 builds the archive, T2 adds the System download control after the changes to the same web UI file. No OS or recordings, and no restore UI.
 2026-12-02 0014 proposed — overlay font selector should be a phone-friendly popup with current text (or a sample) shown in the actual font, clear System versus bundled/uploaded choices, keyboard selection and cancel without saving. Preview from actual local fonts without a CDN, and do not display a fallback as though it is the real face. Preserve saved font names and uploaded font associations. Sequence after the existing edits to web/index.html.
 2026-12-02 0013 proposed — user requested Live overlay on/off. Tapping an inactive overlay activates it; tapping the current one clears it; tapping another switches to it. Show On/Off and aria-pressed from shared stage state. Expose existing per-overlay Enter, Leave and shared duration clearly (fade recommended; no global setting or API change). Verify both transition directions and two-client sync in Chromium. Wait for 0012 because both edit web/index.html.
 2026-12-02 0012 in-review — PR #14 at 9d45d8f; Ruff clean, 276 Chromium/Xvfb tests passed. Independent review codex/gpt-6.2-sol: node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0012-review-r1.
