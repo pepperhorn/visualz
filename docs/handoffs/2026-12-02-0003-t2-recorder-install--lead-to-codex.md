@@ -47,3 +47,5 @@ None for off-device work. Return any incompatibilities with T1's agreed CLI.
 
 ---
 ## Receiver ack
+
+I will add a separate installer, full-width dsnoop configuration and non-root recorder unit, with USB-only preflight and a manual rollback guide. I will test off-device, keep the existing installer/unit untouched, and use the plan's CLI flags. No open questions.
