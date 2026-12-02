@@ -7,7 +7,7 @@
 - Worktree: `/home/t3box/.t3/worktrees/visualz/t3-a1518276-c517de10ce03fa43`
 - Status: complete; awaiting lead independent review.
 - Base: `57fb4df` (includes T1 `e0d753a`) · Port: 5442 (no server left running)
-- Implementation commit: `5cef24dee5b62540c1307207c84f3e05bb6084d1`. Delivery head is reported with the PR; subsequent commits contain this return document only.
+- Implementation commit: `5cef24dee5b62540c1307207c84f3e05bb6084d1`. Initial delivery head: `12ed5d5a55ea87dceda93a1e80f2d69c30d57679`. Review-round delivery head is reported with the PR.
 
 ## Goal and scope
 
@@ -24,17 +24,17 @@ Render the T1 atomic scene snapshot, ordered layers and deterministic animations
 
 ## Outcome
 
-Stage generator, fixed-image and solid backgrounds share the look/postprocess pass. Fixed images use the existing coalescing decoder and fill crop; pending/missing images show black. Scene images/text/credits draw back to front using the premultiplied compositor. The caller already passes one immutable Store snapshot to Engine and Overlay, so mode, look, background and stack use the same transaction.
+Stage generator, fixed-image and solid backgrounds share the look/postprocess pass. Fixed images use the existing coalescing decoder and fill crop; pending/missing images without a matching size/fit variant show black. Published decoder results must match the complete active request, and uploaded textures are invalidated when size/fit changes. The worker keeps only active asset/size/fit decoded variants. Scene images/text/credits draw back to front using the premultiplied compositor. The caller already passes one immutable Store snapshot to Engine and Overlay, so mode, look, background and stack use the same transaction.
 
 Text entry/exit independently support cut, fade, four slide directions and scale. Stay, once, hold and post-exit repeat gaps use elapsed seconds, independent of the visual look speed. Cue generation changes restart all layers, visible additions start on first observation, hide/removal drops the clock, and re-show starts fresh. Content/timing/order edits preserve clocks for still-visible IDs; changing timing evaluates the new timing at the existing elapsed value. Zero-duration transitions cut; a zero-total-duration loop remains hidden.
 
-Credits move upward at output pixels/second. Their height is the number of expanded lines times the styled font stride. Each visible row uses the shared styled text rasterizer. Only rows crossing the viewport are rasterized, so credits can exceed the maximum texture height without cutting off later rows. Once disappears after traversal; loop adds a hidden gap. Position selects horizontal anchoring/x offset; scrolling owns y. Text expansion keeps the existing 4096-character bound and per-row rasterizer glyph/texture bounds. Still-image layers cap uploaded texture detail to the selected profile but retain configured display size. A copied animated-logo manifest becomes its first still frame.
+Credits move upward at output pixels/second. Line spacing uses the styled font stride; traversal height is the maximum row offset plus that row's measured drawable height, including outline, shadow and padding. Culling includes any row whose measured drawable extent intersects the viewport. Each visible row uses the shared styled text rasterizer. Only rows crossing the viewport are rasterized, so credits can exceed the maximum texture height without cutting off later rows. Once disappears after traversal; loop adds a hidden gap. Position selects horizontal anchoring/x offset; scrolling owns y. Text expansion keeps the existing 4096-character bound and per-row rasterizer glyph/texture bounds. Still-image layers cap uploaded texture detail to the selected profile but retain configured display size. A copied animated-logo manifest becomes its first still frame.
 
 Standalone overlays remain above scene layers, including explicit empty stacks. Null stacks preserve legacy composition. Overlay-inclusive Blackout covers both, while background-only Blackout preserves overlays. Resize recreates the overlay surface and drops any incompatible frozen legacy surface. Element textures retain at most 32 MiB, independent of layer count; no layer-count cap is added. This bounds memory, not frame time: stacks exceeding the working set can rerasterize each frame.
 
 ## T3 preview wire contract
 
-`GET /api/scenes/{id}/preview?elapsed=3.25` previews the saved scene. Unknown saved ID returns 404.
+`GET /api/scenes/{id}/preview?elapsed=3.25` previews the saved scene. Unknown saved ID returns 404 for GET and HEAD.
 
 `POST /api/scenes/{id}/preview?elapsed=3.25` previews a **complete** scene document in `{"scene": document}`. The document ID must match the URL. It may be an unsaved new ID; no saved scene is required for POST. It never writes state, recalls, clears the stage, increments generation, or modifies a preset. Omitted optional background/layers preview generator/no layers; they do not inherit the running cue or standalone overlay.
 
@@ -81,9 +81,9 @@ if (response.ok) {
 }
 ```
 
-Success: `200 image/png`, 640×360, `Cache-Control: no-store`. The renderer uses configured stage output dimensions/profile, then contains the result within 640×360 with black letterboxing. Theme and now-playing variables come from one request snapshot. Every visible layer starts at elapsed zero; finite `elapsed` accepts 0–86400 seconds, default zero. Layer clocks/layout/compositor/look are the same implementation as stage.
+Success: `200 image/png`, 640×360, `Cache-Control: no-store`. The renderer prefers the running stage status `resolution` (including a CLI `--size` override), falling back to configured stage output dimensions when no live resolution is published. It resolves the profile from the same status snapshot, then contains the result within 640×360 with black letterboxing. Theme and now-playing variables come from one request snapshot. Every visible layer starts at elapsed zero; finite `elapsed` accepts 0–86400 seconds, default zero. Layer clocks/layout/compositor/look are the same implementation as stage.
 
-Errors: invalid JSON/document, ID mismatch, nonfinite elapsed/content, duplicate layer IDs or unknown registered asset references return 400 JSON via existing middleware. Unknown GET ID is 404. A concurrent render returns 503 with `Retry-After: 1`; unavailable EGL, renderer failure or the 20-second subprocess deadline returns 503. There is no server image cache and no persisted preview state. One isolated offscreen process runs per application at a time; client cancellation keeps the slot occupied until work completes. T3 should debounce/coalesce edits, keep one request in flight, ignore stale responses by draft revision/request sequence, revoke old object URLs, and retry busy responses without writing a live cue.
+Errors: invalid JSON/document, ID mismatch, nonfinite elapsed/content, duplicate layer IDs, unknown palette/picture-set references or unknown registered asset references return 400 JSON via existing middleware. Draft validation runs the Store validator on a candidate of the same request snapshot, with no transaction or publication; its reference errors match save. Unknown GET/HEAD ID is 404. A concurrent render returns 503 with `Retry-After: 1`; unavailable EGL, renderer failure or the 20-second subprocess deadline returns 503. There is no server image cache and no persisted preview state. One isolated offscreen process runs per application at a time; client cancellation keeps the slot occupied until work completes. T3 should debounce/coalesce edits, keep one request in flight, ignore stale responses by draft revision/request sequence, revoke old object URLs, and retry busy responses without writing a live cue.
 
 ## Decisions and limitations
 
@@ -126,3 +126,41 @@ One intermediate automatic-driver full run reached 618 passes but failed `test_c
 GBrain search used `projects/visualz-overlays-pr-10`, `projects/visualz-stage-engine-pr-12`, `projects/visualz-five-mode-renderers-pr-24`, and `projects/visualz-overlay-integration-pr-11` as context; repo docs/T1 are the contract. Only the lead writes GBrain.
 
 orch-deslop reviewed implementation, tests and this prose. Removed unrelated server formatting changes and avoided a separate preview animation/layout implementation. Cached credits font metrics and rasterized only visible rows. Final verification is rerun after cleanup.
+
+
+## Review round 1
+
+[Exact-head review](https://github.com/pepperhorn/visualz/pull/32#pullrequestreview-6160075998) identified four P2 findings on `12ed5d5a55ea87dceda93a1e80f2d69c30d57679`. All four are addressed within T2 ownership:
+
+1. Decoder publications expose `ready_for(items, size, fit)` so consumers cannot upload a stale result from another request. Engine invalidates uploaded variants on size/fit changes and when switching between gallery and fixed-image sources. The worker prunes both at the start and publication of a request to exact active asset/size/fit keys. Gallery preserves its selected item and freezes its existing composed image while a new fit is prepared; resizing clears incompatible history. The blocked-decoder GL regression switches the same image from both fill and blurred-fill galleries to fixed fill, checks black while withheld, checks old texture deletion, exercises four sizes/cache cleanup, returns to gallery and resizes with the second item selected.
+2. Shared `text_layout` measures the exact bounded rows rasterized by `text_image`, without allocating pixel surfaces. Credits cache these measurements, cull using drawable row heights and begin the loop gap only after the measured tail clears. Only intersecting rows are rasterized. Pixel regressions cover outlined, padded, shadowed `Ágj` credits in once and loop playback, including tail, end and gap/re-entry.
+3. Preview uses the existing Store candidate validator for reference checks against its request snapshot; it does not call transaction or write state. Unknown palette and picture set drafts now return the same 400/error as save before invoking GL. Missing saved scene HEAD follows GET's 404 path.
+4. Preview uses the live stage's published output resolution when present and settings-derived size otherwise. API pixel assertions check 80px side bars for a 1024×768 live override, a pixel-anchored layer's location, and the 16:9 settings fallback.
+
+Additional renderer-owned changes cover `visualz/render/sources.py`, `visualz/overlay/layout.py`, new `tests/render/test_scene_sources.py` and the existing renderer source test double, within the plan’s file ownership. No Store/schema/editor files changed. No Pi, merge, watch or children.
+
+Review-round checks:
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+LIBGL_ALWAYS_SOFTWARE=1 MESA_GLES_VERSION_OVERRIDE=2.0 xvfb-run -a .venv/bin/pytest -q tests/render tests/overlay
+146 passed, 1 warning in 43.30s
+git diff --check
+passed
+```
+
+The first full Chromium/Xvfb review-round run passed 624 tests (312.09s). Final post-cleanup verification adds the same-fit decoder case:
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a .venv/bin/pytest -q
+625 passed, 1 warning in 304.55s (0:05:04)
+git diff --check
+passed
+```
+
+No skipped tests; full Chromium browser coverage ran. The only warning remains pygame/pkg_resources deprecation.
+
+Review-round orch-deslop: removed the redundant variant check and replaced duplicated preview reference validation with the Store validator. Reviewed code/tests and updated the current wire contract above; retained shared measurement and decoder helpers instead of parallel rules. Ruff, diff, forced GLES and full Chromium/Xvfb passed again on the final diff. No dependencies, editor, schema or Store implementation changed.

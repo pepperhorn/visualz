@@ -42,6 +42,9 @@ class ReadySources:
         self.generation = 1
         self.wanted = None
 
+    def ready_for(self, items, size, fit):
+        return self.ready
+
     def request(self, items, size, fit, positions):
         self.requests.append((items, positions))
         wanted = Sources.request_key(items, size, fit)

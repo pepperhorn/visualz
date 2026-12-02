@@ -67,6 +67,7 @@ class Engine:
         self.blank = Texture((1, 1), b"\0\0\0\xff")
         self.media = Sources(store, camera)
         self.textures = {}
+        self.source_key = None
         self.cycle, self.gallery_cycle = Cycle(), Cycle()
         self.mode = self.old_mode = None
         self.changed = self.last = None
@@ -115,6 +116,7 @@ class Engine:
                 api().glClearColor(0, 0, 0, 1)
                 api().glClear(api().GL_COLOR_BUFFER_BIT)
             self.size = size
+            self.gallery_has_frame = False
         self.store.runtime.publish_status(
             "stage",
             dict(
@@ -131,12 +133,13 @@ class Engine:
             self.clip_clock.reset()
             item = dict(asset=background["asset"], type="picture")
             self.clip_positions = {}
+            self._source_variant("fill", fixed=True)
             self.media.request([item], self.size, "fill", {})
             keep = item["asset"]
             for key in list(self.textures):
                 if key != keep:
                     self.textures.pop(key)[1].close()
-            ready = self.media.ready.get(keep)
+            ready = self.media.ready_for([item], self.size, "fill").get(keep)
             if ready and (keep not in self.textures or self.textures[keep][0] != ready[0]):
                 if keep in self.textures:
                     self.textures.pop(keep)[1].close()
@@ -147,6 +150,10 @@ class Engine:
             self._release_sources()
             return self.blank, self.blank, 1.0, 0.0, False
         ps = state["picture_sets"].get(settings["picture_set"])
+        if self._source_variant(ps["fit"] if ps else "fill"):
+            self.gallery_waiting = True
+            self.gallery_changed = now
+            self.recovery = None
         items = list(ps["items"]) if ps else []
         if ps:
             items += [
@@ -230,14 +237,17 @@ class Engine:
             self.clip_clock.reset()
         if upcoming["type"] == "clip" and upcoming["asset"] != current["asset"]:
             self.clip_positions[upcoming["asset"]] = 0.0
+        fit = ps["fit"] if ps else "fill"
         generation = self.media.request(
-            [current, upcoming], self.size, ps["fit"] if ps else "fill", self.clip_positions.copy()
+            [current, upcoming], self.size, fit, self.clip_positions.copy()
         )
         keep = {current["asset"], upcoming["asset"]}
         for key in list(self.textures):
             if key not in keep:
                 self.textures.pop(key)[1].close()
-        for key, (stamp, image) in self.media.ready.items():
+        for key, (stamp, image) in self.media.ready_for(
+            [current, upcoming], self.size, fit
+        ).items():
             if key not in keep:
                 continue
             previous = self.textures.get(key)
@@ -276,6 +286,16 @@ class Engine:
         if not self.gallery_waiting and settings["fade_seconds"] == 0:
             progress = 1.0
         return texture, old, progress, ps["amount"] if ps else 0.5, texture is not self.blank
+
+    def _source_variant(self, fit, *, fixed=False):
+        key = (self.size, fit, fixed)
+        if key != self.source_key:
+            for _, texture in self.textures.values():
+                texture.close()
+            self.textures.clear()
+            self.source_key = key
+            return True
+        return False
 
     def _release_sources(self):
         self.media.request([], self.size, "fill", {})

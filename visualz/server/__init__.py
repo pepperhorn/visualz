@@ -433,7 +433,7 @@ def create_app(store, telemetry=None, web_dir=None):
             )
         state = store.get()
         scene = state["scenes"].get(request.match_info["id"])
-        if scene is None and request.method == "GET":
+        if scene is None and request.method != "POST":
             raise web.HTTPNotFound(text="Unknown scene")
         elapsed = float(request.query.get("elapsed", "0"))
         if not math.isfinite(elapsed) or not 0 <= elapsed <= 86400:
@@ -445,16 +445,8 @@ def create_app(store, telemetry=None, web_dir=None):
             scene = validate("scene", body["scene"])
             if scene["id"] != request.match_info["id"]:
                 raise ValueError("Preview scene ID must match URL")
-        json.dumps(scene, allow_nan=False)
-        paths = scene_asset_paths(scene)
-        if scene.get("source_asset"):
-            paths.add(scene["source_asset"])
-        known = {asset["path"] for asset in state["assets"].values()}
-        if paths - known:
-            raise ValueError("Preview references unknown assets")
-        layers = scene.get("layers", [])
-        if len({layer["id"] for layer in layers}) != len(layers):
-            raise ValueError("Duplicate preview layer IDs")
+        candidate = {**state, "scenes": {**state["scenes"], scene["id"]: scene}}
+        store._validate(candidate, previous=state)
         state = deepcopy({key: state[key] for key in ("settings", "picture_sets", "now_playing")})
         state["overlays"] = {}
         state["settings"].update(
@@ -466,9 +458,10 @@ def create_app(store, telemetry=None, web_dir=None):
         )
         state["settings"]["modes"].update(deepcopy(scene["modes"]))
         validate("settings", state["settings"])
+        stage = store.runtime.status().get("stage", {})
         state["settings"]["hardware_profile"] = resolve_profile(
             state["settings"]["hardware_profile"],
-            store.runtime.status().get("stage", {}).get("hardware_profile"),
+            stage.get("hardware_profile"),
         )
         state["settings"]["blackout"]["enabled"] = False
         state["live_scene"] = dict(
@@ -478,7 +471,7 @@ def create_app(store, telemetry=None, web_dir=None):
         if scene_preview_busy:
             raise web.HTTPServiceUnavailable(text="Scene preview busy", headers={"Retry-After": "1"})
         scene_preview_busy = True
-        size = stage_size(state["settings"])
+        size = tuple(stage.get("resolution") or stage_size(state["settings"]))
         work = asyncio.create_task(asyncio.to_thread(render_scene, state, store.data_dir, elapsed, size))
 
         def preview_finished(task):

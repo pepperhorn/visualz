@@ -12,6 +12,7 @@ from visualz.overlay.layout import (
     text_image,
     expand_text,
     load_font,
+    text_layout,
 )
 from visualz.schema.profiles import profile_defaults
 
@@ -146,22 +147,17 @@ def still_image(data_dir, logo, cap):
 def credit_elements(layer, elapsed, size, variables, theme, data_dir, cached):
     block = layer["text"]
     lines = expand_text(block["text"], variables).split("\n")
-    stride = credit_stride(
-        data_dir,
-        block["font"],
-        block["size"],
-        block.get("weight", 400),
-        block.get("font_asset"),
-        block.get("padding", 0),
-        block.get("shadow_y", 0),
-    )
-    y = credits_y(layer, elapsed, size[1], stride * len(lines))
+    stride, heights = credit_measurements(data_dir, json.dumps(block, sort_keys=True), tuple(lines))
+    extent = max(index * stride + h for index, h in enumerate(heights))
+    y = credits_y(layer, elapsed, size[1], extent)
     if y is None:
         return
     # Rasterize only rows crossing the viewport, even for credits taller than a texture.
-    first = max(0, int((-y) // stride))
+    first = max(0, int((-y - max(heights)) // stride) + 1)
     last = min(len(lines), int((size[1] - y) // stride) + 1)
     for index in range(first, last):
+        if y + index * stride + heights[index] <= 0:
+            continue
         row = {**block, "text": lines[index]}
         key = ("scene-credit", repr(row), tuple(theme.items()))
         texture = cached(key, lambda: text_image(row, {}, theme, data_dir))
@@ -170,7 +166,18 @@ def credit_elements(layer, elapsed, size, variables, theme, data_dir, cached):
 
 
 @lru_cache(maxsize=128)
-def credit_stride(data_dir, family, size, weight, font_asset, padding, shadow_y):
-    block = dict(font=family, size=size, weight=weight, font_asset=font_asset)
-    ascent, descent = load_font(block, data_dir).getmetrics()
-    return max(1, ascent + descent + round(padding * 2) + abs(round(shadow_y)))
+def credit_measurements(data_dir, block_json, lines):
+    block = json.loads(block_json)
+    font = load_font(block, data_dir)
+    ascent, descent = font.getmetrics()
+    stride = max(
+        1,
+        ascent
+        + descent
+        + round(block.get("padding", 0) * 2)
+        + abs(round(block.get("shadow_y", 0))),
+    )
+    heights = tuple(
+        text_layout({**block, "text": line}, {}, data_dir, font)[3][1] for line in lines
+    )
+    return stride, heights

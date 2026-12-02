@@ -407,3 +407,128 @@ async def test_preview_fixed_image_and_generator_are_repeatable(api):
     assert first.status == second.status == 200
     assert await first.read() == await second.read()
     assert store.get()["scenes"]["act"]["background"]["type"] == "image"
+
+
+@pytest.mark.parametrize("playback", ["once", "loop"])
+def test_styled_credits_tail_and_gap(tmp_path, playback):
+    from visualz.overlay.scene import elements
+    from visualz.overlay.layout import text_image
+    from visualz.schema import defaults
+
+    theme = defaults()["settings"]["theme"]
+    block = dict(
+        text="Ágj",
+        position="top-left",
+        font="Poppins",
+        size=24,
+        colour="#ffffff",
+        background="#12345680",
+        outline="#ff0000",
+        outline_width=20,
+        padding=5,
+        shadow="#00ff00",
+        shadow_y=12,
+    )
+    height = text_image(block, {}, theme, tmp_path).height
+    layer = dict(
+        id="credit",
+        type="credits",
+        visible=True,
+        text=block,
+        speed=10,
+        playback=playback,
+        gap_seconds=3,
+    )
+
+    def draw(time):
+        result = Image.new("RGBA", (160, 96))
+        for image, point, _, _ in elements(
+            [layer],
+            {"credit": time},
+            result.size,
+            {},
+            theme,
+            tmp_path,
+            "low",
+            lambda key, make: make(),
+        ):
+            result.alpha_composite(image, point)
+        return result
+
+    # The row has crossed its font stride but still has visible outlined/shadowed pixels.
+    assert height > 57
+    assert draw((96 + 57) / 10).getbbox() is not None
+    end = (96 + height) / 10
+    assert draw(end - 0.2).getbbox() is not None
+    assert draw(end).getbbox() is None
+    assert draw(end + 2.9).getbbox() is None
+    if playback == "loop":
+        assert draw(end + 3 + 1).getbbox() is not None
+    else:
+        assert draw(end + 3 + 1).getbbox() is None
+
+
+async def test_draft_preview_reference_validation_matches_save_and_missing_head(api, monkeypatch):
+    from visualz.render import preview
+
+    client, store = api
+
+    def unexpected(*args):
+        pytest.fail("invalid references reached the renderer")
+
+    monkeypatch.setattr(preview, "render_scene", unexpected)
+    scene = dict(
+        id="draft", name="Draft", mode="gallery", modes={}, look=defaults()["settings"]["look"]
+    )
+    before = store.get()
+    for edit in ("palette", "picture_set"):
+        draft = copy.deepcopy(scene)
+        if edit == "palette":
+            draft["look"]["palette"] = "missing"
+        else:
+            draft["picture_set"] = "missing"
+        rendered = await client.post("/api/scenes/draft/preview", json={"scene": draft})
+        saved = await client.post("/api/scenes", json=draft)
+        assert rendered.status == saved.status == 400
+        assert (await rendered.json())["error"] == (await saved.json())["error"]
+        assert store.get() == before
+    assert (await client.head("/api/scenes/missing/preview")).status == 404
+
+
+async def test_preview_uses_running_output_geometry_with_letterbox_pixels(api):
+    client, store = api
+    scene = dict(
+        id="act",
+        name="Act",
+        mode="plasma",
+        modes={},
+        look=defaults()["settings"]["look"],
+        background=dict(type="solid", colour="#112233"),
+        layers=[],
+    )
+    scene["look"].update(style="none", colour_depth="full", dither=False)
+    await client.post("/api/scenes", json=scene)
+    before = store.get()
+    store.runtime.publish_status("stage", dict(resolution=[1024, 768]))
+    response = await client.get("/api/scenes/act/preview")
+    assert response.status == 200
+    image = Image.open(BytesIO(await response.read()))
+    assert image.size == (640, 360)
+    assert image.getpixel((79, 180)) == image.getpixel((560, 180)) == (0, 0, 0, 255)
+    assert image.getpixel((80, 180)) == image.getpixel((559, 180)) == (17, 34, 51, 255)
+    # Pixel-anchored text uses the real 1024x768 stage before thumbnail scaling.
+    scene["layers"] = [text_layer("none")]
+    scene["layers"][0]["timing"]["playback"] = "stay"
+    scene["layers"][0]["texts"][0].update(
+        position="top-left", x=512, y=384, colour="#ffffff", background="#ff0000", padding=10
+    )
+    response = await client.post("/api/scenes/act/preview", json={"scene": scene})
+    assert response.status == 200
+    edited = Image.open(BytesIO(await response.read()))
+    assert edited.getpixel((322, 182)) == (255, 0, 0, 255)
+    assert edited.getpixel((256, 192)) == (17, 34, 51, 255)
+    assert store.get() == before
+    store.runtime.publish_status("stage", dict(resolution=None))
+    response = await client.get("/api/scenes/act/preview")
+    fallback = Image.open(BytesIO(await response.read()))
+    assert fallback.getpixel((0, 180)) == (17, 34, 51, 255)
