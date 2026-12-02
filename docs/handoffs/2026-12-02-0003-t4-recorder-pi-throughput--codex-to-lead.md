@@ -7,9 +7,9 @@
 - **Dispatch:** [Pi throughput](2026-12-02-0003-t4-recorder-pi-throughput--lead-to-codex.md)
 - **Branch:** `orch/0003-t4-recorder-pi-throughput`
 - **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-789046c5-a3d55cae887a41b8`
-- **Base:** `1cd2fc4` · **Receiver ack:** `7f91a4a`
+- **Base:** `1cd2fc4` · **Receiver ack:** `7f91a4a` · **Implementation:** `6e2f550`
 - **Status:** closed · **Outcome:** done, off-device implementation; hardware qualification remains open
-- **PR:** draft URL supplied in the final task report (created after this document is committed)
+- **PR:** [#20](https://github.com/pepperhorn/visualz/pull/20) (draft)
 
 ## Goal and scope
 
