@@ -340,7 +340,7 @@
       </div>
       <p class="hint">
         Changes save automatically. Text supports {{band}}, {{song}} and your
-        own variables. Channels use zero-based numbers.
+        own variables.
       </p>
       <small id="editor-save-status" role="status">Changes saved</small>
       <div id="editor-notice" role="status" hidden></div>
@@ -1099,6 +1099,13 @@
           const type = Array.isArray(actual.type)
             ? actual.type.find((t) => t !== "null")
             : actual.type;
+          const channelOffset =
+            path.length === 3 &&
+            path[0] === "settings" &&
+            path[1] === "audio" &&
+            ["left_channel", "right_channel"].includes(path[2])
+              ? 1
+              : 0;
           const set = (value) => setField(path, value);
           if (type === "object" && actual.properties) {
             const box = el("fieldset");
@@ -1276,10 +1283,14 @@
             if (input.type === "checkbox") {
               input.checked = value;
               field.classList.add("check");
-            } else input.value = value ?? "";
-            if (actual.minimum !== undefined) input.min = actual.minimum;
-            if (actual.maximum !== undefined) input.max = actual.maximum;
+            } else
+              input.value = channelOffset ? value + channelOffset : (value ?? "");
+            if (actual.minimum !== undefined)
+              input.min = actual.minimum + channelOffset;
+            if (actual.maximum !== undefined)
+              input.max = actual.maximum + channelOffset;
             input.step = type === "integer" ? "1" : "any";
+            if (channelOffset) input.required = true;
             if (actual.pattern) input.pattern = actual.pattern;
             if (actual.maxLength) input.maxLength = actual.maxLength;
             input.onchange = run((event) => {
@@ -1297,7 +1308,7 @@
                 schema.anyOf.some((s) => s.type === "integer")
               )
                 v = Number(v);
-              return save(v, input);
+              return save(channelOffset ? v - channelOffset : v, input);
             });
           }
           input.oninput = (event) => {
@@ -1472,7 +1483,7 @@
             root.append(
               el(
                 "p",
-                "Channels are zero-based: 0 is input 1, 1 is input 2.",
+                "Channel numbers match mixer inputs: 1 is input 1, 2 is input 2.",
                 "hint",
               ),
             );

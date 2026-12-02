@@ -780,3 +780,76 @@ async def test_refresh_backoff_caps_resets_and_cancels_on_pagehide(api, phone):
     await page.evaluate(
         "window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))"
     )
+
+
+async def test_audio_channels_use_mixer_numbers_and_keep_stored_indexes(api, phone):
+    _, store = api
+    page = phone
+    store.runtime.publish_status(
+        "audio", {"devices": [{"id": "hw:Test", "name": "Test mixer", "channels": 32}]}
+    )
+    await page.get_by_role("button", name="Audio", exact=True).click()
+    left = page.get_by_label("Left channel", exact=True)
+    right = page.get_by_label("Right channel", exact=True)
+    await page.get_by_role("option", name="Test mixer · 32 channels", exact=True).wait_for(
+        state="attached"
+    )
+    assert await left.input_value() == "1"
+    assert await right.input_value() == "2"
+    for field in (left, right):
+        assert await field.get_attribute("min") == "1"
+        assert await field.get_attribute("max") == "256"
+        assert await field.get_attribute("step") == "1"
+    assert "zero-based" not in await page.locator("body").text_content()
+    patches = []
+
+    def track_patch(request):
+        if request.url.endswith("/api/state") and request.method == "PATCH":
+            patches.append(request)
+
+    page.on("request", track_patch)
+    await left.fill("")
+    await left.press("Tab")
+    await page.wait_for_function(
+        "document.querySelector('input[aria-label=\"Left channel\"]').value === '1'"
+    )
+    assert not patches
+    assert store.get()["settings"]["audio"]["left_channel"] == 0
+    page.remove_listener("request", track_patch)
+    # Unrelated audio numbers keep their schema values and limits.
+    gain = page.get_by_label("Gain", exact=True)
+    assert await gain.get_attribute("min") == "0"
+    assert await gain.get_attribute("max") == "32"
+    async with page.expect_response(
+        lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH"
+    ):
+        await page.get_by_label("Device", exact=True).select_option('"hw:Test"')
+    await saved(page)
+    for field, number, key in ((left, "32", "left_channel"), (right, "1", "right_channel")):
+        async with page.expect_response(
+            lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH"
+        ) as response:
+            await field.fill(number)
+            await field.press("Tab")
+        assert (await response.value).request.post_data_json == {
+            "settings": {"audio": {key: int(number) - 1}}
+        }
+        await saved(page)
+        assert store.get()["settings"]["audio"][key] == int(number) - 1
+        assert await field.input_value() == number
+    store.patch({"settings": {"audio": {"left_channel": 0, "right_channel": 31}}})
+    await page.wait_for_function(
+        "document.querySelector('input[aria-label=\"Left channel\"]').value === '1' && "
+        "document.querySelector('input[aria-label=\"Right channel\"]').value === '32'"
+    )
+    await page.get_by_role("button", name="Live", exact=True).click()
+    await page.get_by_role("button", name="Audio", exact=True).click()
+    assert await left.input_value() == "1"
+    assert await right.input_value() == "32"
+    await page.reload()
+    await page.get_by_text("● Connected", exact=True).wait_for()
+    await page.get_by_role("button", name="Audio", exact=True).click()
+    assert await left.input_value() == "1"
+    assert await right.input_value() == "32"
+    assert store.get()["settings"]["audio"]["left_channel"] == 0
+    assert store.get()["settings"]["audio"]["right_channel"] == 31
