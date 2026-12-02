@@ -8,7 +8,7 @@
 - Worktree: `/home/t3box/.t3/worktrees/visualz/t3-f2f72284-8b6dcfdb3d5df578`
 - Base: `9b07043`, includes renderer merge `d3594ef`; implementation commit `4e48568`.
 - Port: 5443; no development server left running.
-- PR: pending creation after final verification; final response and PR body identify delivery head.
+- PR: https://github.com/pepperhorn/visualz/pull/36; final response and PR body identify delivery head.
 - Status: ready for independent exact-head review; no Pi, merge, watch or children.
 
 ## Goal and scope
