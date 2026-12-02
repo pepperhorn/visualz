@@ -34,14 +34,15 @@ Base URL is the separate recorder origin, normally port **5212**. No CORS config
 
 - `GET /api/status` returns a full snapshot.
 - `POST /api/record` accepts JSON `{"channels":[1,3,18],"bit_depth":24,"gig_name":"Rehearsal"}`. Omitted channels means all available channels; depth defaults to 24 and name to blank. Channels must be a nonempty, unique list of integers in `1..channel_count`. Selection/depth remain fixed for the take; include checkboxes should be editable before Record. Blank name omits the gig prefix. Slashes and unsafe name characters become underscores; collisions receive numeric suffixes.
-- `POST /api/pause`, `/api/resume`, `/api/stop` accept empty bodies or `{}`. Pause is valid while recording, Resume while paused, Stop while recording/paused/error. Stop drains queued audio and completes the headers before responding. The frontend owns Stop confirmation.
+- `POST /api/pause`, `/api/resume`, `/api/stop` accept empty bodies, `{}`, or `{"expected_take":"TAKE-BASENAME"}`. When supplied, the take must match under the transition lock; mismatches return HTTP 409 `{"error":"The take changed; refresh status before controlling it"}` without a transition. Pause is valid while recording, Resume while paused, Stop while recording/paused/error. Stop drains queued audio and completes the headers before responding. The frontend owns Stop confirmation.
 - Successful POSTs return HTTP 200 with the complete status snapshot. Validation, invalid transitions and Record/Stop filesystem failures return HTTP 400 `{"error":"reason"}`. Background failures appear as `state:"error"` and a non-null `error` in snapshots. Unknown action URLs return 404.
-- `GET /ws` upgrades to a read-only WebSocket. It sends full snapshots about every 100 ms with an added `"type":"status"`. Commands use HTTP. Every client receives the same service state. Reconnect by fetching status/opening another socket; no sequence/replay protocol is needed.
+- `GET /ws` upgrades to a read-only WebSocket. It sends full snapshots about every 100 ms with an added `"type":"status"`. Commands use HTTP. Every client receives the same service state. Reconnect by fetching status/opening another socket; snapshots carry a shared, strictly increasing `sequence` generated when each snapshot is built under the recorder state lock. The frontend compares HTTP and WS sequences within its current connection generation and resets its ordering baseline on reconnect.
 
 Snapshot fields:
 
 | Field | Meaning |
 |---|---|
+| `sequence` | positive integer, strictly increasing across all GET/POST/WS snapshots for the service lifetime |
 | `state` | `idle`, `recording`, `paused`, `stopping`, `error` |
 | `error` | null or human-readable failure; persists after failed take until successful Record |
 | `take` | most recent take folder basename, initially null |
@@ -144,3 +145,30 @@ passed
 ```
 
 The warning remains pygame's existing pkg_resources deprecation. Bookworm verification used the actual extracted Debian 0.8.4 Python extension, not a mock. `orch-deslop` reviewed the owned diff and prose, kept the failure-handling guards needed by these regressions, and formatted owned Python files before the final full and Bookworm reruns. `git diff --check` passed. The branch still changes only T1's recorder package, recorder tests and task handoffs.
+
+## Review round 2: recovery and shared transport
+
+Acknowledged [review 6146137271](https://github.com/pepperhorn/visualz/pull/17#pullrequestreview-6146137271) and the lead's exact contract at `fa88b5ea243983044fe1e808042297fd2e5bb2d5:docs/handoffs/2026-12-02-0003-t1-t3-transport-and-recovery--lead-to-codex.md`. This round changes only recorder code/tests and this return; T3's files remain untouched.
+
+- Recovery validates the take directory, committed metadata and every WAV against the authorized parent's kernel mount ID and `st_dev`. Metadata/WAVs must be regular files; nested mounts and file bind mounts are refused. All WAVs are opened and validated before any repair. The exact validated descriptors remain open and are used for header updates/truncation, so path replacement cannot redirect mutation. Recording creation/checkpointing also validates its take/artifact descriptors; temporary metadata is validated before truncation.
+- Recovery validates the complete audio layout before mutation: object metadata, integer depth 16/24, integer sample rate 1–384000, integer frames 0–2^63−1, nonempty unique integer channel IDs 1–256, and consecutive segments numbered from 1 with strictly increasing integer offsets starting at zero and ending no later than declared frames. Adjacent offsets and the final frame count define all segment lengths; each payload must fit the recorder's 1,000,000,000-byte limit and the actual file. A final empty segment is allowed, including an initially empty take. Preflight refusal for invalid layout, undersized audio or an unauthorized descriptor leaves every WAV unchanged. Missing/invalid metadata still requires manual salvage.
+- A shared header helper completes positive short positional writes while advancing offsets. Zero/negative progress or an OS error fails the checkpoint/repair. Checkpoint metadata is not published until all full headers are synced. Recovery truncates a WAV only after its complete header write. An I/O failure during repair can leave some headers patched; the committed metadata remains authoritative and the command can be rerun. This does not claim filesystem-wide atomic repair across multiple files.
+- Full status snapshots now include positive integer `sequence`, generated under the state lock on every snapshot build. The sequence increases across HTTP, WS, callers, and takes until service restart. Clients compare it only within a connection generation and reset their baseline on reconnect; socket arrival order is not freshness evidence.
+- Pause/Resume/Stop optionally accept `expected_take`. The equality check and transition share the state lock; Stop also holds the operation lock that serializes Record/Stop. A stale take returns HTTP 409 with a readable JSON `error` before changing transport state or enqueueing work. Legacy empty-body/`{}` clients still work. Record does not accept this option. All routes and existing CLI flags, including UUID pinning, remain unchanged.
+
+New regressions cover descriptor mount/device/type refusal with no WAV mutation; retaining the same validated FDs through path replacement; invalid depths, rates, frames, channels and segment layouts; valid segmented recovery; short/no-progress/failed header writes; partial progress followed by no progress; increasing sequences across concurrent callers/takes; and shared GET/POST/WS ordering with stale Pause/Resume/Stop rejection and legacy transport success. Earlier USB, low-space, interruption, backlog, capture barrier and shutdown regressions still run.
+
+### Round 2 verified implementation head and output
+
+**Verified implementation head:** `cbcc506e27483ce1799c769ee0994b536af7df28`. The next commit updates only this return; the final branch head is reported on the PR and in the implementation response.
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+PYTHONPATH=/tmp/visualz-t6-playwright xvfb-run -a .venv/bin/python -m pytest
+339 passed, 1 warning in 53.49s
+VISUALZ_BOOKWORM_ALSA_DIR=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages .venv/bin/pytest tests/recorder tests/audio/test_bookworm_compatibility.py -q
+70 passed in 1.39s
+```
+
+Both CLI help commands and `git diff --check` passed. The warning is the existing pygame/pkg_resources deprecation. Actual extracted Debian Bookworm 0.8.4 binding verification includes the original compatibility subprocess, not just a mocked adapter. `orch-deslop` reviewed the owned code/prose, replaced path reopening with retained descriptors, and formatted owned files before these final reruns. No Pi, deploy, merge, watch, sibling edits or child work occurred. Operator recovery still requires a stopped recorder and a copy of the take; preflight refusals cause no WAV changes, while an I/O failure after repair begins requires rerunning against the same committed checkpoint.
