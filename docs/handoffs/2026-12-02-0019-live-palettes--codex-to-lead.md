@@ -6,7 +6,7 @@
 - **Branch:** `orch/0019-live-palettes`
 - **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-9540d0ec-5169689bf2b81e18`
 - **Base:** `b15a981` · **Port:** 5390 (no persistent server)
-- **PR:** pending · **Status:** open
+- **PR:** https://github.com/pepperhorn/visualz/pull/25 · **Status:** ready for review
 
 ## Goal and outcome
 
