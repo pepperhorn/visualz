@@ -34,7 +34,7 @@ Base URL is the separate recorder origin, normally port **5212**. No CORS config
 
 - `GET /api/status` returns a full snapshot.
 - `POST /api/record` accepts JSON `{"channels":[1,3,18],"bit_depth":24,"gig_name":"Rehearsal"}`. Omitted channels means all available channels; depth defaults to 24 and name to blank. Channels must be a nonempty, unique list of integers in `1..channel_count`. Selection/depth remain fixed for the take; include checkboxes should be editable before Record. Blank name omits the gig prefix. Slashes and unsafe name characters become underscores; collisions receive numeric suffixes.
-- `POST /api/pause`, `/api/resume`, `/api/stop` accept empty bodies, `{}`, or `{"expected_take":"TAKE-BASENAME"}`. When supplied, the take must match under the transition lock; mismatches return HTTP 409 `{"error":"The take changed; refresh status before controlling it"}` without a transition. Pause is valid while recording, Resume while paused, Stop while recording/paused/error. Stop drains queued audio and completes the headers before responding. The frontend owns Stop confirmation.
+- `POST /api/pause`, `/api/resume`, `/api/stop` accept empty bodies, `{}`, or `{"expected_take":"OPAQUE-TAKE-UUID"}`. When supplied, the value must match `take_id` under the transition lock; mismatches return HTTP 409 `{"error":"The take changed; refresh status before controlling it"}` without a transition. Pause is valid while recording, Resume while paused, Stop while recording/paused/error. Stop drains queued audio and completes the headers before responding. The frontend owns Stop confirmation.
 - Successful POSTs return HTTP 200 with the complete status snapshot. Validation, invalid transitions and Record/Stop filesystem failures return HTTP 400 `{"error":"reason"}`. Background failures appear as `state:"error"` and a non-null `error` in snapshots. Unknown action URLs return 404.
 - `GET /ws` upgrades to a read-only WebSocket. It sends full snapshots about every 100 ms with an added `"type":"status"`. Commands use HTTP. Every client receives the same service state. Reconnect by fetching status/opening another socket; snapshots carry a shared, strictly increasing `sequence` generated when each snapshot is built under the recorder state lock. The frontend compares HTTP and WS sequences within its current connection generation and resets its ordering baseline on reconnect.
 
@@ -45,7 +45,8 @@ Snapshot fields:
 | `sequence` | positive integer, strictly increasing across all GET/POST/WS snapshots for the service lifetime |
 | `state` | `idle`, `recording`, `paused`, `stopping`, `error` |
 | `error` | null or human-readable failure; persists after failed take until successful Record |
-| `take` | most recent take folder basename, initially null |
+| `take` | most recent published take folder basename for display, initially null |
+| `take_id` | opaque UUID for that published take, initially null; use this value in `expected_take`, never the display basename |
 | `rate`, `channel_count` | actual capture sample rate and full USB width |
 | `channels`, `bit_depth` | selected original one-based channels and selected WAV depth; initial selection is all |
 | `frames`, `elapsed` | recorded timeline including silence gaps, excluding pause; elapsed is frames/rate in seconds |
@@ -172,3 +173,30 @@ VISUALZ_BOOKWORM_ALSA_DIR=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/di
 ```
 
 Both CLI help commands and `git diff --check` passed. The warning is the existing pygame/pkg_resources deprecation. Actual extracted Debian Bookworm 0.8.4 binding verification includes the original compatibility subprocess, not just a mocked adapter. `orch-deslop` reviewed the owned code/prose, replaced path reopening with retained descriptors, and formatted owned files before these final reruns. No Pi, deploy, merge, watch, sibling edits or child work occurred. Operator recovery still requires a stopped recorder and a copy of the take; preflight refusals cause no WAV changes, while an I/O failure after repair begins requires rerunning against the same committed checkpoint.
+
+## Review round 3: stable take identity, atomic arming and aliases
+
+Acknowledged [review 6146285323](https://github.com/pepperhorn/visualz/pull/17#pullrequestreview-6146285323) and the shared addendum at `e91f9f19493bba9564b02d165b95ee44e0846dc6:docs/handoffs/2026-12-02-0003-t1-t3-stable-take-id--lead-to-codex.md`. This section supersedes the earlier basename interpretation of `expected_take`; the canonical contract above is updated too.
+
+- Every full GET/POST/WS snapshot now includes `take_id`: null before any successfully published take, then a fresh UUIDv4 string. `take` remains the friendly folder basename and may be reused after a folder is moved and the local timestamp repeats. `take_id` remains visible after Stop and changes only when a replacement is successfully published. The same ID is stored in the take's metadata.
+- Guarded Pause/Resume/Stop requests use `{"expected_take":"<take_id UUID>"}`. Basenames are not accepted as substitute identities. An old ID returns HTTP 409 without affecting a replacement even when both takes have the identical display basename. Legacy empty bodies/`{}` remain supported. Routes, CLI and sequence semantics remain unchanged.
+- The writer returns the prepared basename and UUID through its command result and does not publish new take state or clear the previous error. Record publishes basename, ID, selection, depth, counters, error and transport state in a single state-lock acquisition after arming succeeds. An internal failure revision detects new errors during arming without clearing a previous error early. Capture failure still fails Record and finalizes the prepared take; cleanup of an unpublished take cannot overwrite the previous take's written-frame counter.
+- During arming, snapshots show the previous complete published take and error with newer sequences. A Stop based on that snapshot waits behind Record's operation lock, then rejects the old UUID after the new take is published. The new recording remains active. Meter telemetry may continue for the capture device independently of the take.
+- Recovery requires single-link WAVs and distinct `(st_dev, st_ino)` identities for all targets during preflight. Segment aliases, channel aliases, hardlinks outside the take and repeated descriptors are refused before any WAV is modified. Make an independent copy for repair; an archive restored as hardlinks requires manual inspection/copying before automatic recovery. Previously tested mount/layout, short-write, interrupted-checkpoint and segmented-recovery behavior remains.
+
+Deterministic tests freeze the local clock and cover both retaining and moving the old take folder, compare actual Recorder/aiohttp HTTP and WS snapshots, prove delayed old-ID Stop and basename controls are rejected, and verify the correct new-ID Stop succeeds. Two arming barriers (drive opening and completed preparation before publication) verify the old selection, eight recorded frames, error, name and UUID remain together. A waiting HTTP Stop then returns 409 after atomic publication. Recovery tests assert byte-for-byte preservation for hardlinked segments, channels, external links and duplicate descriptors with single-link files. No T3, install or other sibling files were edited.
+
+### Round 3 verified implementation head and output
+
+**Verified implementation head:** `ab2833d3a7b640335813d0d5efe8197295df9bfc`. The following commit updates only this return; the final pushed branch head is reported in the implementation response and PR comment.
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+PYTHONPATH=/tmp/visualz-t6-playwright xvfb-run -a .venv/bin/python -m pytest
+346 passed, 1 warning in 51.23s
+VISUALZ_BOOKWORM_ALSA_DIR=/tmp/visualz-bookworm-review.nkbmUI/usr/lib/python3/dist-packages .venv/bin/pytest tests/recorder tests/audio/test_bookworm_compatibility.py -q
+77 passed in 1.42s
+```
+
+Both CLI help commands and `git diff --check` passed. The single warning remains pygame's existing pkg_resources deprecation. The Bookworm path contains the actual extracted Debian 0.8.4 extension and exercises the compatibility subprocess. `orch-deslop` reviewed the owned diff/prose and formatting before the final full and Bookworm runs; no additional cleanup was needed. The actual aiohttp API and WS were compared with the real Recorder and a test-only mounted-drive adapter, without a fake transport service. Physical X32/XR18, USB removal and throughput tests remain pending. No Pi, merge, watch, sibling edits or child work occurred.
