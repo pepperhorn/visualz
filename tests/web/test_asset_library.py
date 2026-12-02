@@ -241,3 +241,70 @@ async def test_still_logo_names_are_plain_text_and_loops_stay_unpreviewed(api, a
         "#11aaccff"
     )
     assert store.get()["overlays"]["lower-third"]["logo"]["asset"] == asset["path"]
+
+
+async def test_two_client_asset_deletion_keeps_surviving_draft_focused(api, asset_phone):
+    from playwright.async_api import expect
+
+    page = asset_phone
+    store = api[1]
+    image = BytesIO()
+    Image.new("RGB", (32, 24), "red").save(image, "PNG")
+    for filename in ("preceding.png", "surviving.png"):
+        await page.get_by_label("Upload image", exact=True).set_input_files(
+            {"name": filename, "mimeType": "image/png", "buffer": image.getvalue()}
+        )
+        await page.get_by_role("heading", name=filename, exact=True).wait_for()
+    preceding, surviving = store.get()["assets"].values()
+    other_context = await page.context.browser.new_context(
+        viewport={"width": 360, "height": 640}, has_touch=True
+    )
+    other = await other_context.new_page()
+    await other.goto(str(api[0].make_url("/control")))
+    await other.get_by_text("● Connected", exact=True).wait_for()
+    await other.get_by_role("button", name="Assets", exact=True).click()
+    row = page.locator(f'.asset-entry[data-key="{surviving["id"]}"]')
+    name = row.get_by_label("Display name", exact=True)
+    await name.fill("Still typing")
+    await name.evaluate("n => window.survivingName = n")
+    requests = []
+    page.on("request", lambda r: requests.append(r) if r.method == "PATCH" else None)
+
+    await other.get_by_label("Upload image", exact=True).set_input_files(
+        {"name": "following.png", "mimeType": "image/png", "buffer": image.getvalue()}
+    )
+    await expect(page.locator(".asset-entry")).to_have_count(3)
+    assert await name.evaluate("n => n === window.survivingName && n === document.activeElement")
+
+    for asset in (
+        preceding,
+        next(a for a in store.get()["assets"].values() if a["name"] == "following.png"),
+    ):
+        other.once("dialog", lambda d: d.accept())
+        async with other.expect_response(
+            lambda r: r.url.endswith("/api/assets/" + asset["id"]) and r.request.method == "DELETE"
+        ) as response:
+            await (
+                other.locator(f'.asset-entry[data-key="{asset["id"]}"]')
+                .get_by_role("button", name="Delete asset", exact=True)
+                .click()
+            )
+        assert (await response.value).status == 200
+        await expect(page.locator(f'.asset-entry[data-key="{asset["id"]}"]')).to_have_count(0)
+        assert await name.evaluate(
+            "n => n === window.survivingName && n === document.activeElement"
+        )
+        await expect(name).to_have_value("Still typing")
+        await page.wait_for_timeout(200)
+        assert not requests
+        assert store.get()["assets"][surviving["id"]] == surviving
+
+    async with page.expect_response(
+        lambda r: r.url.endswith("/api/assets/" + surviving["id"]) and r.request.method == "PATCH"
+    ) as response:
+        await name.press("Tab")
+    assert (await response.value).status == 200
+    assert len(requests) == 1
+    await expect(other.get_by_label("Display name", exact=True)).to_have_value("Still typing")
+    assert store.get()["assets"][surviving["id"]] == {**surviving, "display_name": "Still typing"}
+    await other_context.close()

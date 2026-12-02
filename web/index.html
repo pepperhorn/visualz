@@ -2228,6 +2228,9 @@
             collectionList(root, "scenes");
           }
           if (page === "Assets") {
+            // Remove vanished rows before reconciliation can move a surviving input.
+            for (const row of $("main").querySelectorAll(".asset-entry"))
+              if (!Object.hasOwn(state.assets, row.dataset.key)) row.remove();
             const uploads = card("Upload media", root);
             uploads.append(
               el(

@@ -93,3 +93,24 @@ Review: https://github.com/pepperhorn/visualz/pull/27#pullrequestreview-61502064
   xvfb-run -a .venv/bin/pytest: 526 passed, 1 warning in 197.53s (0:03:17)
   ```
   No skips. Final exact head is reported in the agent return. Only this task's UI, browser tests and return handoff changed in this round. No Pi, merge, watch or child work.
+
+## Review fix round 2
+
+Review: https://github.com/pepperhorn/visualz/pull/27#pullrequestreview-6150414851 on head `29d815f`.
+
+- Reproduced focus loss when a second browser client deleted the asset preceding a focused name input. The keyed row survived, but the shared reconciler moved it before removing the obsolete row, which blurred the input and committed its draft.
+- The Assets render path now removes vanished asset rows before reconciliation. Remaining rows already occupy their intended positions, so their inputs stay attached and focused. The shared reconciler is unchanged.
+- Added a Chromium regression with two independent browser contexts and real upload/delete controls. The second client uploads a following asset and deletes the preceding and following assets. After each update, the first client retains the same input node, focus and draft text with zero PATCHes and unchanged stored metadata. Intentional Tab produces exactly one PATCH and updates the second client.
+- Focused Chromium suite: 6 passed in 13.75s. The new regression failed against the previous head at the focus assertion.
+- No changes to file identity, references, reconversion, schema, backup or rollback requirements. HTML/schema must ship together, and older code requires restoration of a separate pre-upgrade data copy.
+- Full verification before orch-deslop: 527 passed, 1 existing pygame warning in 198.19s.
+- Orch-deslop reviewed the code and prose; no additional cleanup was needed.
+- Final verification rerun:
+  ```text
+  git diff --check: clean
+  git diff --check main...HEAD: clean
+  ruff check: All checks passed!
+  xvfb-run -a .venv/bin/pytest: 527 passed, 1 warning in 197.87s (0:03:17)
+  ```
+  No skips. Final exact head is reported in the agent return.
+- No Pi, merge, watch or child work.
