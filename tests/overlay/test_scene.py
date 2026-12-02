@@ -532,3 +532,164 @@ async def test_preview_uses_running_output_geometry_with_letterbox_pixels(api):
     response = await client.get("/api/scenes/act/preview")
     fallback = Image.open(BytesIO(await response.read()))
     assert fallback.getpixel((0, 180)) == (17, 34, 51, 255)
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires GL display")
+def test_standalone_logo_survives_scene_cache_pressure(tmp_path, monkeypatch):
+    import json
+
+    context = Context((128, 96), window=True)
+    overlay = Overlay(context, tmp_path)
+    state = defaults()
+    state["settings"]["hardware_profile"] = "high"
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    colours = ["#ff0000", "#00ff00", "#0000ff"]
+    for index, colour in enumerate(colours):
+        Image.new("RGBA", (512, 512), colour).save(assets / f"frame{index}.png")
+    (assets / "loop.json").write_text(
+        json.dumps(dict(fps=1, duration=3, frames=[f"frame{i}.png" for i in range(3)]))
+    )
+    state["active_overlay"] = "logo-bug"
+    template = state["overlays"]["logo-bug"]
+    template["texts"] = []
+    template["animation"].update(enter="cut", leave="cut")
+    template["logo"] = dict(
+        asset="assets/loop.json", size=512, corner="top-left", margin=0, opacity=1
+    )
+    for index in range(31):
+        Image.new("RGBA", (512, 512), "#000000").save(assets / f"scene{index}.png")
+    state["live_scene"]["layers"] = [
+        dict(
+            id=f"image-{i}",
+            type="image",
+            visible=True,
+            image=dict(
+                asset=f"assets/scene{i}.png", size=512, corner="bottom-right", margin=0, opacity=1
+            ),
+        )
+        for i in range(31)
+    ]
+    returned, drawn = [], []
+    real_logo, real_draw = overlay._logo, overlay._draw
+
+    def observed_logo(*args):
+        texture = real_logo(*args)
+        returned.append(texture)
+        return texture
+
+    def checked_draw(texture, *args, **kwargs):
+        if returned and texture is returned[-1]:
+            assert api().glIsTexture(texture.id), "current logo was evicted before draw"
+            real_draw(texture, *args, **kwargs)
+            assert api().glIsTexture(texture.id), "current logo was evicted during draw"
+            drawn.append(texture.id)
+        else:
+            real_draw(texture, *args, **kwargs)
+        assert sum(t.size[0] * t.size[1] * 4 for t in overlay.cache.values()) <= 32 * 1024 * 1024
+
+    monkeypatch.setattr(overlay, "_logo", observed_logo)
+    monkeypatch.setattr(overlay, "_draw", checked_draw)
+    try:
+        for time in range(6):
+            gl = api()
+            gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+            gl.glViewport(0, 0, *context.size)
+            gl.glClearColor(0, 0, 0, 1)
+            gl.glClear(gl.GL_COLOR_BUFFER_BIT)
+            overlay.draw(state, time)
+            actual = pixels(context.size)
+            expected = Image.new("RGBA", (1, 1), colours[time % 3]).getpixel((0, 0))
+            assert tuple(actual[50, 50]) == expected
+            assert gl.glGetError() == 0
+        assert len(drawn) == 6
+    finally:
+        overlay.close()
+        context.close()
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="requires GL display")
+@pytest.mark.parametrize(
+    "mode,explicit", [("kaleido", False), ("kaleido", True), ("gallery", False)]
+)
+async def test_preview_initial_source_matches_stage_and_endpoint_pixels(api, mode, explicit):
+    import asyncio
+    from aiohttp import FormData
+
+    client, store = api
+    image = BytesIO()
+    Image.new("RGB", (32, 32), "#115533").save(image, "PNG")
+    data = FormData()
+    data.add_field("file", image.getvalue(), filename="source.png", content_type="image/png")
+    asset = (await (await client.post("/api/assets?kind=image", data=data)).json())["path"]
+    ps = dict(
+        id="pictures",
+        name="Pictures",
+        items=[dict(asset=asset, type="picture")],
+        order="sequential",
+        fit="fill",
+        transition="flow-warp",
+        trigger="manual",
+        interval=10,
+        amount=0,
+        camera=dict(
+            enabled=False,
+            device=None,
+            interval=5,
+            keep_count=2,
+            save=False,
+            mirror=False,
+            rotation=0,
+            brightness=0,
+        ),
+    )
+    assert (await client.post("/api/picture_sets", json=ps)).status == 201
+    look = defaults()["settings"]["look"]
+    look.update(style="none", colour_depth="full", dither=False, speed=0)
+    scene = dict(
+        id="act",
+        name="Act",
+        mode=mode,
+        modes={},
+        look=look,
+        layers=[],
+        background=dict(type="generator"),
+        picture_set="pictures",
+        source_asset=asset if explicit else None,
+    )
+    assert (await client.post("/api/scenes", json=scene)).status == 201
+    assert (
+        await client.patch(
+            "/api/state",
+            json={
+                "settings": dict(
+                    hardware_profile="low",
+                    fade_seconds=0,
+                    stage=dict(width=640, height=360, render_width=160, render_height=96),
+                )
+            },
+        )
+    ).status == 200
+    assert (await client.post("/api/scenes/act/live")).status == 200
+    before = store.get()
+    context = Context((640, 360), window=True)
+    engine = Engine(context, store, None, Worker(store))
+    try:
+        deadline = asyncio.get_running_loop().time() + 3
+        while True:
+            engine.draw(before, neutral(), 0)
+            if not engine.gallery_waiting:
+                break
+            assert asyncio.get_running_loop().time() < deadline
+            await asyncio.sleep(0.01)
+        expected = pixels(context.size)
+        assert tuple(expected[180, 320]) == (17, 85, 51, 255)
+        for _ in range(2):
+            response = await client.get("/api/scenes/act/preview?elapsed=0")
+            assert response.status == 200
+            actual = np.asarray(Image.open(BytesIO(await response.read())))
+            assert np.max(np.abs(expected.astype(int) - actual.astype(int))) <= 1
+        assert store.get() == before
+    finally:
+        engine.close()
+        context.close()

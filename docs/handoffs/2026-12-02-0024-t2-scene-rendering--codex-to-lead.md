@@ -30,7 +30,7 @@ Text entry/exit independently support cut, fade, four slide directions and scale
 
 Credits move upward at output pixels/second. Line spacing uses the styled font stride; traversal height is the maximum row offset plus that row's measured drawable height, including outline, shadow and padding. Culling includes any row whose measured drawable extent intersects the viewport. Each visible row uses the shared styled text rasterizer. Only rows crossing the viewport are rasterized, so credits can exceed the maximum texture height without cutting off later rows. Once disappears after traversal; loop adds a hidden gap. Position selects horizontal anchoring/x offset; scrolling owns y. Text expansion keeps the existing 4096-character bound and per-row rasterizer glyph/texture bounds. Still-image layers cap uploaded texture detail to the selected profile but retain configured display size. A copied animated-logo manifest becomes its first still frame.
 
-Standalone overlays remain above scene layers, including explicit empty stacks. Null stacks preserve legacy composition. Overlay-inclusive Blackout covers both, while background-only Blackout preserves overlays. Resize recreates the overlay surface and drops any incompatible frozen legacy surface. Element textures retain at most 32 MiB, independent of layer count; no layer-count cap is added. This bounds memory, not frame time: stacks exceeding the working set can rerasterize each frame.
+Standalone overlays remain above scene layers, including explicit empty stacks. Null stacks preserve legacy composition. Overlay-inclusive Blackout covers both, while background-only Blackout preserves overlays. Resize recreates the overlay surface and drops any incompatible frozen legacy surface. Standalone animated logos prefetch the successor before acquiring the current frame, so cache eviction cannot invalidate the frame returned for immediate draw. Element textures retain at most 32 MiB, independent of layer count; no layer-count cap is added. This bounds memory, not frame time: stacks exceeding the working set can rerasterize each frame.
 
 ## T3 preview wire contract
 
@@ -89,7 +89,7 @@ Errors: invalid JSON/document, ID mismatch, nonfinite elapsed/content, duplicate
 
 An isolated EGL pbuffer subprocess reuses Engine and Overlay without creating a Store or touching the live SDL context. No dependency was added; libEGL is part of the existing GLES platform. EGL tries the native default display then Mesa surfaceless. Host Mesa works with and without Xvfb; native Pi offscreen-context availability, throughput and USB capture coexistence require the lead's separately approved qualification. Failure is explicit 503, never a synthetic successful frame.
 
-Previews use neutral audio, no camera capture, no boot address/standalone overlay and ignore Blackout to keep editing usable. Generator time is deterministic; preview does not reproduce the stage's audio, beat history, feedback textures or gallery transport position. Gallery/kaleido source previews prepare their initial saved source (up to five seconds) rather than racing a decoder and returning black. Scene animation parity is tested at equal logical output size and elapsed times; scaled thumbnails can naturally round differently from full output. Solid backgrounds are opaque output; RGBA colours use RGB before the look pass.
+Previews use neutral audio, no camera capture, no boot address/standalone overlay and ignore Blackout to keep editing usable. Generator time is deterministic; preview does not reproduce the stage's audio, beat history, feedback textures or gallery transport position. Gallery and Kaleido preview readiness uses the same source selection as stage. Kaleido prefers an explicit `source_asset`; with null/no explicit source it uses the selected picture set’s initial item. Preview waits up to five seconds for the selected source. With neither source nor saved picture-set items, the existing procedural fallback remains. Camera capture/photos remain excluded from preview. Scene animation parity is tested at equal logical output size and elapsed times; scaled thumbnails can naturally round differently from full output. Solid backgrounds are opaque output; RGBA colours use RGB before the look pass.
 
 No open scope questions. Lead next action: fresh independent exact-head review, then T3. Practical stack depth, Pi frame time and preview performance remain hardware qualification work, not claimed by these host tests.
 
@@ -164,3 +164,30 @@ passed
 No skipped tests; full Chromium browser coverage ran. The only warning remains pygame/pkg_resources deprecation.
 
 Review-round orch-deslop: removed the redundant variant check and replaced duplicated preview reference validation with the Store validator. Reviewed code/tests and updated the current wire contract above; retained shared measurement and decoder helpers instead of parallel rules. Ruff, diff, forced GLES and full Chromium/Xvfb passed again on the final diff. No dependencies, editor, schema or Store implementation changed.
+
+
+## Review round 2
+
+[Exact-head review](https://github.com/pepperhorn/visualz/pull/32#pullrequestreview-6160443596) identified two adjacent P2 regressions on `a0c1064c708aadc939f9070929618a44c33940b7`. Both reproduce before the fixes:
+
+1. A three-frame standalone 512×512 animated logo lost its current GPU texture before draw under a 31-image scene cache. `_logo` now prefetches the successor first and acquires the current frame last; no cache allocation occurs between returning that texture and its draw. The retained 32 MiB byte budget is unchanged. A forced GLES regression runs six frames through two loops with 31 distinct 512×512 scene images, checks `glIsTexture` before and after each standalone draw, asserts the red/green/blue framebuffer pixels and checks retained cache bytes on every element draw.
+2. Kaleido preview skipped waiting for a picture-set fallback when `source_asset` was null. Stage and preview now share Engine’s source selection helper, including explicit Kaleido asset precedence and picture-set fallback. The existing `_gallery` decode/readiness path remains shared. The endpoint regression recalls a saved scene, waits for the actual stage decode, and compares two HTTP preview PNGs to all stage pixels within one channel value. Parameter cases cover Kaleido picture-set fallback, explicit Kaleido source and Gallery; the decoded source center is `(17, 85, 51, 255)`. Explicit-source and Gallery controls passed before the fix; fallback failed before and passes after. The preview leaves saved/live state unchanged.
+
+R1 decoder request keys/cache cleanup, credits measurements/gaps, draft reference validation/HEAD and live output geometry remain covered by the full and forced GLES suites. Only existing T2 renderer/overlay/preview/test files and this handoff changed. No API shape, dependency, editor, Store, schema, Pi, merge, watch or child work.
+
+Pre-cleanup verification: Ruff and diff checks passed; full software-GL Chromium/Xvfb passed 629 tests with no skips (339.58s); forced software GLES 2.0 render/overlay passed 150 tests (54.36s). Only the existing pygame/pkg_resources deprecation warning.
+
+R2 orch-deslop reviewed the code diff, regressions, return contract and PR prose. Removed the redundant current-frame temporary and the independent preview source predicate. Kept the shared source selector and bounded FIFO cache policy; no additional cleanup edits were needed. Final verification passed again after that review:
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+LIBGL_ALWAYS_SOFTWARE=1 MESA_GLES_VERSION_OVERRIDE=2.0 xvfb-run -a .venv/bin/pytest -q tests/render tests/overlay
+150 passed, 1 warning in 48.44s
+LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a .venv/bin/pytest -q
+629 passed, 1 warning in 325.17s (0:05:25)
+git diff --check
+passed
+```
+
+No skipped tests. Full Chromium coverage ran. Only the existing pygame/pkg_resources deprecation warning. Delivery head is the PR head reported with this return; the same draft awaits a fresh independent review.

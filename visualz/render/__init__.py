@@ -124,6 +124,20 @@ class Engine:
             ),
         )
 
+    def _source_items(self, state, media_mode):
+        settings = state["settings"]
+        ps = state["picture_sets"].get(settings["picture_set"])
+        items = list(ps["items"]) if ps else []
+        if ps:
+            items += [
+                dict(asset=key, type="camera", image=image)
+                for key, image in self.camera.photos(ps["id"])
+            ]
+        if media_mode == "kaleido" and settings["source_asset"]:
+            path = settings["source_asset"]
+            items = [dict(asset=path, type="clip" if path.endswith(".mp4") else "picture")]
+        return ps, items
+
     def _gallery(self, state, audio, now, media_mode="gallery"):
         settings = state["settings"]
         background = state.get("live_scene", {}).get("background") or {}
@@ -149,20 +163,11 @@ class Engine:
         if media_mode is None or background.get("type") == "solid":
             self._release_sources()
             return self.blank, self.blank, 1.0, 0.0, False
-        ps = state["picture_sets"].get(settings["picture_set"])
+        ps, items = self._source_items(state, media_mode)
         if self._source_variant(ps["fit"] if ps else "fill"):
             self.gallery_waiting = True
             self.gallery_changed = now
             self.recovery = None
-        items = list(ps["items"]) if ps else []
-        if ps:
-            items += [
-                dict(asset=key, type="camera", image=image)
-                for key, image in self.camera.photos(ps["id"])
-            ]
-        if media_mode == "kaleido" and settings["source_asset"]:
-            path = settings["source_asset"]
-            items = [dict(asset=path, type="clip" if path.endswith(".mp4") else "picture")]
         keys = tuple(i["asset"] for i in items)
         if not items:
             self._release_sources()

@@ -131,10 +131,10 @@ def frame(state, data_dir, elapsed, size=(640, 360)):
                     raise ValueError("Cannot load preview background")
                 time.sleep(0.01)
         mode = state["settings"]["mode"]
-        items = state["picture_sets"].get(state["settings"]["picture_set"], {}).get("items", [])
-        if background.get("type", "generator") == "generator" and (
-            (mode == "gallery" and items)
-            or (mode == "kaleido" and state["settings"]["source_asset"])
+        if (
+            background.get("type", "generator") == "generator"
+            and mode in ("gallery", "kaleido")
+            and engine._source_items(state, mode)[1]
         ):
             engine._resize(state["settings"])
             deadline = time.monotonic() + 5

@@ -127,16 +127,14 @@ class Overlay:
                 self.loop_cache[key] = (manifest["duration"], selected)
             duration, frames = self.loop_cache[key]
             index = int((elapsed % duration) / duration * len(frames))
-            current = None
-            for offset in (0, 1):
+            # Acquire the current frame last so prefetch cannot evict it before draw.
+            for offset in (1, 0):
                 frame = path.parent / frames[(index + offset) % len(frames)]
                 tex = self._texture(
                     ("logo", str(frame), logo["size"], cap["logo_size"]),
                     lambda: logo_image(frame, logo, cap["logo_size"]),
                 )
-                if offset == 0:
-                    current = tex
-            return current
+            return tex
         return self._texture(
             ("logo", str(path), logo["size"], cap["logo_size"]),
             lambda: logo_image(path, logo, cap["logo_size"]),
