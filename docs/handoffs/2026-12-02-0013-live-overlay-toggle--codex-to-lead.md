@@ -77,3 +77,7 @@ Verification note: the first full revision run passed 294 tests in 67.85 seconds
 ## Main integration
 
 PR #19 reported a conflict after main advanced during verification. Merged main commit `8ed20932b35ccdc08bcc4bbf3d1657aefc9beed0` into the task branch. The only conflict was add/add in the review addendum: the brief was identical, and this branch also had the receiver acknowledgment. Kept the brief and acknowledgment. Source merged cleanly, including the independent backup route; no lockfiles or manifests changed. Verification was rerun against the integrated branch.
+
+## Review round 2 receiver ack
+
+Read scope and acceptance via `git show 0a8b0827a0d114aed8eef1c0e2384740435eddee:docs/handoffs/2026-12-02-0013-live-overlay-toggle-review2--lead-to-codex.md`. I will use HTTP reads as the sole tile-selection source, treat unversioned frames as invalidations for that field, retain the gate after failed reconciliation, and retry with bounded backoff and lifecycle cancellation. I own only web/index.html, tests/web/test_live_overlay_toggle.py and this return handoff for R2. Server conditional clear and footer behavior stay intact. I will reproduce both arrival orders in Chromium, verify reconnect/visibility and prior regressions, run full verification and orch-deslop, and push this branch without Pi access, merge, watch or child work. No open questions.
