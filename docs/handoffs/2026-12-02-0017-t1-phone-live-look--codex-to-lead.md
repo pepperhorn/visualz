@@ -8,7 +8,7 @@
 - **Worktree:** `/home/t3box/.t3/worktrees/visualz/t3-815b2c39-0dfe225b1e48d347`
 - **PR:** https://github.com/pepperhorn/visualz/pull/22 (draft)
 - **Original base:** `2094a1c` · **Deployed comparison:** `671b64b`
-- **Prior review head:** `10ca310837124375b3aa1ca4a00897e3873451c7`
+- **Prior review head:** `fa1bafdf339090c2bed97c8e9c2bbac251cb5d0f`
 - **Status:** implementation complete; exact-head review pending
 - **Port:** 5371 if a manual dev server is needed; none remains running
 
@@ -33,7 +33,7 @@ Owned files: `web/index.html`, `tests/web/test_phone_layout.py`, and T1 handoffs
 
 Removed `orderedAction`, `recallScene`, scene-field patch classification, delayed scene snapshot reads, queued resource deletion and queued backup initiation. Restored the deployed `patch`, `create`, collection actions, and native backup callback from `671b64b`. The existing autosave `edit`/save-tail implementation is unchanged. One-off source comparison confirmed those function blocks and backup callback are identical to the comparison release; the remaining HTML diff contains layout, rendering and navigation changes.
 
-| Flow compared in real Chromium | Result on deployed HTML and revised HTML |
+| Retained deployed behavior | Result asserted against the checked-out UI |
 |---|---|
 | Hold Band PATCH; select Prism | Mode PATCH commits while the unrelated save remains held. |
 | Close websocket with Band PATCH held; click Prism offline; reconnect and fail Band save | Disconnected click reports an error and is not replayed after reconnect. Plasma remains live. |
@@ -42,7 +42,17 @@ Removed `orderedAction`, `recallScene`, scene-field patch classification, delaye
 | Use as kaleido source; delete that asset while Band save is held | Source PATCH commits; DELETE returns 400 because the asset is referenced, and the asset remains stored. |
 | Select a new populated gallery set; Next picture while Band save is held | Runtime command queue executes Next against the newly committed set. Both old and new sets contain two items. |
 
-The parity fixture serves each HTML revision over real HTTP using the same backend code and isolated stores. It loads the historical HTML with `git show 671b64b:web/index.html`, so that Git object is required to reproduce the comparison. The gallery probe drains the real runtime command queue and records the committed set seen by its handler; it does not emulate a browser-side source selection.
+The default behavior-contract fixture exercises the checked-out HTML through the existing real backend fixture. It does not read Git history or need the deployed release object. The earlier paired comparison against `671b64b` and review 6148413477 established the retained action paths; current tests assert those behaviors directly. The gallery probe drains the real runtime command queue and records the committed set seen by its handler.
+
+## Layout split review fixes
+
+[Review 6148413477](https://github.com/pepperhorn/visualz/pull/22#pullrequestreview-6148413477) found the fixed notice covering More targets and default tests depending on historical Git/browser setup.
+
+- The notice now stays in page flow and sticks below the measured navigation/More clearance. Long messages remain readable in a scrollable panel bounded to 30% of viewport height. Keyboard scroll clearance includes the visible notice. Error text, role, display duration and delivery path are unchanged; no pointer-event bypass or hidden error.
+- Four touch cases at 360×568 and 412×640 publish short/long media errors through real runtime telemetry, retain a focused Band draft, tap More closed/open and each Audio/Scenes/Assets/System target by coordinates, and verify actual hit testing and navigation while the notice stays visible. The new regression failed before the fix at Audio's center y=91.
+- Removed historical HTML setup from the default suite. The three retained deployed-behavior scenarios now run once each against the checked-out UI.
+- Both layout and contract fixtures share an optional Chromium launcher that skips on missing Playwright or a missing browser executable, matching the existing browser fixture pattern.
+- The production diff for this review is limited to notice CSS and measured scroll insets. No live action, autosave, scene, capture or transport behavior changed.
 
 ## Verification and artifacts
 
@@ -50,21 +60,20 @@ The parity fixture serves each HTML revision over real HTTP using the same backe
 .venv/bin/ruff check .
 xvfb-run -a .venv/bin/pytest -q
 git diff --check
-# 14 retained layout/accessibility cases and 6 deployed-flow parity cases:
+# 14 layout/accessibility cases, 3 behavior contracts and 4 touch/error cases:
 VISUALZ_LAYOUT_ARTIFACTS=/tmp/visualz-0017-split-layout xvfb-run -a .venv/bin/pytest tests/web/test_phone_layout.py -q
 ```
 
-Scoped run: **20 passed in 28.43 s**. Covers 360/412/1280 px, short-phone hit testing, selected/focus states, exact brightness 1.23456, palette/scene navigation, multi-client drafts and native backup. Broader queue/capture tests from the abandoned implementation were removed; they are not requirements of this split.
+Scoped run: **21 passed in 32.50 s**. Covers 360/412/1280 px, short-phone keyboard and touch hit testing, selected/focus states, exact entry, palette/scene navigation, multi-client drafts and retained action behavior. Broader queue/capture tests remain outside this split.
 
-Post-deslop full verification:
+Empty Chromium cache check:
 
 ```text
-.venv/bin/ruff check .: All checks passed!
-xvfb-run -a .venv/bin/pytest -q: 447 passed, 1 warning in 143.01s (0:02:23)
-git diff --check: clean
+PLAYWRIGHT_BROWSERS_PATH=<new empty directory> .venv/bin/python -m pytest tests/web/test_phone_layout.py tests/web/test_browser.py -q -rs
+22 skipped in 11.05s; no errors
 ```
 
-The warning is the existing pygame/pkg_resources deprecation. Final log: `/tmp/visualz-0017-split-verified.log`. Current Live/Look artifacts: `/tmp/visualz-0017-split-layout/live-{360,412,1280}.png` and `look-{360,412,1280}.png`.
+Log: `/tmp/visualz-0017-r4-no-browser.log`. Browser-enabled full verification, shallow clone verification and refreshed artifacts: pending final pass.
 
 ## Decisions and limitations
 
@@ -72,7 +81,7 @@ The warning is the existing pygame/pkg_resources deprecation. Final log: `/tmp/v
 - Static artwork illustrates modes; overlay thumbnails retain the real preview endpoint. No external resources.
 - Chromium only. No Safari, physical handset, stage rendering performance, hardware or Pi testing.
 - GBrain context read earlier in this task: `projects/visualz-fractional-sliders-pr-14`, `projects/visualz-overlay-tile-release-pr-19`, `projects/visualz-backup-backend-pr-15`, `projects/visualz-system-backup-pr-21`. Repo docs and the approved addendum govern this result.
-- Orch-deslop reviewed the narrowed diff and prose. Removed redundant parity-test aliases and aligned the Scenes guidance formatting. Full pre-cleanup suite: 447 passed, one existing pygame warning, in 141.04 s. Final re-verification is recorded above when complete.
+- Orch-deslop reviewed the code and prose, aligned the notice formatting and renamed the leftover parity asset label to match the current-UI contract tests. Pre-cleanup full run: 448 passed, one existing pygame warning, in 142.99 s. Final worktree and shallow-checkout verification are recorded above when complete.
 
 ## Next step
 

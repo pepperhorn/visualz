@@ -421,12 +421,16 @@
         min-width: 135px;
       }
       .notice {
-        position: fixed;
-        top: 82px;
-        right: 12px;
-        left: 12px;
+        position: sticky;
+        top: var(--nav-clearance, 150px);
+        width: calc(100% - 24px);
         max-width: 700px;
-        margin: auto;
+        max-height: min(
+          30dvh,
+          calc(100dvh - var(--nav-clearance, 150px) - var(--control-bottom, 100px) - 24px)
+        );
+        overflow-y: auto;
+        margin: 12px auto;
         z-index: 5;
         padding: 14px;
         background: #243b25;
@@ -2439,16 +2443,24 @@
         }
         $("nav").append(more);
         const scrollInsets = new ResizeObserver(() => {
+          const navigation = $("nav").scrollHeight + 12,
+            noticeHeight = $("notice").offsetHeight;
+          document.documentElement.style.setProperty(
+            "--nav-clearance",
+            `${navigation}px`,
+          );
           document.documentElement.style.setProperty(
             "--control-top",
-            `${$("nav").scrollHeight + 12}px`,
+            `${navigation + (noticeHeight ? noticeHeight + 12 : 0)}px`,
           );
           document.documentElement.style.setProperty(
             "--control-bottom",
             `${document.querySelector("footer").offsetHeight + 12}px`,
           );
         });
-        for (const node of [$("nav"), secondary, document.querySelector("footer")])
+        for (const node of [
+          $("nav"), secondary, $("notice"), document.querySelector("footer"),
+        ])
           scrollInsets.observe(node);
         matchMedia("(min-width: 601px)").addEventListener("change", (event) => {
           if (event.matches) more.open = true;

@@ -8,24 +8,33 @@ from zipfile import ZipFile
 import pytest
 
 
-@pytest.fixture(params=[360, 412, 1280])
-async def screen(api, request):
+@pytest.fixture
+async def chromium():
     playwright = pytest.importorskip("playwright.async_api")
     async with playwright.async_playwright() as p:
-        browser = await p.chromium.launch()
-        width, height = request.param if isinstance(request.param, tuple) else (request.param, 915)
-        context = await browser.new_context(
-            viewport={"width": width, "height": height}, accept_downloads=True
-        )
-        page = await context.new_page()
-        page.set_default_timeout(5000)
-        errors = []
-        page.on("pageerror", lambda e: errors.append(str(e)))
-        await page.goto(str(api[0].make_url("/control")))
-        await page.get_by_text("● Connected", exact=True).wait_for()
-        yield page, width
-        assert not errors
+        try:
+            browser = await p.chromium.launch()
+        except playwright.Error:
+            pytest.skip("Optional Playwright Chromium is not installed")
+        yield browser
         await browser.close()
+
+
+@pytest.fixture(params=[360, 412, 1280])
+async def screen(api, chromium, request):
+    width, height = request.param if isinstance(request.param, tuple) else (request.param, 915)
+    context = await chromium.new_context(
+        viewport={"width": width, "height": height}, accept_downloads=True
+    )
+    page = await context.new_page()
+    page.set_default_timeout(5000)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    await page.goto(str(api[0].make_url("/control")))
+    await page.get_by_text("● Connected", exact=True).wait_for()
+    yield page, width
+    assert not errors
+    await context.close()
 
 
 async def shot(page, width, name):
@@ -206,60 +215,38 @@ async def test_selected_mode_has_distinct_keyboard_focus(screen):
     await expect(mode).to_have_attribute("aria-pressed", "true")
 
 
-@pytest.fixture(params=["671b64b", "layout"])
-async def parity_api(tmp_path, request):
-    import subprocess
-
-    from aiohttp.test_utils import TestClient, TestServer
-    from visualz.server import create_app
-    from visualz.state import Store
-
-    web = tmp_path / "web"
-    web.mkdir()
-    html = (
-        subprocess.check_output(["git", "show", "671b64b:web/index.html"], text=True)
-        if request.param == "671b64b"
-        else Path("web/index.html").read_text()
+@pytest.fixture
+async def contract(api, chromium):
+    """Assert retained deployed behavior against the checked-out UI."""
+    context = await chromium.new_context(
+        viewport={"width": 412, "height": 640}, accept_downloads=True
     )
-    (web / "index.html").write_text(html)
-    store = Store(tmp_path / "data")
-    async with TestClient(TestServer(create_app(store, web_dir=web))) as client:
-        yield client, store
-    store.close()
+    page = await context.new_page()
+    page.set_default_timeout(5000)
+    await page.add_init_script("""
+        window.sockets = [];
+        window.messages = [];
+        const Original = WebSocket;
+        window.WebSocket = class extends Original {
+            constructor(...args) {
+                super(...args);
+                window.sockets.push(this);
+                this.addEventListener('message', e => window.messages.push(JSON.parse(e.data)));
+            }
+        };
+    """)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    await page.goto(str(api[0].make_url("/control")))
+    await page.get_by_text("● Connected", exact=True).wait_for()
+    yield page
+    assert not errors
+    await context.close()
 
 
 @pytest.fixture
-async def parity(parity_api):
-    """Serve both HTML revisions over real HTTP with the same backend code."""
-    playwright = pytest.importorskip("playwright.async_api")
-    async with playwright.async_playwright() as p:
-        browser = await p.chromium.launch()
-        page = await browser.new_page(viewport={"width": 412, "height": 640}, accept_downloads=True)
-        page.set_default_timeout(5000)
-        await page.add_init_script("""
-            window.sockets = [];
-            window.messages = [];
-            const Original = WebSocket;
-            window.WebSocket = class extends Original {
-                constructor(...args) {
-                    super(...args);
-                    window.sockets.push(this);
-                    this.addEventListener('message', e => window.messages.push(JSON.parse(e.data)));
-                }
-            };
-        """)
-        errors = []
-        page.on("pageerror", lambda e: errors.append(str(e)))
-        await page.goto(str(parity_api[0].make_url("/control")))
-        await page.get_by_text("● Connected", exact=True).wait_for()
-        yield page
-        assert not errors
-        await browser.close()
-
-
-@pytest.fixture
-async def held_band(parity):
-    page = parity
+async def held_band(contract):
+    page = contract
     entered, release, done = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def hold(route):
@@ -282,8 +269,8 @@ async def held_band(parity):
     await page.unroute("**/api/state", hold)
 
 
-async def test_deployed_parity_mode_blackout_backup_ignore_unrelated_save(
-    parity_api, held_band, tmp_path
+async def test_deployed_behavior_mode_blackout_backup_ignore_unrelated_save(
+    api, held_band, tmp_path
 ):
     import json
 
@@ -298,10 +285,10 @@ async def test_deployed_parity_mode_blackout_backup_ignore_unrelated_save(
         )
     ):
         await page.get_by_role("button", name="prism", exact=True).click()
-    assert parity_api[1].get()["settings"]["mode"] == "prism"
+    assert api[1].get()["settings"]["mode"] == "prism"
     await page.get_by_role("button", name="Blackout", exact=True).click()
     await expect(page.get_by_role("button", name="Restore stage", exact=True)).to_be_visible()
-    assert parity_api[1].get()["settings"]["blackout"]["enabled"]
+    assert api[1].get()["settings"]["blackout"]["enabled"]
     await page.get_by_role("button", name="System", exact=True).click()
     async with page.expect_download() as pending:
         await page.get_by_role("button", name="Download backup ZIP", exact=True).click()
@@ -317,7 +304,7 @@ async def test_deployed_parity_mode_blackout_backup_ignore_unrelated_save(
     assert not release.is_set()
 
 
-async def test_deployed_parity_offline_mode_does_not_replay_after_reconnect(parity_api, held_band):
+async def test_deployed_behavior_offline_mode_does_not_replay_after_reconnect(api, held_band):
     from playwright.async_api import expect
 
     page, release = held_band
@@ -344,10 +331,10 @@ async def test_deployed_parity_offline_mode_does_not_replay_after_reconnect(pari
     await page.get_by_role("button", name="Blackout", exact=True).click()
     await expect(page.get_by_role("button", name="Restore stage", exact=True)).to_be_visible()
     assert modes == []
-    assert parity_api[1].get()["settings"]["mode"] == "plasma"
+    assert api[1].get()["settings"]["mode"] == "plasma"
 
 
-async def test_deployed_parity_gallery_advance_and_referenced_asset_delete(parity_api, held_band):
+async def test_deployed_behavior_gallery_advance_and_referenced_asset_delete(api, held_band):
     from io import BytesIO
 
     from PIL import Image
@@ -358,10 +345,10 @@ async def test_deployed_parity_gallery_advance_and_referenced_asset_delete(parit
     image = BytesIO()
     Image.new("RGB", (16, 16), "red").save(image, "PNG")
     await page.get_by_label("Upload image", exact=True).set_input_files(
-        {"name": "parity.png", "mimeType": "image/png", "buffer": image.getvalue()}
+        {"name": "contract.png", "mimeType": "image/png", "buffer": image.getvalue()}
     )
-    await page.get_by_role("heading", name="parity.png", exact=True).wait_for()
-    asset = next(iter(parity_api[1].get()["assets"].values()))
+    await page.get_by_role("heading", name="contract.png", exact=True).wait_for()
+    asset = next(iter(api[1].get()["assets"].values()))
     async with page.expect_response(
         lambda r: (
             r.request.method == "PATCH"
@@ -374,7 +361,7 @@ async def test_deployed_parity_gallery_advance_and_referenced_asset_delete(parit
     async with page.expect_response(lambda r: r.request.method == "DELETE") as deleted:
         await page.get_by_role("button", name="Delete asset", exact=True).click()
     assert (await deleted.value).status == 400
-    assert asset["id"] in parity_api[1].get()["assets"]
+    assert asset["id"] in api[1].get()["assets"]
     await expect(page.locator("#notice")).to_contain_text("Asset is in use")
     sets = {}
     for key in ["old-set", "new-set"]:
@@ -399,9 +386,7 @@ async def test_deployed_parity_gallery_advance_and_referenced_asset_delete(parit
                 "brightness": 0,
             },
         }
-    parity_api[1].patch(
-        {"picture_sets": sets, "settings": {"mode": "gallery", "picture_set": "old-set"}}
-    )
+    api[1].patch({"picture_sets": sets, "settings": {"mode": "gallery", "picture_set": "old-set"}})
     selected = page.locator(".card").filter(
         has=page.get_by_role("heading", name="new-set", exact=True)
     )
@@ -415,13 +400,72 @@ async def test_deployed_parity_gallery_advance_and_referenced_asset_delete(parit
     ):
         await selected.get_by_role("button", name="Use in gallery", exact=True).click()
     seen = []
-    parity_api[1].runtime.register_command(
-        "gallery", "next", lambda: seen.append(parity_api[1].get()["settings"]["picture_set"])
+    api[1].runtime.register_command(
+        "gallery", "next", lambda: seen.append(api[1].get()["settings"]["picture_set"])
     )
     await page.get_by_role("button", name="Live", exact=True).click()
     await page.get_by_role("button", name="Next picture", exact=True).click()
     await page.wait_for_function("window.messages.some(m => m.type === 'command' && m.accepted)")
-    parity_api[1].runtime.drain_commands()
+    api[1].runtime.drain_commands()
     assert seen == ["new-set"]
-    assert len(parity_api[1].get()["picture_sets"][seen[0]]["items"]) == 2
+    assert len(api[1].get()["picture_sets"][seen[0]]["items"]) == 2
     assert not release.is_set()
+
+
+@pytest.mark.parametrize("viewport", [(360, 568), (412, 640)])
+@pytest.mark.parametrize("long_error", [False, True], ids=["short-error", "long-error"])
+async def test_real_error_notice_keeps_sticky_more_touch_accessible(
+    api, chromium, viewport, long_error
+):
+    from playwright.async_api import expect
+
+    context = await chromium.new_context(
+        viewport={"width": viewport[0], "height": viewport[1]}, has_touch=True
+    )
+    page = await context.new_page()
+    page.set_default_timeout(5000)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    await page.goto(str(api[0].make_url("/control")))
+    await page.get_by_text("● Connected", exact=True).wait_for()
+    band = page.get_by_label("Band", exact=True)
+    await band.fill("Focused draft")
+    message = "Conversion failed: " + (
+        "Media error details. " * 40 if long_error else "Unreadable clip"
+    )
+    api[1].runtime.publish_status("media", {"error": message})
+    notice = page.locator("#notice")
+    await expect(notice).to_have_text(message)
+    await expect(notice).to_be_visible()
+    await expect(band).to_be_focused()
+    await expect(band).to_have_value("Focused draft")
+
+    async def tap_uncovered(target):
+        point = await target.evaluate("""n => {
+            const r = n.getBoundingClientRect();
+            const x = r.x + r.width / 2, y = r.y + r.height / 2;
+            const hit = document.elementFromPoint(x, y);
+            return {x, y, uncovered: n === hit || n.contains(hit)};
+        }""")
+        assert point["uncovered"], point
+        await page.touchscreen.tap(point["x"], point["y"])
+
+    for name in ["Audio", "Scenes", "Assets", "System"]:
+        await page.get_by_role("button", name="Live", exact=True).tap()
+        await page.evaluate("scrollTo(0, document.querySelector('header').offsetHeight + 100)")
+        await page.wait_for_function(
+            "document.querySelector('nav').getBoundingClientRect().top === 0"
+        )
+        more = page.locator("#more")
+        assert await more.evaluate("n => n.open")
+        await tap_uncovered(more.locator("summary"))
+        assert not await more.evaluate("n => n.open")
+        await tap_uncovered(more.locator("summary"))
+        assert await more.evaluate("n => n.open")
+        await tap_uncovered(page.get_by_role("button", name=name, exact=True))
+        await expect(page.locator("main > h2").first).to_have_text(name)
+        await expect(notice).to_be_visible()
+        await expect(notice).to_have_text(message)
+        await fits(page)
+    assert not errors
+    await context.close()
