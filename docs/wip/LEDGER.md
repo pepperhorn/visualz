@@ -5,7 +5,7 @@
 > Waiting on: `child <taskId>` · `review <taskId>` · `ci` · `human: <why>` · `lead: <next action>`. Set it on every status change. A row needs the lead when it starts with `lead`, or when it's empty and Status is dispatched, in-review, changes-requested, ready, or merged. The lead's Stop hook won't let the lead end its turn while any row needs it.
 > Type: normal items have a spec and plan. Quick items have the title prefix `[quick]` (no spec or plan, a short handoff). PRs adopted by `orch-sweep` have the prefix `[pr]`.
 
-Next ID: 0011
+Next ID: 0012
 
 ## Active
 
@@ -15,6 +15,8 @@ Next ID: 0011
 | 0002 | XR18 web mixer and personal monitor mixes | planned | human: approve spec 0002 (no open questions left); build starts after 0001 T1 and T4 | — | — | — | — | — | [spec](../specs/0002-xr18-web-mixer.md) | [plan](../plans/0002-xr18-web-mixer.md) | — | 2026-11-14 |
 | 0003 | Stereo and multitrack recording to a USB drive | planned | human: approve spec 0003 and answer its 2 open questions; build starts after 0001 T1, T2, T4, T5 | — | — | — | — | — | [spec](../specs/0003-usb-recording.md) | [plan](../plans/0003-usb-recording.md) | — | 2026-11-14 |
 | 0004 | X32 Rack support (X-USB card, S16 stage box): mixer profile and 32-track recording | specced | human: approve spec 0004 and answer its 3 open questions; plan and build follow 0002 and 0003 | — | — | — | — | — | [spec](../specs/0004-x32-support.md) | — | — | 2026-11-14 |
+
+| 0011 | [quick] One-based audio channel numbers in the web UI | dispatched | lead: delegate | codex/gpt-6.1-sol | orch/0011-one-based-audio-channels | — | — | — | — | — | [dispatch](../handoffs/2026-12-02-0011-one-based-audio-channels--lead-to-codex.md) | 2026-12-02 |
 
 ## Done / closed
 
