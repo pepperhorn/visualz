@@ -5,7 +5,7 @@
 - **Ledger:** 0014 · **Spec:** [0014-preview-picker](../specs/0014-preview-picker.md) · **Plan:** [T1](../plans/0014-preview-picker.md)
 - **Branch:** orch/0014-preview-picker
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-f03ec664-1d33b90253d92fc1
-- **PR:** pending creation after verification
+- **PR:** https://github.com/pepperhorn/visualz/pull/31
 - **Base commit:** 7516220a2d47a5fc0efe846d2bf01e2a91cf2c34 (dispatch documentation)
 - **Port:** 5340 (not used; browser tests use isolated test servers)
 - **Status:** closed
@@ -47,7 +47,7 @@ GBrain pages read: `projects/visualz-live-palettes-pr-25`, `projects/visualz-ass
 None.
 
 ## Return
-- **Outcome:** done. Draft PR creation follows this commit.
+- **Outcome:** done. Draft PR #31 is ready for independent review.
 - **What changed:** shared popup with search for lists longer than eight options, phone sheet/desktop popover, keyboard and cancellation controls, unavailable option handling, preserved broadcasts and authored saves. Local FontFace loading starts only for mounted font triggers or an opened picker. Read-only `/fonts/{path}` serves packaged TTFs.
 - **Verification output:**
   ```text
