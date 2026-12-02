@@ -34,7 +34,7 @@ Next ID: 0018
 
 | 0022 | [quick] Flatten Look for phones | proposed | dependency 0021: shared web UI file | codex/gpt-6.1-sol | orch/0022-compact-look | — | — | — | — | — | [brief](../handoffs/2026-12-02-0022-compact-look--lead-to-codex.md) | 2026-12-02 |
 
-| 0023 | Five audio-reactive visual modes | dispatched | lead: dispatch 0023-t1 | codex/gpt-6.1-sol | orch/0023-t1-five-visual-renderers | — | — | — | [spec](../specs/0023-five-visual-modes.md) | [plan](../plans/0023-five-visual-modes.md) | [T1](../handoffs/2026-12-02-0023-t1-five-visual-renderers--lead-to-codex.md) | 2026-12-02 |
+| 0023 | Five audio-reactive visual modes | dispatched | child 0023-t1-impl-r1 | codex/gpt-6.1-sol | orch/0023-t1-five-visual-renderers | — | — | 0023-t1-impl-r1 | [spec](../specs/0023-five-visual-modes.md) | [plan](../plans/0023-five-visual-modes.md) | [T1](../handoffs/2026-12-02-0023-t1-five-visual-renderers--lead-to-codex.md) | 2026-12-02 |
 
 ## Done / closed
 
@@ -75,6 +75,7 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+2026-12-02 0023-t1 dispatched — renderer-only batch for all five new modes. Codex/gpt-6.1-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0023-t1-impl-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0023-t1-impl-r1. Catalog and Live integration follow T2.
 2026-12-02 0022 queued — user asked to flatten Look on phones like Auto-cycle. Reuse compact controls and keep advanced options reachable after the Live palette move.
 2026-12-02 0021 queued — user requested Assets thumbnails and editable picture names. Reconversion uses the original name; do not repurpose it as display metadata.
 2026-12-02 0020 queued — user requested Audio channel dropdowns. ALSA device metadata already exposes maximum channel count when available. Keep one-based USB slots and existing stored indexes.
