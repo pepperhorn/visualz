@@ -33,3 +33,7 @@ PYTHONPATH=/tmp/visualz-t6-playwright xvfb-run -a .venv/bin/python -m pytest
 ```
 
 ## Receiver ack
+
+I will make Live overlay thumbnails toggle using the existing live/clear endpoints, reflect shared state with visible On/Off and aria-pressed, and clarify the existing fade options and duration without changing rendering or installed sliders. I own only web/index.html, tests/web/test_live_overlay_toggle.py and task handoffs. I will verify with Chromium, run full verification and orch-deslop, and return a draft PR without Pi access or merge. No open questions.
+
+GBrain consulted: Visualz overlay renderer merged; Visualz overlay integration merged; Visualz web controls merged; Visualz stage engine merged.
