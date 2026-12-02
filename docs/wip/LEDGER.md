@@ -24,9 +24,7 @@ Next ID: 0018
 
 | 0017 | Align the phone UI with the Visualz mockups | merged | dependency 0014: font picker before T2 overlay editor | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0017-t1-phone-live-look | https://github.com/pepperhorn/visualz/pull/22 (T1 merged 804c646 and deployed) | /home/t3box/.t3/worktrees/visualz/t3-815b2c39-0dfe225b1e48d347 | 0017-t1-impl-r1 · 0017-t1-review-r1 · 0017-t1-fix-review-1 · 0017-t1-review-r2 · 0017-t1-fix-review-2 · 0017-t1-review-r3 · 0017-t1-layout-split · 0017-t1-review-layout-split · 0017-t1-fix-layout-review · 0017-t1-review-layout-r2 | [spec and audit](../specs/0017-phone-ui-mockup-alignment.md) | [plan](../plans/0017-phone-ui-mockup-alignment.md) | [T1](../handoffs/2026-12-02-0017-t1-phone-live-look--lead-to-codex.md) · [Layout split](../handoffs/2026-12-02-0017-t1-layout-only--lead-to-codex.md) · [T1 return](https://github.com/pepperhorn/visualz/blob/d8df6f4a80fc00dfcfe22d08002e323eb14e9d71/docs/handoffs/2026-12-02-0017-t1-phone-live-look--codex-to-lead.md) | 2026-12-02 |
 
-| 0018 | [quick] Flatten the Live Auto-cycle panel | in-review | review 0018-review-r1 | implement: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0018-compact-auto-cycle | https://github.com/pepperhorn/visualz/pull/23 | /home/t3box/.t3/worktrees/visualz/t3-4cf8545e-1de551fe9ad85a50 | 0018-impl-r1 · 0018-review-r1 | — | — | [dispatch](../handoffs/2026-12-02-0018-compact-auto-cycle--lead-to-codex.md) · [return](https://github.com/pepperhorn/visualz/blob/31f08f35a607702592230bb17485c115984e5f8b/docs/handoffs/2026-12-02-0018-compact-auto-cycle--codex-to-lead.md) | 2026-12-02 |
-
-| 0019 | Live palette picker and twelve new presets | planned | dependency 0018: shared Live template | codex/gpt-6.1-sol | orch/0019-live-palettes | — | — | — | [spec](../specs/0019-live-palettes.md) | [plan](../plans/0019-live-palettes.md) | — | 2026-12-02 |
+| 0019 | Live palette picker and twelve new presets | dispatched | lead: dispatch 0019 | codex/gpt-6.1-sol | orch/0019-live-palettes | — | — | — | [spec](../specs/0019-live-palettes.md) | [plan](../plans/0019-live-palettes.md) | [dispatch](../handoffs/2026-12-02-0019-live-palettes--lead-to-codex.md) | 2026-12-02 |
 
 | 0020 | [quick] One-based Audio channel dropdowns | proposed | dependency 0019: shared web UI file | codex/gpt-6.1-sol | orch/0020-audio-channel-dropdowns | — | — | — | — | — | [brief](../handoffs/2026-12-02-0020-audio-channel-dropdowns--lead-to-codex.md) | 2026-12-02 |
 
@@ -40,6 +38,7 @@ Next ID: 0018
 
 | K | Title | PR | Merged | Notes |
 |---|---|---|---|---|
+| 0018 | Compact Live Auto-cycle panel | https://github.com/pepperhorn/visualz/pull/23 | 2026-12-02 | Squash 49caae5, exact-head approval and 453 tests. UI-only deployment verified over LAN without restarting Visualz. |
 | 0015 | Full Visualz backup ZIP in System | [backend #15](https://github.com/pepperhorn/visualz/pull/15) · [control #21](https://github.com/pepperhorn/visualz/pull/21) | 2026-12-02 | Squashes 723fb50 and 671b64b. Ruff and 427 Chromium/Xvfb tests passed. Live on videopi with no restart. Verified LAN HTML checksum and an 8.6 MB ZIP with 79 CRC-valid entries. Safari untested. [Backup guide](../guides/backup.md). |
 | 0012 | [quick] Sliders for bounded fractional controls | https://github.com/pepperhorn/visualz/pull/14 | 2026-12-02 | Squash 00f1105, independently reviewed exact head 42fc97a. Ruff and all 279 Chromium/Xvfb tests passed on main. Web asset deployed and HTTP checksum verified on videopi, stage PID unchanged and zero restarts. |
 | 0009 | [quick] Hand-edited document files: dismiss, cap, and never silently revert (F3, N1) | https://github.com/pepperhorn/visualz/pull/7 | 2026-11-14 | 2 review rounds. New command `overlays.dismiss_rejected {collection, file}`; rejected-file status lists the newest 50 plus `total`, each with `kind` and `resolved`; save with 50 rejected files 4.75 ms (main: 7.59 ms); reload 63 ms (main: 497 ms). The T4 handoff must describe the command and fields. Worktree /home/t3box/.t3/worktrees/visualz/t3-eaeb49dd-35f767300013de77 kept until the human agrees to clean up |
@@ -75,6 +74,7 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+2026-12-02 0018 deployed — #23 exact-head approval at 31f08f3, squash 49caae5. Live HTML verified by SHA-256 over LAN, Visualz PID unchanged.
 2026-12-02 0018 in-review — #23 at 31f08f3 passed 453 tests. Reviewer codex/gpt-6.2-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0018-review-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0018-review-r1.
 2026-12-02 0023-t1 dispatched — renderer-only batch for all five new modes. Codex/gpt-6.1-sol node:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0023-t1-impl-r1; thread:delegated-task:command%3Amcp%3A2c482855-95ea-4ad6-9f5a-8e6df85a3618%3Adelegate-task%3A0023-t1-impl-r1. Catalog and Live integration follow T2.
 2026-12-02 0022 queued — user asked to flatten Look on phones like Auto-cycle. Reuse compact controls and keep advanced options reachable after the Live palette move.
