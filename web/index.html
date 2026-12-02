@@ -1826,12 +1826,19 @@
           popup.remove();
           trigger.setAttribute("aria-expanded", "false");
           if (restore) {
-            if (trigger.isConnected && (!parent || parent.open)) trigger.focus();
-            else focusPickerFallback();
+            if (
+              trigger.isConnected && !trigger.disabled && (!parent || parent.open)
+            )
+              trigger.focus();
+            else focusPickerFallback(parent);
           }
         }
-        function focusPickerFallback() {
-          $("nav").querySelector('button[aria-pressed="true"]')?.focus();
+        function focusPickerFallback(parent) {
+          const target =
+            parent?.isConnected && parent.open
+              ? parent.querySelector("button:not(:disabled)")
+              : $("nav").querySelector('button[aria-pressed="true"]');
+          target?.focus();
         }
         function clampPicker() {
           if (!picker?.popup.open) return;
@@ -1858,6 +1865,9 @@
             closePicker();
             return;
           }
+          const focusedKey = list.contains(document.activeElement)
+            ? document.activeElement.closest('[role="option"]')?.dataset.key
+            : undefined;
           const config = trigger.pickerConfig;
           const current = at(state, config.path);
           const availableValues = config.options();
@@ -1904,7 +1914,17 @@
           const enabled = [
             ...list.querySelectorAll('[role="option"]:not(:disabled)'),
           ];
-          if (!enabled.some((n) => n.tabIndex === 0) && enabled.length)
+          if (focusedKey !== undefined) {
+            const target =
+              enabled.find((node) => node.dataset.key === focusedKey) ||
+              enabled.find((node) => node.getAttribute("aria-selected") === "true") ||
+              enabled[0];
+            for (const node of enabled) node.tabIndex = node === target ? 0 : -1;
+            (
+              target ||
+              (filter.hidden ? picker.popup.querySelector("button") : filter)
+            ).focus();
+          } else if (!enabled.some((n) => n.tabIndex === 0) && enabled.length)
             enabled[0].tabIndex = 0;
           clampPicker();
         }

@@ -409,3 +409,84 @@ async def test_picker_locks_background_scroll_and_contains_list(api, picker_page
     await expect(trigger).to_be_focused()
     assert await page.evaluate("scrollY") == original_y
     assert not await page.evaluate("document.documentElement.classList.contains('picker-open')")
+
+
+@pytest.mark.parametrize("change", ["other", "focused", "disabled"])
+async def test_option_broadcast_preserves_keyboard_navigation(api, picker_page, change):
+    from playwright.async_api import expect
+
+    page, store = picker_page, api[1]
+    assets = {
+        key: dict(
+            id=key,
+            name=name,
+            kind="clip",
+            path=f"assets/{key}/clip.mp4",
+            original=None,
+            warnings=[],
+        )
+        for key, name in (("a", "Alpha"), ("b", "Beta"))
+    }
+    store.patch(
+        {
+            "assets": assets,
+            "settings": {"source_asset": assets["b"]["path"] if change == "disabled" else None},
+        }
+    )
+    await page.get_by_role("button", name="Look", exact=True).click()
+    await page.locator('details[data-key="look-modes"] > summary').click()
+    await page.get_by_label("Source asset", exact=True).click()
+    await page.keyboard.press("End")
+    beta = page.locator(".picker-popup").get_by_role("option", name="Beta", exact=True)
+    await expect(beta).to_be_focused()
+    if change == "disabled":
+        store.patch({"assets": {"b": {"kind": "font"}}})
+        await expect(
+            page.locator(".picker-popup").get_by_role(
+                "option", name="Beta (unavailable)", exact=True
+            )
+        ).to_be_disabled()
+    else:
+        removed = "a" if change == "other" else "b"
+        response = await api[0].delete("/api/assets/" + removed)
+        assert response.status == 200
+        await expect(
+            page.locator(".picker-popup").get_by_role(
+                "option", name="Alpha" if removed == "a" else "Beta", exact=True
+            )
+        ).to_have_count(0)
+    if change == "other":
+        await expect(beta).to_be_focused()
+        await page.keyboard.press("ArrowUp")
+        await expect(
+            page.locator(".picker-popup").get_by_role("option", name="None / automatic", exact=True)
+        ).to_be_focused()
+        await page.keyboard.press("ArrowDown")
+        await expect(beta).to_be_focused()
+    else:
+        await expect(
+            page.locator(".picker-popup").get_by_role("option", name="None / automatic", exact=True)
+        ).to_be_focused()
+        await page.keyboard.press("ArrowDown")
+        await expect(
+            page.locator(".picker-popup").get_by_role("option", name="Alpha", exact=True)
+        ).to_be_focused()
+    await page.keyboard.press("Escape")
+    await expect(page.get_by_label("Source asset", exact=True)).to_be_focused()
+
+
+async def test_row_deletion_restores_focus_inside_surviving_editor(api, picker_page):
+    from playwright.async_api import expect
+
+    page, store = picker_page, api[1]
+    await page.get_by_role("button", name="Overlays", exact=True).click()
+    await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
+    editor = page.locator("#editor")
+    await editor.get_by_label("Font", exact=True).last.click()
+    texts = store.get()["overlays"]["lower-third"]["texts"]
+    store.patch({"overlays": {"lower-third": {"texts": texts[:-1]}}})
+    await expect(page.locator(".picker-popup")).to_have_count(0)
+    await expect(editor).to_be_visible()
+    await expect(editor.get_by_role("button", name="Close", exact=True)).to_be_focused()
+    await page.keyboard.press("Enter")
+    await expect(editor).not_to_be_visible()

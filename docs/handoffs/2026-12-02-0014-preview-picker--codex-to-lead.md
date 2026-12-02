@@ -32,10 +32,11 @@ Show styled choices before committing them through the existing save path. Palet
 - [x] AC5: bottom sheets at 360/412 px and a bounded desktop popover; current option stays visible with a separate list scroll area.
 - [x] AC6: palette and font broadcasts update selection without closing the popup or losing filter focus/text.
 - [x] AC7: bundled TTF files only, resolved path containment, explicit dot-segment rejection, traversal/non-font rejection; browser tests reject external requests.
-- [x] AC8: Ruff and all 569 Chromium/Xvfb tests pass after review fixes.
+- [x] AC8: Ruff and all 573 Chromium/Xvfb tests pass after review fixes.
 
 ## Verify with
 ```bash
+export LIBGL_ALWAYS_SOFTWARE=1 PYOPENGL_PLATFORM=egl SDL_VIDEO_X11_FORCE_EGL=1
 .venv/bin/ruff check . && xvfb-run -a .venv/bin/pytest -q
 ```
 Xvfb supplies the display needed by the renderer tests. Playwright Chromium is installed in this worktree's dev environment.
@@ -51,16 +52,16 @@ None.
 - **What changed:** shared popup with search for lists longer than eight options, phone sheet/desktop popover, keyboard and cancellation controls, unavailable option handling, preserved broadcasts and authored saves. Local FontFace loading starts only for mounted font triggers or an opened picker. Read-only `/fonts/{path}` serves packaged TTFs.
 - **Verification output:**
   ```text
-  $ export LIBGL_ALWAYS_SOFTWARE=1
+  $ export LIBGL_ALWAYS_SOFTWARE=1 PYOPENGL_PLATFORM=egl SDL_VIDEO_X11_FORCE_EGL=1
   $ .venv/bin/ruff check . && xvfb-run -a .venv/bin/pytest -q
   All checks passed!
-  569 passed, 1 warning in 304.03s (0:05:04)
+  573 passed, 1 warning in 304.07s (0:05:04)
   ```
-  Saved exit status: 0. The default-GL full run also passed all 569 tests before deslop; the post-deslop runs are recorded below.
+  Saved exit status: 0. The latest run used explicit EGL under Xvfb; earlier results are recorded below.
 - **Decisions made:** use a second modal dialog for the picker so it can appear above the existing editor dialog. Keep it outside the reconciled form and reconcile its option list separately. Capture the array context when opening; supply it to the same save closure when selecting. Resolve font paths and check containment rather than exposing the whole font directory as static content. Keep the filter and close control outside the list scroll area.
 - **What was tried:** initial tests found select-specific test APIs, duplicate accessible labels, checkmark text in option names and a closed-font trigger loading gap; all were corrected. Foreground full runs were terminated before a summary; tracked runs save their exit status. An unavailable font exercises disabled current values because Store rejects dangling media references.
-- **Deslop:** removed unused popup configuration state, clarified font fallback samples, replaced a selection glyph with a CSS dot, and reviewed the diff and prose. Ruff and all 569 tests passed after cleanup with software GL.
-- **Out-of-scope issues found:** one transient OpenGL-context failure in the existing renderer suite, recorded below. No renderer files changed.
+- **Deslop:** removed unused popup configuration state, clarified font fallback samples, replaced a selection glyph with a CSS dot, and reviewed the diff and prose. Ruff and all 573 tests passed after cleanup with explicit EGL.
+- **Out-of-scope issues found:** renderer-context failures during verification, recorded below. No renderer files changed.
 - **Follow-ups:** independent review and lead merge decision. Deploy HTML with the new server route; an HTML-only update cannot serve bundled font previews. No deployment performed.
 - **For GBrain (lead to promote):** mounted picker triggers must copy their configuration during reconciliation. The popup uses a separate modal layer to work above the overlay editor; FontFace loads are cached and fallback samples are labelled as such until loaded.
 
@@ -79,6 +80,17 @@ First full verification after review fixes: Ruff passed; 569 tests passed in 320
 Deslop: reviewed the code and prose, kept the shared clamp instead of duplicate positioning code, matched the existing formatting, and shortened the handoff. No further code changes were needed.
 
 The post-deslop default-GL run reported 568 passed and one existing renderer failure: `tests/render/test_five_modes.py::test_crossfade_uses_shared_stage_mix_and_palette[oscilloscope]` raised “no valid context” alongside EGL device-access warnings. The same case passed immediately in isolation (0.67s). No renderer files changed. The complete post-deslop Xvfb rerun with `LIBGL_ALWAYS_SOFTWARE=1` passed: Ruff clean; 569 passed, 1 warning in 304.03s, exit 0.
+
+## Review round 2
+
+Addresses [review 6160090852](https://github.com/pepperhorn/visualz/pull/31#pullrequestreview-6160090852) on `4a49ad5`.
+
+- Option reconciliation captures the focused option key before moving nodes. It restores the same enabled option afterward, or chooses a surviving selected/first option and then an in-picker control when none remain. Roving tab stops follow the restored focus. Three browser cases remove a neighbour, remove the focused option, or make it unavailable; each continues with arrow-key navigation after the broadcast.
+- Picker close now falls back to a control in a connected, open parent dialog. Navigation is the fallback only when that parent is absent or closed. A separate row-deletion test asserts that the editor stays open, Close receives focus and Enter still closes it. The existing document-deletion and explicit-parent-close tests continue to pass.
+
+Focused verification: all 18 picker tests passed. The first full run reported 572 passed and one existing renderer “no valid context” failure. With SDL and PyOpenGL explicitly set to EGL, all 44 tests in that renderer file passed, followed by Ruff and the full suite: 573 passed, 1 warning in 299.19s, exit 0.
+
+Deslop: renamed the captured key to `focusedKey`, reviewed the code diff and shortened the handoff prose. The full post-deslop rerun passed: Ruff clean; 573 passed, 1 warning in 304.07s, exit 0, with `LIBGL_ALWAYS_SOFTWARE=1 PYOPENGL_PLATFORM=egl SDL_VIDEO_X11_FORCE_EGL=1` under Xvfb. No renderer files changed.
 
 ## Screenshots
 Palette, font and asset sheets/popovers at 360 px and 1280 px are in `0014-preview-picker-screenshots/`, linked from the PR body. The browser test reproduces them under `/tmp/0014-screenshots/`.
