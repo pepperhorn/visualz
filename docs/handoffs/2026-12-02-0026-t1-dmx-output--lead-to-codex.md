@@ -45,6 +45,7 @@ None.
 
 ---
 ## Receiver ack
+I will implement the two serial backends, protocol detection, a 35 fps sender with reconnect and zero startup, and the device-access installer changes. I will change only the listed files, test with fake serial ports, and leave engine safety and hardware validation to later tasks. No open questions.
 
 ---
 ## Return
