@@ -26,9 +26,9 @@ Capture and disk writing are on separate threads joined by a ring buffer of seve
 
 ## First test milestone
 
-T1 and T2 can start in parallel. The first Pi test is a short 16- or 24-bit multitrack take from the connected X32 onto the existing USB thumb drive; XR18 qualification follows. T1 and T2 agree on separate service port 5212, CLI flags `--host`, `--port`, `--device`, `--channels`, `--rate`, `--record-dir`, and a named ALSA shared-capture device `visualz_capture`. Use a real, pre-mounted USB volume and refuse to arm or continue writes without it. T2 must provide a manual rollback to the working direct ALSA configuration. No automatic formatting or editing ALSA settings on the live Pi during implementation.
+T1 and T2 can start in parallel. The first Pi test is a short 16- or 24-bit multitrack take from the connected X32 onto the existing USB thumb drive; XR18 qualification follows. T1 and T2 agree on separate service port 5212, CLI flags `--host`, `--port`, `--device`, `--channels`, `--rate`, `--record-dir`, plus optional `--expected-uuid` pinned by the installer, and a named ALSA shared-capture device `visualz_capture`. Use a real, pre-mounted USB volume and refuse to arm or continue writes without it. T2 must provide a manual rollback to the working direct ALSA configuration. No automatic formatting or editing ALSA settings on the live Pi during implementation.
 
-The T1 return handoff pins the transport and status contract for the separate, same-origin recorder page in T3. T3 can add the existing app's navigation link once the shared web file is available, but that link does not block testing via the recorder URL.
+The T1 return handoff pins the transport and status contract for the separate, same-origin recorder page in T3. T3 can build and test against this published contract before T1 merges. After T1/T2/T3, verify the three together and ensure the installer copies the recorder web directory. A link from the Live page can follow the first test and waits for concurrent edits to the shared web file.
 
 ## Tasks
 
@@ -49,14 +49,14 @@ The T1 return handoff pins the transport and status contract for the separate, s
 - **Notes / gotchas:** the shared-capture layer must be defined for the mixer's full channel count and its actual sample rate, and both the visuals and the recorder must open it by the same name. Changing the main install script from 0001 T5 goes through the lead.
 
 ### T3 — Record page and Live-page control
-- **Depends on:** T1; 0001 T4 merged
-- **Route:** implement (alt)
-- **Owns:** `web/recorder/**`, `tests/web/recorder/**`, and the Record widget on the Live page (exact file named in the handoff once 0001 T4 has merged)
-- **Acceptance:** page side of AC7 to AC9
+- **Depends on:** the published T1 API contract for implementation, T1 merge for integration; 0001 T4 merged.
+- **Route:** implement (alt).
+- **Owns:** `web/recorder/**`, `tests/web/recorder/**`, task handoffs.
+- **Acceptance:** page side of first-test AC9: sticky transport, elapsed time, original USB channel numbers, inclusion and levels, depth and optional gig name. Live navigation, markers and extra drive controls are follow-ups.
 - **Verify:** `.venv/bin/ruff check . && .venv/bin/pytest`
 
 ## Merge order
-T1 and T2 in parallel → T3 → human runs AC10.
+T1 and T2 in parallel. T3 starts when the T1 HTTP contract is published and merges after T1. Lead verifies the combined install and operator runs hardware acceptance.
 
 ## Risks
 - **USB bus contention** on a Pi 2/3 (mixer, drive, webcam, Wi-Fi adapter on one USB 2.0 bus) causing dropouts at 18 tracks. Mitigation: buffer, priority, AC10 measured with and without the webcam; fallback is fewer tracks or 16-bit.

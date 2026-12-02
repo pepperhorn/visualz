@@ -6,7 +6,7 @@
 - **Branch:** orch/0012-fractional-control-sliders
 - **Base commit:** 4df6db9
 - **Port:** 5320
-- **Status:** open
+- **Status:** closed
 
 ## Goal
 
@@ -34,3 +34,5 @@ xvfb-run -a .venv/bin/pytest
 Run Chromium with Playwright available.
 
 ## Receiver ack
+
+Implement bounded fractional sliders across shared forms and collection editors, with visible values, usable linear Gain adjustment around 1×, numerical commit events and editing-safe synchronization. Preserve exact entry, integer/channel/null handling and validation. Own web/index.html, tests/web/** and task handoffs only. Verify with Ruff and Chromium under Xvfb; no deployment or Pi access. No open questions.
