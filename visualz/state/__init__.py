@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import time
+from uuid import uuid4
 from queue import Queue
 from threading import Lock, Thread
 
@@ -15,7 +16,7 @@ from pathlib import Path
 from threading import RLock, Timer
 from types import MappingProxyType
 
-from visualz.schema import defaults, validate
+from visualz.schema import defaults, validate, scene_asset_paths
 from visualz.schema.migrations import migrate, SCHEMA_VERSION
 
 COLLECTIONS = {
@@ -26,13 +27,36 @@ COLLECTIONS = {
 }
 
 
-def merge(target, patch):
-    """Recursive object merge; arrays/scalars replace. Null is a stored value."""
+def same_json(left, right):
+    """Compare JSON values without Python's bool/number equality coercion."""
+    pending = [(left, right)]
+    while pending:
+        left, right = pending.pop()
+        if type(left) is not type(right):
+            return False
+        if isinstance(left, dict):
+            if left.keys() != right.keys():
+                return False
+            pending.extend((value, right[key]) for key, value in left.items())
+        elif isinstance(left, list):
+            if len(left) != len(right):
+                return False
+            pending.extend(zip(left, right))
+        elif left != right:
+            return False
+    return True
+
+
+def merge(target, patch, path=()):
+    """Recursive merge; scene backgrounds and arrays/scalars replace. Null is stored."""
     if not isinstance(patch, dict):
         raise ValueError("patch must be an object")
     for key, value in patch.items():
-        if isinstance(value, dict) and isinstance(target.get(key), dict):
-            merge(target[key], value)
+        background = key == "background" and (
+            path == ("live_scene",) or (len(path) == 2 and path[0] == "scenes")
+        )
+        if isinstance(value, dict) and isinstance(target.get(key), dict) and not background:
+            merge(target[key], value, (*path, key))
         else:
             target[key] = deepcopy(value)
     return target
@@ -227,7 +251,7 @@ class Store:
             for name, message, kind, key, live in entries[:50]:
                 if key not in resolved_ids:
                     resolved_ids[key] = (live in self._disk_documents and
-                                        state[collection].get(key) == self._disk_documents[live])
+                                        same_json(state[collection].get(key), self._disk_documents[live]))
                 problems.append(dict(file=name, error=message, kind=kind,
                                      resolved=kind != "conflict" and resolved_ids[key]))
             values = {
@@ -278,14 +302,14 @@ class Store:
             json.dumps(state, allow_nan=False)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"State must contain finite JSON values: {exc}") from exc
-        for key in ("settings", "now_playing"):
-            if previous is None or state[key] != previous[key]:
+        for key in ("settings", "now_playing", "live_scene"):
+            if previous is None or not same_json(state[key], previous[key]):
                 validate(key, state[key])
         for collection, schema in COLLECTIONS.items():
             if not isinstance(state[collection], dict):
                 raise ValueError(f"{collection}: expected object")
             for key, value in state[collection].items():
-                if previous is None or previous[collection].get(key) != value:
+                if previous is None or not same_json(previous[collection].get(key), value):
                     validate(schema, value)
                 if value["id"] != key:
                     raise ValueError(f"{collection}: key must match id")
@@ -293,6 +317,13 @@ class Store:
             if state[field] is not None and state[field] not in state[collection]:
                 raise ValueError(f"{field}: missing reference")
         paths = {asset["path"] for asset in state["assets"].values()}
+        for owner, config in [("live_scene", state["live_scene"]), *state["scenes"].items()]:
+            layers = config.get("layers") or []
+            if len({layer["id"] for layer in layers}) != len(layers):
+                raise ValueError(f"{owner}.layers: duplicate id")
+            for path in scene_asset_paths(config):
+                if path not in paths:
+                    raise ValueError(f"{owner}: missing asset reference {path}")
         for owner, settings in [
             ("settings", state["settings"]),
             *[(f"scene.{k}", v) for k, v in state["scenes"].items()],
@@ -349,7 +380,76 @@ class Store:
                     logging.exception("State subscriber failed")
             return deepcopy(candidate)
 
+    def recall_scene(self, key):
+        """Publish one independent cue; consumers restart on generation changes."""
+        def recall(state):
+            scene = state["scenes"][key]
+            state["active_scene"] = key
+            for field in ("mode", "modes", "look", "picture_set", "source_asset"):
+                if field in scene:
+                    value = deepcopy(scene[field])
+                    if field == "modes":
+                        state["settings"][field].update(value)
+                    else:
+                        state["settings"][field] = value
+            for field in ("background", "layers"):
+                if field in scene:
+                    state["live_scene"][field] = deepcopy(scene[field])
+            if "layers" in scene:
+                state["active_overlay"] = None
+            state["live_scene"]["generation"] += 1
+        return self.transaction(recall)
+
+    def copy_scene_template(self, key, template_id):
+        """Copy library content once; the resulting layers have no library reference."""
+        def copy(state):
+            scene = state["scenes"][key]
+            template = state["overlays"][template_id]
+            if template["logo"] is None and not template["texts"]:
+                return
+            layers = scene.setdefault("layers", [])
+            if template["logo"] is not None:
+                layers.append({
+                    "id": uuid4().hex, "visible": True, "type": "image",
+                    "image": deepcopy(template["logo"]),
+                })
+            if template["texts"]:
+                animation = template["animation"]
+                presets = {"cut": "none", "fade": "fade", "slide": "slide-left", "mtv": "scale"}
+                layers.append({
+                    "id": uuid4().hex, "visible": True, "type": "text",
+                    "texts": deepcopy(template["texts"]),
+                    "variables": deepcopy(template["variables"]),
+                    "timing": {
+                        "enter": {"preset": presets[animation["enter"]], "seconds": animation["duration"]},
+                        "exit": {"preset": presets[animation["leave"]], "seconds": animation["duration"]},
+                        "playback": "loop" if animation["repeat_minutes"] else (
+                            "once" if animation["show_seconds"] else "stay"
+                        ),
+                        "hold_seconds": animation["show_seconds"],
+                        "gap_seconds": animation["repeat_minutes"] * 60,
+                    },
+                })
+        return self.transaction(copy)
+
+    def capture_scene(self, key):
+        """Explicitly update a preset from the current live values."""
+        def capture(state):
+            scene = state["scenes"][key]
+            for field in ("mode", "modes", "look", "picture_set", "source_asset"):
+                scene[field] = deepcopy(state["settings"][field])
+            for field in ("background", "layers"):
+                value = state["live_scene"][field]
+                if value is None:
+                    scene.pop(field, None)
+                else:
+                    scene[field] = deepcopy(value)
+        return self.transaction(capture)
+
     def patch(self, patch):
+        if (isinstance(patch, dict) and isinstance(patch.get("live_scene"), dict)
+                and "generation" in patch["live_scene"]):
+            raise ValueError("live_scene.generation is owned by scene recall")
         return self.transaction(lambda state: merge(state, patch))
 
     def submit(self, patch):
@@ -384,7 +484,7 @@ class Store:
                             def apply(state):
                                 for collection in ("picture_sets", "scenes", "overlays"):
                                     for key, value in loaded[collection].items():
-                                        if before[collection].get(key) != value:
+                                        if not same_json(before[collection].get(key), value):
                                             state[collection][key] = value
 
                             self.transaction(apply)
@@ -405,11 +505,11 @@ class Store:
         with self._flush_lock:
             with self._lock:
                 current = self._data  # Published dictionaries are never mutated again.
-            if current == self._persisted:
+            if same_json(current, self._persisted):
                 return
             previous = self._persisted or {}
             for collection in COLLECTIONS:
-                if current[collection] == previous.get(collection):
+                if same_json(current[collection], previous.get(collection)):
                     continue
                 directory = self.data_dir / collection
                 directory.mkdir(exist_ok=True)
@@ -428,15 +528,15 @@ class Store:
                     if documents:
                         try:
                             value = json.loads(old.read_text())
-                            unchanged = old in self._disk_documents and self._disk_documents[old] == value
+                            unchanged = old in self._disk_documents and same_json(self._disk_documents[old], value)
                             if not unchanged:
                                 candidate = self._document_candidate(old, current, collection)
                                 memory = current[collection].get(old.stem)
                                 baseline = self._document_values.get((collection, old.stem))
-                                if value == memory:
+                                if same_json(value, memory):
                                     self._disk_documents[old] = value
                                     self._document_values[collection, old.stem] = value
-                                elif (memory is not None and memory != baseline) or (
+                                elif (memory is not None and not same_json(memory, baseline)) or (
                                     memory is None and (collection, old.stem) in self._document_values
                                 ):
                                     self._reject_document(old, ValueError(
@@ -446,11 +546,11 @@ class Store:
                                 elif memory is not None:
                                     # Apply only if a concurrent writer has not changed this id.
                                     def adopt(state):
-                                        if state[collection].get(old.stem) == memory:
+                                        if same_json(state[collection].get(old.stem), memory):
                                             state[collection][old.stem] = candidate[collection][old.stem]
 
                                     committed = self._transaction(adopt, closing=True)
-                                    if committed[collection].get(old.stem) == value:
+                                    if same_json(committed[collection].get(old.stem), value):
                                         current = deepcopy(current)
                                         current[collection][old.stem] = value
                                         self._disk_documents[old] = value
@@ -469,7 +569,7 @@ class Store:
                         continue
                     baseline = (self._document_values.get((collection, key)) if documents
                                 else old_values.get(key))
-                    if baseline != value or (documents and not path.exists()
+                    if not same_json(baseline, value) or (documents and not path.exists()
                                              and path not in self._disk_documents
                                              and key not in old_values
                                              and self._persisted is None):
@@ -488,7 +588,7 @@ class Store:
                 atomic_write(self.data_dir / "state.json.bak", self._last_good)
             atomic_write(self.data_dir / "state.json", encoded)
             self._last_good = encoded
-            if current["settings"] != previous.get("settings"):
+            if not same_json(current["settings"], previous.get("settings")):
                 atomic_write(
                     self.data_dir / "settings.json", json.dumps(current["settings"]).encode()
                 )

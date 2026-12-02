@@ -52,7 +52,7 @@ def test_upgrade_preserves_show_state_and_backup(tmp_path, version):
     old["active_scene"] = "saved"
     (tmp_path / "state.json").write_text(json.dumps(old))
     expected = deepcopy(old)
-    expected["schema_version"] = 3
+    expected["schema_version"] = 4
     for mode in NEW_MODES:
         expected["settings"]["modes"].setdefault(mode, {"params": {}, "quality": "auto"})
     if version != 2:

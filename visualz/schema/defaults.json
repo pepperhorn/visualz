@@ -216,5 +216,10 @@
   },
   "active_scene": null,
   "active_overlay": null,
-  "schema_version": 3
+  "schema_version": 4,
+  "live_scene": {
+    "generation": 0,
+    "background": null,
+    "layers": null
+  }
 }

@@ -8,7 +8,7 @@ from copy import deepcopy
 
 from visualz.schema import PALETTE_PRESETS, defaults
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def stamp_version(state):
@@ -31,7 +31,15 @@ def install_visual_modes(state):
     return state
 
 
-MIGRATIONS = {0: stamp_version, 1: install_palettes, 2: install_visual_modes}
+def install_scene_contract(state):
+    state["live_scene"] = {"generation": 0, "background": None, "layers": None}
+    state["schema_version"] = 4
+    return state
+
+
+MIGRATIONS = {
+    0: stamp_version, 1: install_palettes, 2: install_visual_modes, 3: install_scene_contract,
+}
 
 
 def migrate(state):
