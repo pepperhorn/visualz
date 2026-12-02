@@ -5,7 +5,7 @@
 > Waiting on: `child <taskId>` · `review <taskId>` · `ci` · `human: <why>` · `lead: <next action>`. Set it on every status change. A row needs the lead when it starts with `lead`, or when it's empty and Status is dispatched, in-review, changes-requested, ready, or merged. The lead's Stop hook won't let the lead end its turn while any row needs it.
 > Type: normal items have a spec and plan. Quick items have the title prefix `[quick]` (no spec or plan, a short handoff). PRs adopted by `orch-sweep` have the prefix `[pr]`.
 
-Next ID: 0013
+Next ID: 0018
 
 ## Active
 
@@ -17,7 +17,17 @@ Next ID: 0013
 | 0004 | X32 Rack support (X-USB card, S16 stage box): mixer profile and 32-track recording | specced | human: approve spec 0004 and answer its 3 open questions; plan and build follow 0002 and 0003 | — | — | — | — | — | [spec](../specs/0004-x32-support.md) | — | — | 2026-11-14 |
 
 
-| 0012 | [quick] Sliders for bounded fractional controls | dispatched | lead: delegate | codex/gpt-6.1-sol | orch/0012-fractional-control-sliders | — | — | — | — | — | [dispatch](../handoffs/2026-12-02-0012-fractional-control-sliders--lead-to-codex.md) | 2026-12-02 |
+| 0012 | [quick] Sliders for bounded fractional controls | changes-requested | lead: fix canceled and rejected drafts and manual interval units | impl: codex/gpt-6.1-sol; review: codex/gpt-6.2-sol | orch/0012-fractional-control-sliders | https://github.com/pepperhorn/visualz/pull/14 | /home/t3box/.t3/worktrees/visualz/t3-0e4dc859-fcdd8a5c5320810b | 0012-impl-r1; 0012-review-r1 | — | — | [dispatch](../handoffs/2026-12-02-0012-fractional-control-sliders--lead-to-codex.md) · [return](https://github.com/pepperhorn/visualz/blob/9d45d8fd8065c49480bd791d1139df5ae93fb9a0/docs/handoffs/2026-12-02-0012-fractional-control-sliders--codex-to-lead.md) | 2026-12-02 |
+
+| 0013 | [quick] Live overlay on/off toggle and clearer fade settings | proposed | child 0012: wait for shared web UI file before dispatch | — | — | — | — | — | — | — | — | 2026-12-02 |
+
+| 0014 | Overlay font popup with live type samples | proposed | child 0012 and queued 0013: shared web UI file | — | — | — | — | — | — | — | 2026-12-02 |
+
+| 0015 | Full Visualz backup ZIP in System | dispatched | child 0015-t1-impl-r1 (run ID below); T2 waits for shared UI work | T1: codex/gpt-6.1-sol | T1: orch/0015-t1-system-backup | — | — | 0015-t1-impl-r1 | [spec](../specs/0015-system-backup.md) | [plan](../plans/0015-system-backup.md) | [T1 dispatch](../handoffs/2026-12-02-0015-t1-system-backup--lead-to-codex.md) | 2026-12-02 |
+
+| 0016 | Optional transparency for animated video logos | proposed | child 0015-t1 and shared web UI work; then spec codec and reconversion path | — | — | — | — | — | — | — | — | 2026-12-02 |
+
+| 0017 | Align the phone UI with the Visualz mockups | planned | child 0012 and queued 0013: T1 waits for shared web UI file; T2 also waits for font picker | — | — | — | — | — | [spec and audit](../specs/0017-phone-ui-mockup-alignment.md) | [plan](../plans/0017-phone-ui-mockup-alignment.md) | — | 2026-12-02 |
 
 ## Done / closed
 
@@ -56,6 +66,15 @@ Next ID: 0013
 Last health scan: never
 
 ## Log
+2026-12-02 0017 planned — compared deployed Visualz on a 412 × 915 viewport with the supplied mockups. Live has a 3,866 px page with overlay tiles after the auto-cycle setup; Look and the editor bury common actions in nested forms. T1 focuses on Live, Look and navigation; T2 on the editor. Mixer mockups remain 0002/0004, not placeholder Visualz controls.
+2026-12-02 0016 proposed — opt-in Preserve transparency for animated logo videos, first target WebM VP8/VP9 with embedded alpha. Off by default; no chroma key. Plan a way to reprocess a retained original as a logo, and test transparent, semitransparent and opaque pixels on the renderer. Gallery clips use a distinct opaque transcode, so don't silently change it. FFmpeg libvpx decoder handles WebM alpha: https://www.ffmpeg.org/doxygen/8.1/libvpxdec_8c_source.html.
+2026-12-02 0012 changes-requested — r1 reproduced a stale save after touch cancellation, stale range on rejected exact overlay edit, and a false beats label on manual picture sets. Lead fixing in isolated worktree.
+2026-12-02 0015-t1 dispatched — codex/gpt-6.1-sol; task node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0015-t1-impl-r1; thread thread:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0015-t1-impl-r1.
+2026-12-02 0015 dispatched — user requested a System ZIP of current Visualz config and assets. T1 builds the archive, T2 adds the System download control after the changes to the same web UI file. No OS or recordings, and no restore UI.
+2026-12-02 0014 proposed — overlay font selector should be a phone-friendly popup with current text (or a sample) shown in the actual font, clear System versus bundled/uploaded choices, keyboard selection and cancel without saving. Preview from actual local fonts without a CDN, and do not display a fallback as though it is the real face. Preserve saved font names and uploaded font associations. Sequence after the existing edits to web/index.html.
+2026-12-02 0013 proposed — user requested Live overlay on/off. Tapping an inactive overlay activates it; tapping the current one clears it; tapping another switches to it. Show On/Off and aria-pressed from shared stage state. Expose existing per-overlay Enter, Leave and shared duration clearly (fade recommended; no global setting or API change). Verify both transition directions and two-client sync in Chromium. Wait for 0012 because both edit web/index.html.
+2026-12-02 0012 in-review — PR #14 at 9d45d8f; Ruff clean, 276 Chromium/Xvfb tests passed. Independent review codex/gpt-6.2-sol: node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0012-review-r1.
+2026-12-02 0012 dispatched — fractional control sliders; task node:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0012-impl-r1; thread thread:delegated-task:command%3Amcp%3A029d7dd0-fdce-4330-970f-8144ce654c23%3Adelegate-task%3A0012-impl-r1.
 2026-12-02 0011 in-review→closed — PR #13 merged and Pi UI updated; audio settings unchanged.
 2026-12-02 0011 — review r1 identified blank field sending index -1. Lead fixed at 361e22086364f4e9b7e52f4a48c07c52dcfc7f00; all 273 tests passed with Chromium. Re-review task 0011-review-r2.
 2026-12-02 0011 dispatched→in-review — PR #13 at aeccc2b7355dc799ff6979172adf28408db4e08a, 273 passing tests; review task node:delegated-task:command%3Amcp%3A04bb3d4a-63e3-4523-95ce-d2a60c073f9c%3Adelegate-task%3A0011-review-r1.
