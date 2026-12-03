@@ -5,6 +5,7 @@ latest_frame() returns an owned RGB PIL image, or None before the first frame;
 snapshot() raises when no current frame is available. Neither waits for ffmpeg.
 """
 
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import os
 import json
@@ -131,32 +132,181 @@ def video_keyframe(cluster):
     return video_timing(cluster)[2]
 
 
-def keyframe_cluster(cluster, keyframe_offset=None):
-    """Drop leading video and audio preceding the keyframe, preserving PTS.
-
-    Active recordings still receive the original cluster. Only new file starts
-    and new pre-roll history use this independent-decode boundary.
-    """
-    _, blocks = cluster_blocks(cluster)
-    keyframe = next(
-        b
-        for b in blocks
-        if b[2] == 1 and b[4] and (keyframe_offset is None or b[0] == keyframe_offset)
-    )
-    drop = {
-        b[0]
-        for b in blocks
-        if (b[2] == 1 and b[0] < keyframe[0]) or (b[2] != 1 and b[3] < keyframe[3])
-    }
+def cluster_slice(cluster, video_start=0, video_end=None, audio_start=None, audio_end=None):
+    base, blocks = cluster_blocks(cluster)
+    keep = set()
+    for start, _, track, relative, _ in blocks:
+        pts = (base + relative) / 1000
+        if track == 1:
+            selected = start >= video_start and (video_end is None or start < video_end)
+        else:
+            selected = (audio_start is None or pts >= audio_start) and (
+                audio_end is None or pts < audio_end
+            )
+        if selected:
+            keep.add(start)
+    if not keep:
+        return None
     _, offset = ebml_value(cluster, 4)
     body = b"".join(
         cluster[start:end]
         for tag, start, _, end in ebml_elements(cluster, offset)
-        if start not in drop and tag not in {0xBF, 0xA7, 0xAB}
+        if tag not in {0xBF, 0xA7, 0xAB} and (tag not in {0xA3, 0xA0} or start in keep)
     )
     length = next(n for n in range(1, 9) if len(body) < (1 << (7 * n)) - 1)
     size = (len(body) | (1 << (7 * length))).to_bytes(length, "big")
     return CLUSTER + size + body
+
+
+def keyframe_cluster(cluster, keyframe_offset=None):
+    base, blocks = cluster_blocks(cluster)
+    key = next(
+        b
+        for b in blocks
+        if b[2] == 1 and b[4] and (keyframe_offset is None or b[0] == keyframe_offset)
+    )
+    return cluster_slice(cluster, key[0], audio_start=(base + key[3]) / 1000)
+
+
+@dataclass(frozen=True)
+class PreRollEntry:
+    pts: float
+    monotonic: float
+    chunks: tuple[bytes, ...]
+
+    @property
+    def size(self):
+        return sum(map(len, self.chunks))
+
+
+def select_start(entries, start_at):
+    """Choose the latest covering keyframe, otherwise the earliest future one."""
+    if not entries:
+        return None
+    eligible = [entry for entry in entries if entry.monotonic <= start_at]
+    entry = (
+        max(eligible, key=lambda entry: entry.monotonic)
+        if eligible
+        else min(entries, key=lambda entry: entry.monotonic)
+    )
+    return entry, (start_at - entry.monotonic) * 1000
+
+
+@dataclass
+class Reservation:
+    requested: float
+    header: bytes | None
+    entries: tuple[PreRollEntry, ...] = ()
+    reason: str = "cold_start"
+    fallback: str | None = None
+    error: str | None = None
+
+    @property
+    def first(self):
+        return self.entries[0].monotonic if self.entries else None
+
+    @property
+    def data(self):
+        return tuple(chunk for entry in self.entries for chunk in entry.chunks)
+
+
+class PreRollBuffer:
+    """One keyframe-entry sequence; its caller owns synchronization."""
+
+    def __init__(self):
+        self.header = None
+        self.entries = []
+        self.reason = "cold_start"
+        self.reservation = None
+
+    @property
+    def size(self):
+        return (
+            len(self.header or b"") + sum(entry.size for entry in self.entries)
+            if self.entries
+            else 0
+        )
+
+    def append(self, cluster, clock_offset):
+        base, blocks = cluster_blocks(cluster)
+        keys = [block for block in blocks if block[2] == 1 and block[4]]
+        prefix = (
+            cluster_slice(cluster, video_end=keys[0][0], audio_end=(base + keys[0][3]) / 1000)
+            if keys
+            else cluster
+        )
+        if self.entries and prefix:
+            last = self.entries[-1]
+            self.entries[-1] = replace(last, chunks=last.chunks + (prefix,))
+        added = []
+        for index, key in enumerate(keys):
+            next_key = keys[index + 1] if index + 1 < len(keys) else None
+            pts = (base + key[3]) / 1000
+            segment = cluster_slice(
+                cluster,
+                key[0],
+                next_key[0] if next_key else None,
+                pts,
+                (base + next_key[3]) / 1000 if next_key else None,
+            )
+            entry = PreRollEntry(pts, pts + clock_offset, (segment,))
+            self.entries.append(entry)
+            added.append(entry)
+        return added
+
+    def trim(self, max_bytes, max_seconds, now):
+        """Drop only whole oldest entries, keeping the earliest fitting suffix."""
+        reason = None
+        size = self.size
+        while self.entries:
+            if size > max_bytes:
+                reason = "byte_limit"
+            elif now - self.entries[0].monotonic > max_seconds:
+                reason = "time_limit"
+            else:
+                break
+            size -= self.entries.pop(0).size
+        self.reason = None if self.entries else reason or self.reason
+        self.resolve(trim_reason=reason)
+
+    def reserve(self, requested):
+        reservation = Reservation(
+            requested, self.header, reason=self.reason or "start_before_buffer"
+        )
+        self.reservation = reservation
+        return self.resolve()
+
+    def resolve(self, reservation=None, *, trim_reason=None, error=None, finish=False):
+        reservation = reservation or self.reservation
+        if reservation is None or reservation is not self.reservation:
+            return reservation
+        if error:
+            reservation.error = reservation.error or error
+            reservation.entries = ()
+        else:
+            selected = select_start(self.entries, reservation.requested)
+            if selected:
+                entry, offset = selected
+                index = self.entries.index(entry)
+                reservation.entries = tuple(self.entries[index:])
+                reservation.fallback = (
+                    trim_reason or reservation.fallback or reservation.reason
+                    if offset < 0
+                    else None
+                )
+            else:
+                reservation.entries = ()
+                reservation.reason = trim_reason or self.reason or reservation.reason
+                reservation.fallback = reservation.reason
+        if finish or error:
+            self.reservation = None
+        return reservation
+
+    def reset(self, error):
+        self.resolve(error=error, finish=True)
+        self.entries.clear()
+        self.header = None
+        self.reason = "cold_start"
 
 
 def reap(process, timeout=3):
@@ -416,10 +566,7 @@ class Service:
             raise ValueError("Pre-roll limits must be positive and finite")
         self.preroll_max_bytes = preroll_max_bytes
         self.preroll_max_seconds = preroll_max_seconds
-        self._preroll = []
-        self._preparing = None
-        self._preroll_bytes = 0
-        self._preroll_reason = "cold_start"
+        self._buffer = PreRollBuffer()
         self._clock_offset = self._wall_offset = None
         self.device, self.input_format = device, input_format
         self.capture_size, self.frame_size, self.fps = capture_size, frame_size, fps
@@ -433,7 +580,7 @@ class Service:
         self._closed.set()
         self._stop = Event()
         self._thread = self._process = self._recording = None
-        self._frame = self._header = None
+        self._frame = None
         self._owner_state = "offline"
         self._owner_deadline = None
         self._capture_started = Event()
@@ -629,178 +776,40 @@ class Service:
                 with self._lock:
                     self._restarts += 1
 
-    def _drop_preparing_locked(self, preparing, reason):
-        preparing.update(first=None, bytes=0, reason=reason, fallback=reason)
-        preparing["data"].clear()
+    @property
+    def _header(self):
+        return self._buffer.header
 
-    def _bounded_history_locked(self, data, first, size, requested, now):
-        """Retain a decodable suffix within both caps, including its continuation."""
-        if size > self.preroll_max_bytes:
-            reason = "byte_limit"
-        elif now - first > self.preroll_max_seconds:
-            reason = "time_limit"
-        else:
-            return data, first, size, None
-        eligible = future = None
-        tail_size = len(self._header)
-        for index in range(len(data) - 1, -1, -1):
-            cluster = data[index]
-            base, blocks = cluster_blocks(cluster)
-            for block in blocks:
-                if block[2] != 1 or not block[4]:
-                    continue
-                start = (base + block[3]) / 1000 + self._clock_offset
-                if now - start > self.preroll_max_seconds:
-                    continue
-                if start <= requested and eligible is not None and start <= eligible[0]:
-                    continue
-                if start > requested and future is not None and start >= future[0]:
-                    continue
-                boundary = keyframe_cluster(cluster, block[0])
-                bounded_size = tail_size + len(boundary)
-                if bounded_size <= self.preroll_max_bytes:
-                    candidate = (start, index, boundary, bounded_size)
-                    if start <= requested:
-                        eligible = candidate
-                    else:
-                        future = candidate
-            tail_size += len(cluster)
-        selected = eligible or future
-        if selected is None:
-            return [], None, 0, reason
-        start, index, boundary, bounded_size = selected
-        return [boundary] + data[index + 1 :], start, bounded_size, reason
-
-    def _expire_preroll_locked(self, now):
-        if self._preroll:
-            data, first, size, reason = self._bounded_history_locked(
-                [data for data, _ in self._preroll],
-                self._preroll[0][1],
-                self._preroll_bytes,
-                float("inf"),
-                now,
-            )
-            if reason is not None:
-                self._preroll = [(block, first if n == 0 else None) for n, block in enumerate(data)]
-                self._preroll_bytes = size
-                self._preroll_reason = None if data else reason
-        preparing = self._preparing
-        if preparing is not None and preparing["first"] is not None:
-            data, first, size, reason = self._bounded_history_locked(
-                preparing["data"],
-                preparing["first"],
-                preparing["bytes"],
-                preparing["requested"],
-                now,
-            )
-            if reason is not None:
-                if data:
-                    preparing.update(
-                        data=data,
-                        first=first,
-                        bytes=size,
-                        reason=None,
-                        fallback=reason if first > preparing["requested"] else None,
-                    )
-                else:
-                    self._drop_preparing_locked(preparing, reason)
-
-    def _select_start_locked(self, cluster, requested, *, fallback=False):
-        base, blocks = cluster_blocks(cluster)
-        keys = [
-            (b, (base + b[3]) / 1000 + self._clock_offset) for b in blocks if b[2] == 1 and b[4]
-        ]
-        eligible = [entry for entry in keys if entry[1] <= requested]
-        if eligible:
-            block, first_at = max(eligible, key=lambda entry: entry[1])
-        elif fallback and keys:
-            block, first_at = min(keys, key=lambda entry: entry[1])
-        else:
-            return None
-        return keyframe_cluster(cluster, block[0]), first_at
-
-    def _prepare_start_locked(self, requested):
-        preparing = dict(
-            data=[],
-            first=None,
-            bytes=0,
-            requested=requested,
-            reason=self._preroll_reason or "start_before_buffer",
-            fallback=None,
-        )
-        if self._preroll:
-            selected = self._select_start_locked(self._preroll[0][0], requested, fallback=True)
-            if selected is not None:
-                data, first_at = selected
-                history = [data] + [data for data, _ in self._preroll[1:]]
-                preparing.update(
-                    data=history,
-                    first=first_at,
-                    bytes=len(self._header) + sum(map(len, history)),
-                    reason=None,
-                    fallback=preparing["reason"] if first_at > requested else None,
-                )
-        return preparing
+    def _trim_buffer_locked(self, now):
+        self._buffer.trim(self.preroll_max_bytes, self.preroll_max_seconds, now)
 
     def _relay_cluster_locked(self, cluster, arrived):
-        first, last, keyframe = video_timing(cluster)
+        first, last, _ = video_timing(cluster)
         if self._clock_offset is None and first is not None:
-            # A complete cluster arrives after its final frame. Anchor once per
-            # owner; preserve media intervals rather than pipe scheduling jitter.
             self._clock_offset = arrived - last
             self._wall_offset = time.time() - arrived
-        first_at = None if first is None else first + self._clock_offset
-        boundary = keyframe_cluster(cluster) if keyframe else cluster
-        if keyframe:
-            self._preroll.clear()
-            self._preroll_bytes = len(self._header)
-            self._preroll_reason = None
-        if self._preroll or keyframe:
-            # Keep every keyframe in the boundary cluster so Start can choose
-            # the latest one at or before its requested time.
-            self._preroll.append((boundary, first_at))
-            self._preroll_bytes += len(boundary)
-        self._expire_preroll_locked(arrived)
-        preparing = self._preparing
-        if preparing is not None:
-            selected = (
-                self._select_start_locked(cluster, preparing["requested"]) if keyframe else None
-            )
-            if selected is None and preparing["first"] is None and keyframe:
-                selected = self._select_start_locked(cluster, preparing["requested"], fallback=True)
-            if selected is not None and (
-                preparing["first"] is None
-                or selected[1] > preparing["first"]
-                or selected[1] <= preparing["requested"] < preparing["first"]
-            ):
-                data, start = selected
-                reason = preparing["reason"]
-                preparing.update(
-                    data=[data],
-                    first=start,
-                    bytes=len(self._header) + len(data),
-                    reason=None,
-                    fallback=reason if start > preparing["requested"] else None,
-                )
-            elif preparing["first"] is not None:
-                preparing["data"].append(cluster)
-                preparing["bytes"] += len(cluster)
-            self._expire_preroll_locked(arrived)
+        added = self._buffer.append(cluster, self._clock_offset)
+        self._trim_buffer_locked(arrived)
         recording = self._recording
         if recording and not recording.end.is_set():
+            chunks = (cluster,)
             if recording.pending:
-                if not keyframe:
+                selected = select_start(added, recording.metadata["start_at"])
+                if selected is None:
                     return
-                cluster, first_at = self._select_start_locked(
-                    cluster, recording.metadata["start_at"], fallback=True
+                entry, _ = selected
+                chunks = tuple(
+                    chunk for entry in added[added.index(entry) :] for chunk in entry.chunks
                 )
                 recording.pending = False
-                self._first_frame_locked(recording, first_at)
-            try:
-                recording.queue.put_nowait(cluster)
-            except Full:
-                recording.error = recording.error or "Video recording queue overflow"
-                recording.end.set()
+                self._first_frame_locked(recording, selected[0].monotonic)
+            for chunk in chunks:
+                try:
+                    recording.queue.put_nowait(chunk)
+                except Full:
+                    recording.error = recording.error or "Video recording queue overflow"
+                    recording.end.set()
+                    break
 
     def _first_frame_locked(self, recording, first_at):
         recording.metadata.update(
@@ -839,12 +848,10 @@ class Service:
         elif state not in {"online", "starting"}:
             self._owner_deadline = None
         if state == "online":
-            self._header, self._error = header, None
+            self._buffer.header, self._error = header, None
         else:
-            self._header = self._frame = None
-            self._preroll.clear()
-            self._preroll_bytes = 0
-            self._preroll_reason = "cold_start"
+            self._buffer.reset(error or f"Camera capture is {state}")
+            self._frame = None
             self._clock_offset = self._wall_offset = None
         if error is not None:
             self._error = error
@@ -910,9 +917,8 @@ class Service:
                 if error:
                     raise ValueError("Camera is not streaming: " + error)
                 header = self._header
-                self._expire_preroll_locked(time.monotonic())
-                preparing = self._prepare_start_locked(requested)
-                self._preparing = preparing
+                self._trim_buffer_locked(time.monotonic())
+                preparing = self._buffer.reserve(requested)
             try:
                 if not self.expected_uuid:
                     raise ValueError("Configure the VZREC filesystem UUID before recording")
@@ -948,15 +954,17 @@ class Service:
                             "Matroska TimestampScale=1ms; fixed per-owner offset; "
                             "wall=monotonic+paired_wall_offset",
                         )
-                        self._expire_preroll_locked(time.monotonic())
-                        if preparing["first"] is not None:
-                            recording.preroll = tuple(preparing["data"])
+                        self._trim_buffer_locked(time.monotonic())
+                        self._buffer.resolve(preparing, finish=True)
+                        if preparing.error:
+                            raise ValueError(preparing.error)
+                        if preparing.first is not None:
+                            recording.preroll = preparing.data
                             recording.pending = False
-                            recording.fallback = preparing["fallback"]
-                            self._first_frame_locked(recording, preparing["first"])
+                            recording.fallback = preparing.fallback
+                            self._first_frame_locked(recording, preparing.first)
                         else:
-                            recording.fallback = preparing["reason"]
-                        self._preparing = None
+                            recording.fallback = preparing.reason
                         self._recording = recording
                         recording._commit.set()
                         return recording._status_locked()
@@ -974,7 +982,7 @@ class Service:
                     raise
             finally:
                 with self._lock:
-                    self._preparing = None
+                    self._buffer.resolve(preparing, error="Recording setup cancelled", finish=True)
 
     def stop_recording(self):
         with self._lifecycle:
@@ -988,11 +996,11 @@ class Service:
         with self._lock:
             healthy = self._owner_error_locked(self._process) is None
             recording = self._recording
-            self._expire_preroll_locked(time.monotonic())
+            self._trim_buffer_locked(time.monotonic())
             result = dict(
-                preroll_bytes=self._preroll_bytes,
-                preroll_available=bool(self._preroll),
-                preroll_reason=self._preroll_reason,
+                preroll_bytes=self._buffer.size,
+                preroll_available=bool(self._buffer.entries),
+                preroll_reason=self._buffer.reason,
                 device=self.device,
                 capture_state=self._owner_state,
                 streaming=healthy,

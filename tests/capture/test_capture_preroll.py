@@ -36,29 +36,29 @@ def test_caps_drop_history_and_next_keyframe_recovers(limit):
         preroll_max_bytes=64 if limit == "bytes" else 4096, preroll_max_seconds=0.5
     )
     with service._lock:
-        assert service._preroll_reason == "cold_start"
+        assert service._buffer.reason == "cold_start"
         service._relay_cluster_locked(cluster(0, keyframe=True), 100)
         for n in range(1, 5):
             service._relay_cluster_locked(
                 cluster(n * 100), 100 + n * (0.2 if limit == "time" else 0.1)
             )
-        assert not service._preroll
-        assert service._preroll_bytes == 0
-        assert service._preroll_reason == ("byte_limit" if limit == "bytes" else "time_limit")
+        assert not service._buffer.entries
+        assert service._buffer.size == 0
+        assert service._buffer.reason == ("byte_limit" if limit == "bytes" else "time_limit")
         service._relay_cluster_locked(cluster(500, keyframe=True), 100.5)
-        assert len(service._preroll) == 1
-        assert service._preroll_bytes <= service.preroll_max_bytes
-        assert service._preroll_reason is None
+        assert len(service._buffer.entries) == 1
+        assert service._buffer.size <= service.preroll_max_bytes
+        assert service._buffer.reason is None
 
 
-def test_keyframe_replaces_previous_gop_and_status_expires_idle_history(monkeypatch):
+def test_keyframes_remain_until_status_expires_history(monkeypatch):
     service = relay_service()
     now = time.monotonic()
     with service._lock:
         service._relay_cluster_locked(cluster(0, keyframe=True), now)
         service._relay_cluster_locked(cluster(100), now + 0.1)
         service._relay_cluster_locked(cluster(200, keyframe=True), now + 0.2)
-        assert [data for data, _ in service._preroll] == [cluster(200, keyframe=True)]
+        assert [entry.pts for entry in service._buffer.entries] == [0, 0.2]
     monkeypatch.setattr("visualz.capture.time.monotonic", lambda: now + 7)
     assert not service.status()["preroll_available"]
     assert service.status()["preroll_reason"] == "time_limit"
@@ -115,7 +115,7 @@ def test_pending_fallback_and_first_keyframe_timing(manual_service, reason):
         if reason == "start_before_buffer":
             service._relay_cluster_locked(cluster(1000, keyframe=True), now)
         else:
-            service._preroll_reason = reason
+            service._buffer.reason = reason
     result = service.start_recording("pending", now - 0.1)
     assert result["pending"] == (reason != "start_before_buffer")
     assert result["preroll_fallback"] == reason
@@ -137,7 +137,7 @@ def test_history_is_invalidated_on_owner_failure():
     with service._lock:
         service._relay_cluster_locked(cluster(1000, keyframe=True), time.monotonic())
         service._fail_owner_locked(service._process, "lost input")
-        assert not service._preroll
+        assert not service._buffer.entries
         assert service._clock_offset is None
 
 
@@ -186,15 +186,15 @@ def test_preparing_history_also_obeys_byte_cap(manual_service):
     def create_drive(uuid):
         with service._lock:
             service._relay_cluster_locked(cluster(1100), now)
-            assert service._preparing["reason"] == "byte_limit"
-            assert not service._preparing["data"]
+            assert service._buffer.reservation.reason == "byte_limit"
+            assert not service._buffer.reservation.data
         return factory(uuid)
 
     service.drive_factory = create_drive
     started = service.start_recording("prepare-cap")
     assert started["pending"]
     assert started["preroll_fallback"] == "byte_limit"
-    assert service._preparing is None
+    assert service._buffer.reservation is None
     service.stop_recording()
 
 
@@ -203,7 +203,7 @@ def test_midcluster_keyframe_trim_preserves_timing_and_aligned_audio(block_group
     from queue import Queue
     from threading import Event
 
-    from visualz.capture import cluster_blocks, keyframe_cluster, video_keyframe
+    from visualz.capture import cluster_blocks, keyframe_cluster, video_keyframe, select_start
 
     def element(tag, body):
         return bytes([tag, 0x80 | len(body)]) + body
@@ -232,9 +232,10 @@ def test_midcluster_keyframe_trim_preserves_timing_and_aligned_audio(block_group
     service = relay_service()
     with service._lock:
         service._relay_cluster_locked(original, 100)
-        data, first_at = service._preroll[0]
+        entry = service._buffer.entries[0]
+        data, first_at = entry.chunks[0], entry.monotonic
         assert data == trimmed
-        assert service._select_start_locked(data, 100)[0] == trimmed
+        assert select_start(service._buffer.entries, 100)[0].chunks[0] == trimmed
         assert first_at == pytest.approx(99.96)
         recording = SimpleNamespace(
             metadata={"start_at": 100}, pending=True, end=Event(), queue=Queue()
@@ -262,11 +263,11 @@ def test_keyframe_during_setup_is_handed_to_recording(manual_service, monkeypatc
 
     def inject():
         with service._lock:
-            assert service._preparing is not None
-            assert service._preparing["reason"] == history
+            assert service._buffer.reservation is not None
+            assert service._buffer.reservation.reason == history
             service._relay_cluster_locked(key, now + 1)
             service._relay_cluster_locked(during, now + 1.1)
-            assert service._preparing["data"] == [key, during]
+            assert service._buffer.reservation.data == (key, during)
 
     if phase == "drive":
         factory = service.drive_factory
@@ -290,7 +291,7 @@ def test_keyframe_during_setup_is_handed_to_recording(manual_service, monkeypatc
     assert started["preroll_fallback"] == history
     assert started["take_offset_ms"] == pytest.approx(-1000)
     with service._lock:
-        assert service._preparing is None
+        assert service._buffer.reservation is None
         service._relay_cluster_locked(live, now + 1.2)
     stopped = service.stop_recording()
     assert stopped["video_packets"] > 0
@@ -359,7 +360,11 @@ def test_setup_byte_overflow_keeps_new_boundary_if_it_fits(manual_service, cap, 
     def setup(uuid):
         with service._lock:
             service._relay_cluster_locked(incoming, now + 0.1)
-            assert service._preparing["bytes"] <= cap
+            assert (
+                sum(entry.size for entry in service._buffer.reservation.entries)
+                + len(service._header)
+                <= cap
+            )
         return factory(uuid)
 
     service.drive_factory = setup
@@ -385,8 +390,8 @@ def test_cap_retries_later_keyframe_in_same_cluster(reason):
     raw = CLUSTER + bytes([0x80 | len(body)]) + body
     with service._lock:
         service._relay_cluster_locked(raw, now)
-        assert service._preroll
-        assert service._preroll[0][1] == pytest.approx(now)
-        assert video_timing(service._preroll[0][0])[0] == 7
-        assert service._preroll_bytes <= service.preroll_max_bytes
+        assert service._buffer.entries
+        assert service._buffer.entries[0].monotonic == pytest.approx(now)
+        assert video_timing(service._buffer.entries[0].chunks[0])[0] == 7
+        assert service._buffer.size <= service.preroll_max_bytes
     assert service.status()["preroll_available"]

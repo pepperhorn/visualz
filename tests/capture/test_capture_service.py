@@ -323,14 +323,9 @@ def test_recording_backpressure_does_not_block_live_frames(capture, monkeypatch)
 
 def test_zero_video_packets_fail_validation(capture, monkeypatch):
     service, _ = capture
-    from visualz.capture import video_timing
-
     with service._lock:
-        service._preroll.clear()
-        service._preroll_bytes = 0
-        monkeypatch.setattr(
-            "visualz.capture.video_timing", lambda cluster: (*video_timing(cluster)[:2], False)
-        )
+        service._buffer.entries.clear()
+        monkeypatch.setattr(service._buffer, "append", lambda cluster, clock: [])
     service.start_recording("no-keyframe")
     time.sleep(0.1)
     assert service.status()["pending"]

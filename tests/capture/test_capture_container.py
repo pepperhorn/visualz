@@ -248,7 +248,7 @@ def test_short_takes_across_later_gops_and_pending_midcluster(synthetic_capture,
         assert metadata["take_offset_ms"] == stopped["take_offset_ms"]
 
     with service._lock:
-        initial_first = service._preroll[0][1]
+        initial_first = service._buffer.entries[0].monotonic
     for index, frames in enumerate([210, 330, 450]):
         wait_for(lambda: service.status()["frames"] >= frames)
         started = service.start_recording(f"later-gop-{index}")
@@ -261,8 +261,7 @@ def test_short_takes_across_later_gops_and_pending_midcluster(synthetic_capture,
     # Exhaust history and exercise the same boundary on the pending path.
     service.preroll_max_bytes = 1
     with service._lock:
-        service._preroll.clear()
-        service._preroll_bytes = 0
+        service._buffer.entries.clear()
     started = service.start_recording("pending-midcluster")
     assert started["pending"]
     wait_for(lambda: not service.status()["pending"])
@@ -282,7 +281,7 @@ def test_keyframe_arrives_during_real_expired_history_setup(synthetic_capture):
     def setup(uuid):
         def boundary_ready():
             with service._lock:
-                return service._preparing["first"] is not None
+                return service._buffer.reservation.first is not None
 
         wait_for(boundary_ready)
         return factory(uuid)
@@ -380,7 +379,7 @@ def test_real_gop_cap_edges_keep_decodable_boundary(synthetic_capture, tmp_path,
             for cluster in prefix:
                 relay(cluster)
             if edge == "setup_bytes":
-                service.preroll_max_bytes = service._preroll_bytes
+                service.preroll_max_bytes = service._buffer.size
                 assert len(header) + len(keyframe_cluster(incoming)) <= service.preroll_max_bytes
         if edge == "live_status_expiry":
             service.preroll_max_seconds = 2
@@ -390,7 +389,7 @@ def test_real_gop_cap_edges_keep_decodable_boundary(synthetic_capture, tmp_path,
 
             def setup(uuid):
                 with service._lock:
-                    assert service._preparing["first"] < requested
+                    assert service._buffer.reservation.first < requested
                     if edge == "setup_time":
                         service.preroll_max_seconds = 2
                     relay(incoming)
@@ -417,7 +416,7 @@ def test_real_gop_cap_edges_keep_decodable_boundary(synthetic_capture, tmp_path,
         elif edge.startswith("setup_"):
             assert started["preroll_fallback"] == "time_limit"
         with service._lock:
-            assert service._preroll_bytes <= service.preroll_max_bytes
+            assert service._buffer.size <= service.preroll_max_bytes
             relay(next_cluster)
         time.sleep(0.2)
         stopped = service.stop_recording()
@@ -449,5 +448,86 @@ def test_real_gop_cap_edges_keep_decodable_boundary(synthetic_capture, tmp_path,
         streams = json.loads(probe.stdout)["streams"]
         assert {s["codec_name"] for s in streams} == {"h264", "aac"}
         assert all(int(s["nb_read_packets"]) > 0 for s in streams)
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("synthetic_capture", ["mjpeg"], indirect=True)
+@pytest.mark.parametrize("edge", ["bytes", "status_expiry", "start_expiry"])
+def test_real_mjpeg_cap_keeps_earliest_fitting_coverage(
+    synthetic_capture, tmp_path, monkeypatch, edge
+):
+    from types import SimpleNamespace
+    from visualz.capture import ClusterParser, PreRollBuffer, cluster_blocks, video_timing
+
+    source = synthetic_capture
+    source.close()
+    remux = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(tmp_path / "camera.mkv"),
+            "-map",
+            "0",
+            "-c",
+            "copy",
+            "-cluster_time_limit",
+            "250",
+            "-live",
+            "1",
+            "-f",
+            "matroska",
+            "pipe:1",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    parsed = ClusterParser().feed(remux.stdout)
+    header, cluster = next(
+        (header, cluster)
+        for header, cluster in parsed
+        if sum(b[2] == 1 and b[4] for b in cluster_blocks(cluster)[1]) >= 7
+    )
+    clock = time.monotonic()
+    monkeypatch.setattr("visualz.capture.time.monotonic", lambda: clock)
+    offset = clock - 0.3 - video_timing(cluster)[1]
+    reference = PreRollBuffer()
+    reference.header = header
+    reference.append(cluster, offset)
+    first, wanted = reference.entries[:2]
+    requested = wanted.monotonic + 0.010
+    service = Service(
+        expected_uuid="fake", ffmpeg=source.ffmpeg, drive_factory=source.drive_factory, vaapi=False
+    )
+    owner = SimpleNamespace(poll=lambda: None)
+    try:
+        with service._lock:
+            service._process = owner
+            service._set_owner_state_locked(owner, "online", header=header)
+            if edge == "bytes":
+                service.preroll_max_bytes = reference.size - first.size
+            service._relay_cluster_locked(cluster, clock - 0.3)
+            if edge != "bytes":
+                service.preroll_max_seconds = clock - wanted.monotonic + 0.001
+        if edge == "status_expiry":
+            service.status()
+        started = service.start_recording("covering-mjpeg", requested)
+        assert not started["pending"]
+        assert started["preroll_fallback"] is None
+        assert started["first_video_frame_monotonic"] == pytest.approx(wanted.monotonic)
+        assert started["take_offset_ms"] == pytest.approx(10, abs=0.001)
+        assert service._buffer.entries[0].monotonic == wanted.monotonic
+        time.sleep(0.2)
+        stopped = service.stop_recording()
+        assert stopped["error"] is None, stopped
+        assert stopped["video_packets"] > 0
+        decoded = subprocess.run(
+            ["ffmpeg", "-v", "error", "-xerror", "-i", stopped["file"], "-f", "null", "-"],
+            capture_output=True,
+            check=True,
+        )
+        assert not decoded.stderr
     finally:
         service.close()
