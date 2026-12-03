@@ -1,6 +1,6 @@
 # 0030 — HTTPS control UI on port 443 with a real certificate
 
-- **Status:** draft
+- **Status:** approved (human, 2026-12-03: "dispatch all")
 - **Ledger:** 0030 · **Plan:** ../plans/0030-https-control.md (after approval)
 - **Author:** lead · **Date:** 2026-12-03
 
@@ -8,8 +8,8 @@
 The control UI is plain HTTP on a high port (5211, moving to 3502 in 0029). The human wants a clean `https://` address with no port and no browser warnings. HTTPS also makes the page a secure context, which phone browsers require for features such as screen wake lock and camera access.
 
 ## Decisions (human, 2026-12-03)
-1. **Real certificate, not self-signed.** The hostname is `videopc.<domain>`, on a domain the band controls. *The exact domain is still to be confirmed.* The certificate comes from Let's Encrypt through the DNS-01 challenge.
-2. **DNS is hosted on Cloudflare.** An A record `videopc.<domain>` points at the LAN IP. It is DNS-only, not proxied. A scoped API token (Zone:DNS:Edit, that zone only) is kept in Infisical and installed on the box. It is never stored in the repo.
+1. **Real certificate, not self-signed.** The hostname is **`videopc.creativeranges.org`**. The certificate comes from Let's Encrypt through the DNS-01 challenge.
+2. **DNS is hosted on Cloudflare.** The A record `videopc.creativeranges.org` → 192.168.86.53 (DNS-only, TTL 300) was created by the lead with the `cf` CLI on 2026-12-03. The human keeps the IP stable themselves; no self-updating record. A scoped API token (Zone:DNS:Edit, that zone only) is kept in Infisical and installed on the box. It is never stored in the repo.
 3. **Keep plain HTTP as an offline fallback.** At gigs without internet, phones can't resolve the public name. `http://videopc.local:3502/control` and `http://<ip>:3502/control` keep working (0029).
 
 ## Goals
@@ -21,7 +21,7 @@ The control UI is plain HTTP on a high port (5211, moving to 3502 in 0029). The 
 - G4. **Status shows the right links:** the stage status and the control UI list the `https://videopc.<domain>/control` link first when TLS is active. The HTTP fallback links stay listed.
 - G5. **Guide:** an "HTTPS" section in `docs/guides/x86-setup.md` covering:
   - the Cloudflare token scope and the DNS record
-  - the DHCP reservation, which is required because the A record holds the IP
+  - keeping the A record matched to the box's IP (the record is static)
   - checking renewal with `certbot renew --dry-run`
   - what happens offline
 
@@ -49,4 +49,4 @@ The control UI is plain HTTP on a high port (5211, moving to 3502 in 0029). The 
 - 0029 (HTTP port 3502) merges first.
 
 ## Open questions
-1. **Domain:** which domain is `videopc.<domain>` under?
+None.
