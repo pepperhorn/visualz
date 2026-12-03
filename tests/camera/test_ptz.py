@@ -311,7 +311,7 @@ def test_motion_errors_retain_failed_zeros_until_every_axis_stops(action):
     elif action == "supersede":
 
         def command():
-            return camera.hold(tilt_speed=50)
+            return camera.set(tilt_absolute=72000)
     else:
         fake.fail.add("brightness")
         camera.set(brightness=20)
@@ -425,8 +425,35 @@ def test_failed_supersede_cannot_restart_an_old_queued_hold():
     camera.tick()  # Tilt remains queued when pan starts.
     fake.stop_failures["pan_speed"] = 1
     with pytest.raises(OSError):
-        camera.hold(zoom_continuous=30)
+        camera.set(zoom_absolute=30)
     for _ in range(10):
         fake.advance(camera)
     assert all(fake.values[n] == 0 for n in ptz.SPEEDS)
     assert not any(n == "tilt_speed" and v != 0 for _, n, v in fake.writes)
+
+
+def test_active_hold_updates_coalesce_without_stopping_and_release_wins():
+    fake = FakeV4L2()
+    camera = fake.controller()
+    camera.hold(pan_speed=100)
+    camera.tick()
+    target = 100
+    for millisecond in range(1, 1000):
+        fake.now = millisecond / 1000
+        if millisecond % 10 == 0:
+            target = 80 if millisecond % 20 else -80
+            camera.hold(pan_speed=target)
+        camera.tick()
+    assert len(fake.attempts) <= 20
+    assert all(name == "pan_speed" and value != 0 for _, name, value in fake.writes)
+    assert all(b[0] - a[0] >= camera.interval for a, b in zip(fake.writes, fake.writes[1:]))
+    fake.advance(camera)
+    assert fake.values["pan_speed"] == target
+    camera.hold(pan_speed=40)  # Still queued when release arrives.
+    camera.stop()
+    assert fake.writes[-3:] == [(fake.now, name, 0) for name in ptz.SPEEDS]
+    stopped = list(fake.writes)
+    for _ in range(10):
+        fake.advance(camera)
+    assert fake.writes == stopped
+    assert all(fake.values[name] == 0 for name in ptz.SPEEDS)

@@ -204,8 +204,6 @@ class PTZController:
             elif any(name in SPEEDS for name in values):
                 for name in POSITIONS:
                     self._pending.pop(name, None)
-                if self._active_speeds:
-                    self._request_stop()
             self._pending.update(values)
             self._condition.notify()
             return values

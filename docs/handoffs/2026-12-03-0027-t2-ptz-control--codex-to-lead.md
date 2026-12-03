@@ -18,7 +18,7 @@ Deliver the standalone V4L2 PTZ library for task T2. Implementation is complete;
 - [Native renderer ADR](../decisions/0002-native-renderer.md).
 - `PTZController(device)` accepts a path or a borrowed integer descriptor. A path opens a control-only handle; neither form configures or claims capture buffers.
 - `controls` exposes discovered ranges, steps, flags and defaults. `get(name)` reads the current value. `status()` reports capabilities, pending work, failed zero-write axes in `stop_pending`, shutdown progress in `closing`, and the last device error.
-- `set(**values)` and `hold(**speeds)` queue commands; `stop()` cancels motion and immediately attempts zeros for every writable speed control. Failed axes remain `stop_pending` and retry on worker ticks; new motion is rejected until all zeros succeed. Call `stop()` on release and `close()` on shutdown.
+- `set(**values)` and `hold(**speeds)` queue commands; hold updates change only the supplied axes in place through the same limiter; `stop()` cancels motion and immediately attempts zeros for every writable speed control. Failed axes remain `stop_pending` and retry on worker ticks; new motion is rejected until all zeros succeed. Call `stop()` on release and `close()` on shutdown.
 - `glide(position, duration=1.0)` accepts a mapping keyed by `pan_absolute`, `tilt_absolute`, `zoom_absolute`. It normalizes targets and interpolates absolute values from the device's current values. It does not store presets.
 
 ## Scope
@@ -36,7 +36,7 @@ Deliver the standalone V4L2 PTZ library for task T2. Implementation is complete;
 
 ## Verify with
 ```bash
-.venv/bin/ruff check . && .venv/bin/pytest
+.venv/bin/ruff check . && TMPDIR=/var/tmp .venv/bin/pytest
 git diff --stat main...HEAD
 ```
 
@@ -54,12 +54,12 @@ For the lead: acknowledge through the ledger; do not edit this branch's handoff.
 ## Return
 - **Outcome:** done
 - **Commits:** receiver acknowledgement `b311e0a`, followed by the PTZ implementation and this handoff.
-- **What changed:** standalone threaded PTZ controller and 22 tests using packed V4L2 ioctl fakes.
+- **What changed:** standalone threaded PTZ controller and 23 tests using packed V4L2 ioctl fakes.
 - **Verification output:**
 
 ```text
 All checks passed!
-====================== 684 passed, 251 skipped in 41.22s =======================
+================= 685 passed, 251 skipped in 61.43s (0:01:01) ==================
 ```
 
 - **Decisions made:** Interpolated absolute glides use reported units and avoid assuming a speed-to-degrees calibration. Three axes share the global 20 Hz budget, so the final queued targets may drain just after the requested duration. Stops bypass this limit for prompt release, including when switching from a hold to absolute positioning. Stop attempts all available axes even if one ioctl fails, retains failed axes, and retries them before any ordinary write. Read failures trigger the same cleanup. Idle and glide-to-glide requests issue no immediate writes; their absolute targets share the normal limiter. Borrowed descriptors are never closed; callers must keep them valid until controller shutdown.
@@ -71,7 +71,15 @@ All checks passed!
 ## Fix round 1
 - **Reviewed head:** `279d2c0cd2874552c3e471ac68e6486ff0438086`.
 - **Root causes:** public G_CTRL failures did not run motion cleanup, failed zeros were dropped, and every glide request unconditionally issued three immediate zeros.
-- **Changes:** read and worker-write errors cancel motion and request all speed zeros. Each failed axis stays stop-pending until a successful zero; retry passes run before ordinary writes. Superseding a live hold stops it and removes its queued axes. Idle/glide supersession performs no redundant zeros and replaces old targets.
+- **Changes:** read and worker-write errors cancel motion and request all speed zeros. Each failed axis stays stop-pending until a successful zero; retry passes run before ordinary writes. Switching from a live hold to absolute positioning stops it and removes its queued speed axes. Idle/glide supersession performs no redundant zeros and replaces old targets.
 - **Shutdown:** close makes up to three synchronous stop passes. If any zero still fails, it raises, retains the descriptor and keeps the worker retrying. Once zeros succeed the worker closes the owned descriptor and exits. With `autostart=False`, tick or close must be called again for recovery. A permanent device failure remains visible as stop-pending; physical stopping cannot be confirmed until an ioctl succeeds.
 - **Regression coverage:** nonzero holds followed by read/write errors, transient stop failures across all axes, partial failures, failed hold replacement with queued motion, failed glide reads, shutdown retry/recovery, and 50-request idle and superseding glide bursts using a speed-capable fake.
 - **orch-deslop:** reviewed the full owned diff and return prose; removed duplicate cancellation calls and retained the motion state required for these failures. Full verification rerun passed: Ruff clean, 684 passed and 251 skipped.
+
+## Fix round 2
+- **Reviewed head:** `1f37f8176ce72f06771fdd5293c91c2c48815200`.
+- **Root cause:** the speed-command branch called `_request_stop()` for every update to an active hold. The new regression reproduced 68 writes in the first second before the fix.
+- **Change:** removed that stop call. Speed and direction updates now replace queued targets in place through the existing global 20 Hz limiter. Explicit release, fault cleanup, hold-to-absolute transitions and stop retries retain their existing behavior.
+- **Regression:** 10 ms hold updates with 1 ms ticks issue at most 20 ordinary writes per second, with no intermediate zero. An explicit stop clears a queued update and prevents it from restarting motion. The two existing supersession-error tests now use a hold-to-absolute transition so they continue testing stop-error recovery rather than ordinary speed updates.
+- **orch-deslop:** reviewed the two-line implementation removal, regression and prose; no further cleanup needed. Verification rerun recorded in the Return section. The default shared `/tmp` run hit EDQUOT in 12 unrelated state tests (673 passed, 251 skipped); a second run hit EDQUOT writing its log to `/tmp`. The final rerun uses `TMPDIR=/var/tmp` with its log also under `/var/tmp`, without source changes.
+- **Final verification:** `.venv/bin/ruff check . && TMPDIR=/var/tmp .venv/bin/pytest` passed: Ruff clean; 685 passed, 251 skipped in 61.43s. Only the owned PTZ files and return handoff changed.
