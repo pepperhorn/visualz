@@ -1,0 +1,24 @@
+#!/bin/bash
+# Certbot deploy hook. Publish a complete pair through one atomic symlink change.
+set -euo pipefail
+[[ ${RENEWED_LINEAGE:-} == "/etc/visualz/letsencrypt/live/visualz" ]] || exit 0
+install -d -o root -g visualz -m 0750 /etc/visualz/tls
+exec 9>/etc/visualz/tls/deploy.lock
+flock -x 9
+staging=$(mktemp -d /etc/visualz/tls/.deploy-XXXXXXXX)
+pair=''
+published=false
+cleanup() {
+    rm -rf -- "$staging"
+    if [[ $published == false && -n $pair ]]; then rm -rf -- "$pair"; fi
+}
+trap cleanup EXIT
+pair=$(mktemp -d /etc/visualz/tls/cert-XXXXXXXX)
+chown root:visualz "$pair"
+chmod 0750 "$pair"
+install -o root -g visualz -m 0640 "$RENEWED_LINEAGE/fullchain.pem" "$pair/fullchain.pem"
+install -o root -g visualz -m 0640 "$RENEWED_LINEAGE/privkey.pem" "$pair/privkey.pem"
+ln -s "$pair" "$staging/current"
+mv -Tf "$staging/current" /etc/visualz/tls/current
+published=true
+# Visualz notices the new files within two seconds; the stage is never restarted.

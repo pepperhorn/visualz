@@ -36,6 +36,9 @@ def main():
         "--window", action="store_true", help="Use a desktop window instead of KMS/DRM"
     )
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--tls-cert", help="PEM certificate chain (enables HTTPS)")
+    parser.add_argument("--tls-key", help="PEM private key")
+    parser.add_argument("--tls-port", type=int, default=443)
     parser.add_argument("--data-dir", default="data")
     parser.add_argument("--size", type=size_arg, default=None)
     args = parser.parse_args()
@@ -125,7 +128,8 @@ def main():
                     ],
                 ),
             )
-            server = Server(store, args.port)
+            server = Server(store, args.port, tls_cert=args.tls_cert,
+                            tls_key=args.tls_key, tls_port=args.tls_port)
             cleanup.callback(server.close)
             server.start()
             print(f"Control: http://0.0.0.0:{args.port}/control", flush=True)

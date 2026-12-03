@@ -1,0 +1,6 @@
+[Unit]
+Description=Renew the Visualz TLS certificate with checked credentials
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/visualz-certbot-renew -q
