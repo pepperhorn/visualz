@@ -7,7 +7,7 @@
 - **PR:** —
 - **Base commit:** 50c0c7f52ab8ccf4f435629df8e8f11030132659 (plus this docs commit)
 - **Port (if running a server):** 5340
-- **Status:** open
+- **Status:** closed
 
 ## Goal
 Replace the native `<select>` for palette, font, font asset, media asset and position/corner fields with one reusable popup picker. It shows a visual preview of every option (swatches, real type samples, thumbnails, position diagrams) and commits through the existing save path. Everything else stays as it is.
