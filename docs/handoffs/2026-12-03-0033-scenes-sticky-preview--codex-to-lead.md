@@ -6,7 +6,7 @@
 - **Dispatch:** [0033 brief and receiver ack](2026-12-03-0033-scenes-sticky-preview--lead-to-codex.md)
 - **Branch:** orch/0033-scenes-sticky-preview
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-074afdc1-a8e1fa152d1425bb
-- **PR:** https://github.com/pepperhorn/visualz/pull/45
+- **PR:** https://github.com/pepperhorn/visualz/pull/45 (merged at 1cc9531 during fix round 3; follow-up draft pending)
 - **Base commit:** df7dbe0
 - **Port:** 5530 (no server started)
 - **Status:** closed
@@ -120,3 +120,5 @@ git diff --check
 (no output)
 ```
 - **Next:** Lead arranges independent re-review. No deployment.
+
+- **Concurrent merge:** PR #45 merged at 1cc9531 while round 3 was running. The round 3 commit 8744984 is pushed but is not in that merge. A follow-up draft PR carries this fix. Main contains the original PR history, so its merge base is 1cc9531 and the follow-up diff contains only the round 3 HTML, tests and handoff changes. No deployment or merge performed by this implementer.
