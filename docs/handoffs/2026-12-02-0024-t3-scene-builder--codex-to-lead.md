@@ -43,6 +43,10 @@ Cue-owned pending jobs and protected scopes carry their authored cue generation.
 
 The reusable-template picker retains an explicit pending ID and an immutable copy of its selected authoritative document. Unchanged broadcasts preserve the selection. Removal or changed content clears the selection to a visible removed/changed placeholder and disables Copy until reselection; this also detects replacements seen only in a coalesced broadcast or after reconnect. Copy validates against the current authoritative library and uses the selected document, so it cannot silently adopt different replacement content. Copies remain local independent scene layers. These are content-bound selections, not persisted incarnation IDs; identical content is equivalent when no deletion was observed.
 
+Shared styled pickers capture their authored path/array baseline, cue generation and connection epoch when opened, using the same field-intent helper as ordinary input. Rerenders refresh choices/previews without reauthoring that intent. Live Palette and Look Source choices save normally on a stable cue/connection; a held choice across a cue or reconnect is rejected before dispatch. Existing preparatory-read and atomic generation fences still protect an already dispatched save.
+
+Scene draft fields and pickers additionally carry a draft-instance identity. Accepted Edit/Reload and Close draft advance that identity independently of ordinary local draft edits and preview rerenders. A popup from a replaced draft closes even if reconciliation reuses its trigger at the same path, and the save closure rejects a mismatched instance as a second guard. Focus returns to visible navigation when the old context is replaced; if a trigger disappears, the existing visible fallback handles collapsed mobile navigation. Remote deletion of a saved preset leaves its independent inline draft and same-instance popup intact; Escape returns focus to the surviving trigger. None of these local choices persist or recall until explicit Save/Update or Recall.
+
 Only the current WebSocket publishes live state. Recall HTTP responses are acknowledgements, and Save uses only its returned scene/token for its draft baseline; it does not fetch/publish a full HTTP state snapshot. Late recall/save responses cannot replace newer live state. Closed/replaced sockets are cleared/ignored, including delayed messages after reconnect. Existing protected-scope refresh reads retain their abort/invalidation checks and do not publish a full state snapshot.
 
 Explicit Save/Update is independent of scene recall, so a running cue cannot autosave a draft into a preset. A save already dispatched may finish after disconnect; it is not automatically retried. The user must inspect the saved preset if a network response is lost.
@@ -165,3 +169,33 @@ R3 orch-deslop reviewed code/tests and prose. Reused the existing scene content 
 The selection guards now compare JSON values structurally. Object key order is ignored, array order is preserved, and the server still checks scene revision at recall commit. Other UI equality and reconciliation paths are unchanged. A Chromium regression failed on the previous code and passed after the fix. It verifies both selections across a reordered WebSocket snapshot and sends a reordered GET response before a successful guarded Recall.
 
 Ruff and diff checks passed. The focused browser/server run passed 53 tests. Full software-GL Chromium/Xvfb verification after cleanup passed all 661 tests, with one existing pygame deprecation warning. No host was changed.
+
+
+## Current-main integration — shared preview pickers
+
+[Review 6162177777](https://github.com/pepperhorn/visualz/pull/36#pullrequestreview-6162177777) identified runtime integration regressions at `01fc0ea7719abac7698a34c1da96cd7916e132a2`, after the lead merged current main (including the preview picker). The worktree was clean, fetched origin, and fast-forwarded only from the prior local head to that exact pushed branch before edits. No new integration merge was created by this fix round.
+
+Implementation: `5558b9e9e6625ac5d98d82a8f94ce20f431f1ffd`. Own changes are limited to `web/index.html`, `tests/web/test_scene_builder.py`, `tests/web/test_preview_picker.py`, and this return.
+
+1. Fixed the authored metadata mismatch: a shared field-intent helper records path/array baseline, scene generation and connection epoch for ordinary fields and styled pickers at input/open time. A continuously connected Live Palette or Look Source choice now sends a valid guarded PATCH. Holding either picker across a remote cue or reconnect rejects the old choice without a PATCH; reopening creates a valid new intent. A real Palette PATCH held before commit across another client's cue returns 400 from the atomic server fence. Existing array rebase, dispatch checks and server/API behavior are unchanged.
+2. Bound shared pickers to the local scene draft instance. Replacing a draft by accepted Edit or Reload closes its Asset or Font picker and restores visible focus; a reused trigger cannot route an old choice into the new draft. A save-time instance check also covers stale callbacks. The regression matrix uses two real image-backed scenes and delayed real GETs for Edit/Reload, tests both Asset and Font, then verifies a new valid choice reaches a real unsaved composite PNG preview without persistence, and changes only its intended preset on explicit Update. No cue is fired.
+3. Rewrote the retired scene-dialog test around the inline builder. Deleting the saved preset remotely keeps the independent draft and its current picker; Escape restores focus to its surviving trigger. Separate delayed-Edit coverage removes the actual Asset trigger by loading a generator background, closes the popup and restores focus to the visible More summary with mobile navigation collapsed. Existing legacy dialog focus tests remain intact.
+
+Focused real Chromium results: 91 existing preview-picker/phone/browser/editor regression tests passed in 228.16s; 60 scene-builder and preview-picker tests passed in 122.82s (the runs overlap). These include the previously failing Live palette/Look source flows and the replaced focus test. New tests also cover fresh choice after stale rejection, atomic generation rejection, fonts and explicit preview/Update behavior.
+
+The checkout filesystem showed approximately 27 GiB free and 69% free inodes; focused runs emitted no quota warnings. The first full run completed all test bodies successfully (`789 passed`) but produced nine renderer fixture teardown errors while Store flushed to `/tmp/pytest-of-t3box`: `OSError: [Errno 122] Disk quota exceeded`. `/tmp` is a separate quota-enabled tmpfs (`usrquota`), not the checkout filesystem. It showed 5.8 GiB used of 7.3 GiB, with free inodes; those figures do not establish remaining per-user quota. No application/test assertions were changed or weakened for these errors, and no shared files or caches were deleted.
+
+Final qualification reruns the unchanged code with private `TMPDIR` and pytest `--basetemp` under `/home/t3box/visualz-picker-check.vQsOKt` on the filesystem with 27 GiB free. It uses the merged picker handoff's explicit software EGL recipe (`LIBGL_ALWAYS_SOFTWARE=1 PYOPENGL_PLATFORM=egl SDL_VIDEO_X11_FORCE_EGL=1`). Final qualification on unchanged implementation `5558b9e9e6625ac5d98d82a8f94ce20f431f1ffd`:
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+git diff --check
+passed
+TMPDIR=/home/t3box/visualz-picker-check.vQsOKt LIBGL_ALWAYS_SOFTWARE=1 PYOPENGL_PLATFORM=egl SDL_VIDEO_X11_FORCE_EGL=1 xvfb-run -a .venv/bin/pytest -q --basetemp=/home/t3box/visualz-picker-check.vQsOKt/pytest
+789 passed, 1 warning in 444.20s (0:07:24)
+```
+
+No skips, failed assertions, teardown errors or quota warnings in the private-directory run. Only the existing pygame/pkg_resources deprecation warning. The delivery head adds this return documentation without modifying the verified code/tests.
+
+Integration orch-deslop: reviewed code, regression tests and return prose. Shared intent capture instead of duplicating incompatible picker metadata, and used a draft-instance counter separate from input and load revisions. Restored unrelated stylesheet formatting. Ruff/diff and full qualification run after cleanup on the committed code. No Store/schema/API/dependency changes, hardware/PC/Pi work, deployment, new merge, watch or children.
