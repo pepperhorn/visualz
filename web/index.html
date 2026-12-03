@@ -626,6 +626,9 @@
       .scene-preview.is-sticky {
         position: sticky;
       }
+      #scene-builder .scene-controls * {
+        scroll-margin-top: var(--scene-preview-clearance, 0px);
+      }
       .scene-preview-heading {
         flex-shrink: 0;
         display: flex;
@@ -3094,63 +3097,70 @@
           },
           true,
         );
+        // Scene focus: a freshly focused control is scrolled clear of the nav,
+        // notice and footer (root scroll-padding) and the sticky preview
+        // (scroll-margin from --scene-preview-clearance). After that the page moves
+        // only to uncover the focused control, and never once the user has
+        // scrolled the page since focusing it.
         let sceneFocusTarget = null,
           sceneUserScrolled = false,
-          sceneScrollIntent = false,
-          sceneProgrammaticScroll = false;
-        // Scroll events also come from our own corrections; correlate user input.
+          sceneScrollIntentUntil = 0,
+          sceneOwnScrollY = null;
         function sceneScrollInput(event) {
-          if (document.activeElement !== sceneFocusTarget) return;
-          if (event.type === "keydown" && ![
-            "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-            "PageUp", "PageDown", "Home", "End", " ",
-          ].includes(event.key)) return;
-          if (event.type === "keydown" && event.key === " " &&
-              event.target.closest("button, a, [role=button]")) return;
-          sceneScrollIntent = true;
-          sceneProgrammaticScroll = false;
+          if (event.type === "keydown") {
+            if (![
+              "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ",
+            ].includes(event.key) || event.target.closest(
+              "input, textarea, select, [contenteditable]" +
+                (event.key === " " ? ", button, a, summary" : ""),
+            )) return;
+          }
+          // Pointers scroll the page only from the root scrollbar or by autoscroll.
+          if (event.type === "pointerdown" &&
+              event.target !== document.documentElement && event.button !== 1)
+            return;
+          sceneScrollIntentUntil = event.type === "pointerdown"
+            ? Infinity : performance.now() + 1000;
         }
         for (const type of ["wheel", "touchmove", "keydown", "pointerdown"])
           document.addEventListener(type, sceneScrollInput, {
             capture: true, passive: true,
           });
+        for (const type of ["pointerup", "pointercancel"])
+          window.addEventListener(type, () => {
+            if (sceneScrollIntentUntil === Infinity)
+              sceneScrollIntentUntil = performance.now() + 1000;
+          }, { capture: true, passive: true });
+        // Not capturing: scroll events from inner scrollers (Text) don't bubble here.
         document.addEventListener("scroll", () => {
-          if (document.activeElement === sceneFocusTarget &&
-              sceneScrollIntent && !sceneProgrammaticScroll)
-            sceneUserScrolled = true;
-        }, { capture: true, passive: true });
-        function keepSceneFocusVisible() {
-          const focused = document.activeElement;
-          if (focused !== sceneFocusTarget || sceneUserScrolled ||
-              !focused.closest(".scene-controls")) return;
-          const preview = $("scene-preview");
-          if (getComputedStyle(preview).position !== "sticky") return;
-          const rect = focused.getBoundingClientRect(),
-            cover = preview.getBoundingClientRect(),
-            covered = rect.top < cover.bottom && rect.bottom > cover.top &&
-              rect.left < cover.right && rect.right > cover.left;
-          if (!covered) return;
-          scrollSceneFocus(focused);
+          if (sceneOwnScrollY !== null && Math.abs(scrollY - sceneOwnScrollY) < 1)
+            return;
+          sceneOwnScrollY = null;
+          if (performance.now() < sceneScrollIntentUntil) sceneUserScrolled = true;
+        }, { passive: true });
+        function revealSceneFocus(node) {
+          node.scrollIntoView({ block: "nearest", behavior: "instant" });
+          sceneOwnScrollY = scrollY;
         }
-        function scrollSceneFocus(focused) {
-          const preview = $("scene-preview"),
-            margin = getComputedStyle(preview).position === "sticky" &&
-              focused.closest(".scene-controls") ? preview.offsetHeight + 12 : 0;
-          focused.style.scrollMarginTop = `${margin}px`;
-          sceneProgrammaticScroll = true;
-          focused.scrollIntoView({ block: "nearest", behavior: "instant" });
-          requestAnimationFrame(() => { sceneProgrammaticScroll = false; });
+        function sceneFocusCovered(node) {
+          const rect = node.getBoundingClientRect(),
+            nav = $("nav"),
+            notice = $("notice"),
+            preview = $("scene-preview");
+          let top = nav.getBoundingClientRect().top + nav.scrollHeight;
+          if (!notice.hidden)
+            top = Math.max(top, notice.getBoundingClientRect().bottom);
+          if (preview.classList.contains("is-sticky") && !preview.contains(node))
+            top = Math.max(top, preview.getBoundingClientRect().bottom);
+          return rect.top < top ||
+            rect.bottom > document.querySelector("footer").getBoundingClientRect().top;
         }
-        // Only viewport resize and explicit Show/Hide get this nav/footer exception.
-        function keepSceneFocusAfterDirectLayoutChange() {
+        // Layout changes (image, preview size, Show/Hide, field or viewport resize).
+        function repairSceneFocus() {
           const focused = document.activeElement;
-          if (focused !== sceneFocusTarget || sceneUserScrolled ||
-              !focused.closest(".scene-controls, #scene-preview")) return;
-          const padding = getComputedStyle(document.documentElement),
-            rect = focused.getBoundingClientRect();
-          if (rect.top < parseFloat(padding.scrollPaddingTop) ||
-              rect.bottom > innerHeight - parseFloat(padding.scrollPaddingBottom))
-            scrollSceneFocus(focused);
+          if (focused === sceneFocusTarget && !sceneUserScrolled &&
+              sceneFocusCovered(focused))
+            revealSceneFocus(focused);
         }
         let observedScenePreview = null,
           sceneLayoutKey = "",
@@ -3179,10 +3189,15 @@
           sceneLayoutKey = key;
           const room = innerHeight - top - bottom - height,
             required = tallest + 24,
-            sticky = preview.classList.contains("is-sticky");
-          // Enter with spare room; leave before the minimum clearance is lost.
-          preview.classList.toggle("is-sticky", room >= required + (sticky ? 0 : 16));
-          keepSceneFocusVisible();
+            // Enter with spare room; leave before the minimum clearance is lost.
+            sticky = room >= required +
+              (preview.classList.contains("is-sticky") ? 0 : 16);
+          preview.classList.toggle("is-sticky", sticky);
+          document.documentElement.style.setProperty(
+            "--scene-preview-clearance",
+            sticky ? `${height + 12}px` : "0px",
+          );
+          repairSceneFocus();
         }
         function scheduleScenePreviewRoom() {
           if (sceneLayoutPending) return;
@@ -3194,20 +3209,19 @@
         }
         const scenePreviewResize = new ResizeObserver(scheduleScenePreviewRoom);
         window.addEventListener("resize", () => {
-          const focused = sceneFocusTarget;
+          // Scroll anchoring after a resize is not the user's earlier input.
+          sceneScrollIntentUntil = 0;
           scheduleScenePreviewRoom();
-          requestAnimationFrame(() => requestAnimationFrame(() => {
-            if (sceneFocusTarget === focused && focused)
-              keepSceneFocusAfterDirectLayoutChange();
-          }));
         });
         $("main").addEventListener("focusin", (event) => {
           if (event.target.closest(".scene-controls, #scene-preview")) {
             sceneFocusTarget = event.target;
             sceneUserScrolled = false;
-            sceneScrollIntent = false;
-            sceneProgrammaticScroll = false;
-            requestAnimationFrame(keepSceneFocusVisible);
+            sceneScrollIntentUntil = 0;
+            requestAnimationFrame(() => {
+              if (event.target === document.activeElement && !sceneUserScrolled)
+                revealSceneFocus(event.target);
+            });
           }
           if (event.target.closest(".compact-look"))
             requestAnimationFrame(() => {
@@ -4250,7 +4264,6 @@
             image = el("div", undefined, "scene-preview-image"),
             elapsed = el("input"),
             toggle = button(scenePreviewShown ? "Hide" : "Show", () => {
-              const focused = sceneFocusTarget;
               scenePreviewShown = !scenePreviewShown;
               try {
                 localStorage.setItem(
@@ -4261,10 +4274,6 @@
               clearTimeout(scenePreviewTimer);
               if (scenePreviewShown) scheduleScenePreview();
               render();
-              requestAnimationFrame(() => requestAnimationFrame(() => {
-                if (sceneFocusTarget === focused && focused)
-                  keepSceneFocusAfterDirectLayoutChange();
-              }));
             });
           preview.id = "scene-preview";
           preview.classList.toggle(

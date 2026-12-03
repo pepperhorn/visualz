@@ -525,6 +525,9 @@ async def test_user_scroll_vetoes_actual_preview_overlap(api, preview_page, sour
         await page.add_style_tag(content="html::-webkit-scrollbar { width: 16px; }")
     await resize_scene_text(page, c)
     update = c.get_by_role("button", name="Update scene", exact=True)
+    # Start with Update under the preview so focusing it lands at the preview edge.
+    await update.evaluate("""node => scrollBy(0, node.getBoundingClientRect().top -
+        document.querySelector('#scene-preview').getBoundingClientRect().top)""")
     await update.focus()
     await assert_scene_focus_visible(page)
     start = await page.evaluate("scrollY")
@@ -590,3 +593,61 @@ async def test_user_scroll_vetoes_actual_preview_overlap(api, preview_page, sour
         assert await page.evaluate("scrollY") < before - 20
     else:
         assert abs(await page.evaluate("scrollY") - before) < 1
+
+
+async def scene_with_text(api, page, width, height):
+    from playwright.async_api import expect
+
+    assert (await api[0].post("/api/scenes/sticky/layers/from-template",
+                            json={"template_id": "title-card"})).status == 200
+    await page.set_viewport_size({"width": width, "height": height})
+    await page.route("**/api/scenes/*/preview?*", lambda route: route.fulfill(
+        content_type="image/png", body=preview_png()))
+    c = await edit_scene(api, page)
+    await expect(c.get_by_alt_text("Unsaved scene composite preview")).to_be_visible()
+    return c
+
+
+@pytest.mark.parametrize("width,height,shown", [
+    (375, 667, True), (375, 667, False), (667, 501, True), (667, 501, False),
+])
+async def test_forward_tab_to_text_clears_footer(api, preview_page, width, height, shown):
+    from playwright.async_api import expect
+
+    page = preview_page
+    c = await scene_with_text(api, page, width, height)
+    toggle = page.locator("#scene-preview-toggle")
+    if shown:
+        await c.get_by_role("button", name="Refresh scene preview", exact=True).focus()
+    else:
+        await toggle.click()
+        await expect(page.locator("#scene-preview-body")).to_be_hidden()
+        await toggle.focus()
+    text = c.get_by_label("Text", exact=True)
+    for _ in range(80):
+        await page.keyboard.press("Tab")
+        await assert_scene_focus_visible(page)
+        if await text.evaluate("node => node === document.activeElement"):
+            break
+    else:
+        pytest.fail("Tab never reached the Text field")
+
+
+async def test_text_inner_scroll_keeps_resize_correction(api, preview_page):
+    page = preview_page
+    c = await scene_with_text(api, page, 1280, 900)
+    text = c.get_by_label("Text", exact=True)
+    await text.fill("\n".join(f"Line {n}" for n in range(30)))
+    await tab_to_scene_text(page, c)
+    start = await page.evaluate("scrollY")
+    rect = await text.bounding_box()
+    await page.mouse.move(rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
+    await page.mouse.wheel(0, 60)
+    await text.evaluate("""node => new Promise(resolve => {
+        const check = () => node.scrollTop >= 60 ? resolve() : requestAnimationFrame(check);
+        check();
+    })""")
+    assert abs(await page.evaluate("scrollY") - start) < 1
+    await page.set_viewport_size({"width": 1280, "height": 660})
+    await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))")
+    await assert_scene_focus_visible(page)
