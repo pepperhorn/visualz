@@ -57,9 +57,17 @@ Layers 4 and 5 touch `visualz/schema/**` and `web/index.html`, which 0024 (scene
 
 ### T3 — Engine and safety
 - **Depends on:** T1, T2
-- **Owns:** `visualz/dmx/engine.py`, `visualz/dmx/safety.py`, `tests/dmx/test_dmx_engine.py` (renamed 2026-12-03 to avoid clashing with `tests/render/test_engine.py`), `tests/dmx/test_safety.py`, `pyproject.toml` (add `pyserial` with its `# apt: python3-serial` comment only; T1 follow-up)
+- **Owns:** `visualz/dmx/engine.py`, `visualz/dmx/safety.py`, `tests/dmx/test_dmx_engine.py` (renamed 2026-12-03 to avoid clashing with `tests/render/test_engine.py`), `tests/dmx/test_safety.py`, `pyproject.toml` (add `pyserial` with its `# apt: python3-serial` comment only; T1 follow-up); from review r1 (2026-12-03): `visualz/dmx/output.py` and `tests/dmx/test_output.py`, for the stale-frame watchdog only
 - **Acceptance:** spec AC4–AC8 at the engine level. It takes the audio features dict produced by `visualz/audio/analysis.py`, and the live palette.
 - **Strobe cap with uncalibrated fixtures (from T2):** none of the six manuals gives a DMX-value-to-Hz curve, so a fixture's built-in strobe channel can't be capped by number. Default: built-in strobe channels are held at their "no strobe" value. They're unlocked per fixture in Settings with a maximum DMX value the operator measures during T6. Visualz-generated flashes (beat flash, chases) are capped at 3 Hz by timing. *Lead default, 2026-12-02; the human can change it.*
+- **Review r1 decisions (lead, 2026-12-03; the human can change them):**
+  - *Fail closed.* Blackout and fog shutoff are applied before any fallible evaluation. Invalid routes are rejected at registration. If evaluation raises at runtime, `tick` returns a frame with hazard channels at zero (or all zeros) rather than raising.
+  - *Stale-frame watchdog.* `DMXOutput` gets a configurable stale timeout (default 0.5 s). If `set_frame` isn't called within it, the sender sends all zeros until the next frame. This covers a stalled producer holding a fog-on frame.
+  - *Fog rearm.* A new fire is accepted only after the engine has actually emitted a fog-off frame; cooldown counts from that emitted frame, not from the theoretical deadline.
+  - *Ownership.* Hold-to-fire requires a client id; unowned holds are rejected. A timed burst may be unowned because it ends by itself.
+  - *Strobe calibration as an interval.* An unlocked built-in strobe stores the operator-measured safe DMX interval (or range plus direction), not a single maximum, so fast-to-slow ranges (F1, F5) clamp correctly. Unqualified ranges stay locked.
+  - *Autonomous programs.* Sound-active and auto programs that may flash are locked like built-in strobes: not reachable from chases, flashes, routes, looks or raw until unlocked per fixture in Settings during T6.
+  - *Colour on non-RGB fixtures.* The RGB picker and palette follow apply only to fixtures with RGB emitters. An explicit emitter-off maps into the channel's declared off range.
 
 ### T4 — Persistence and backup
 - **Depends on:** T3, and 0024 merged (schema v4)
