@@ -129,3 +129,22 @@ All checks passed!
 
 All 88 capture tests ran. Implementation commit: `a203020`.
 - **Follow-ups:** T3 must retain the negative fallback offsets; physical clock accuracy remains T6. Only owned capture files and this return handoff changed.
+
+## Fix round 4 — single-buffer redesign
+- **Reviewed head:** 46e5c0b940b6309e277750ee11a4440efd956554; [review r4](https://github.com/pepperhorn/visualz/pull/51#pullrequestreview-6179529776). Human approved replacing the buffer design.
+- **Design:** `PreRollBuffer` owns the header, a plain sequence of immutable `PreRollEntry` objects, and the active `Reservation`. Each entry holds one keyframe's media PTS, mapped monotonic time and complete Matroska segments through the next keyframe. Cluster splitting preserves retained video/audio packet timestamps and lacing bytes. Continuation updates replace the last immutable entry, so snapshots cannot observe a partial mutation.
+- **Trimming invariant:** `trim()` is the only cap/expiry implementation. It drops whole oldest entries until header plus retained bytes and oldest-frame age satisfy both caps. The earliest fitting suffix survives; no request-independent path skips forward to the latest keyframe. If even the newest entry cannot fit, history is empty and a take can remain pending. The old suffix search, setup append buffer and ad-hoc expiry paths are removed.
+- **Selection invariant:** the pure `select_start(entries, start_at)` chooses the maximum keyframe time at or before the request, otherwise the minimum later time, otherwise no entry. The returned offset is always `(start_at - entry.monotonic) * 1000`, including negative fallback offsets. It performs no I/O or locking and is used for reservation snapshots and pending-to-live starts.
+- **Reservation invariant:** `resolve()` is the sole reservation updater/resolver. Trimming refreshes its immutable snapshot from the same buffer; commit detaches it under the lock before publication. Owner failure resolves it as cancelled before clearing the header or clock mapping. Later cleanup cannot revive a cancelled reservation. All buffer/reservation transitions remain under `Service._lock`; disk work, spawning and joins remain outside it.
+- **Tests:** the original eight-case real H.264/AAC matrix remains. New gated watchdog/setup-expiry reproduction checks repeated status calls and synchronous Start rejection with file cleanup. Three real seven-keyframe MJPEG/AAC cases exercise live byte trimming, Status expiry and Start expiry, retaining the second keyframe with a +10 ms offset and decoding with `-xerror`. Pure selection tests include exact boundaries, future fallback and empty history. A stdlib-only, fixed-seed (`270047`) 4,000-iteration state-machine test interleaves arrivals with random key positions, both caps, expiry, owner stalls/failures, starts, stops and status calls; each operation category occurs over 300 times. It checks cap bounds, latest-eligible/earliest-future selection, exact signed offsets, cancellation and status safety. Fake drive/writer assertions verify I/O and constructor work run with the state lock available.
+- **Existing test adaptations:** private buffer/reservation inspections now use the new class. The old “replace previous GOP” check now requires both in-cap keyframe entries to survive; zero-video validation suppresses buffer ingestion while preserving the final validation assertion. No lifecycle race assertions were weakened.
+- **orch-deslop:** reviewed the redesigned buffer, resolver, tests and PR prose. Removed an unused keyframe binding, specified immutable snapshot types and renamed the obsolete GOP-replacement test. Full verification rerun passed after cleanup.
+- **Verification:**
+
+```text
+All checks passed!
+================= 851 passed, 278 skipped in 189.63s (0:03:09) =================
+```
+
+All 98 capture tests ran. Implementation commit: `01b367a`.
+- **Follow-ups:** physical timestamp accuracy remains T6; T3 must preserve negative fallback offsets. Only owned capture files and this return handoff changed.
