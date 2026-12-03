@@ -29,6 +29,7 @@ Next ID: 0018
 | 0033 | [quick] Scenes: sticky composite preview at top, controls below, Show/Hide toggle | in-review | review 0033-review-r2 | implement: codex/gpt-6.1-sol | orch/0033-scenes-sticky-preview | https://github.com/pepperhorn/visualz/pull/45 | — | 0033-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0033-scenes-sticky-preview--lead-to-codex.md) | 2026-12-03 |
 | 0034 | Live stage mirror in the control UI (S26) | changes-requested | child 0034-t1-fix-review-2; T2 UI waits for 0033 | implement: codex/gpt-6.1-sol | orch/0034-t1-stage-mirror | https://github.com/pepperhorn/visualz/pull/44 | — | 0034-t1-impl-r1 | — | — | [T1](../handoffs/2026-12-03-0034-t1-stage-mirror--lead-to-codex.md) | 2026-12-03 |
 | 0035 | [quick] Stage fps sampler off-by-one (S24) | closed | — | implement: codex/gpt-6.1-sol | orch/0035-fps-sampler | https://github.com/pepperhorn/visualz/pull/46 | — | 0035-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0035-fps-sampler--lead-to-codex.md) | 2026-12-03 |
+| 0036 | [quick] Friendly Audio input picker | dispatched | lead: delegate | codex/gpt-6.1-sol | orch/0036-audio-input-picker | — | — | — | — | — | [quick](../handoffs/2026-12-03-0036-audio-input-picker--lead-to-codex.md) | 2026-12-03 |
 
 ## Done / closed
 
