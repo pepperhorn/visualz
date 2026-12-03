@@ -6,11 +6,12 @@
 - **Branch:** orch/0034-t1-stage-mirror
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-45e29853-f92f773e522950f8
 - **Base commit:** 2c66c36 (dispatch documents on main)
-- **Implementation commit:** 6aed3007de56a7d427370f14528b1e2f84188597
+- **Initial implementation:** 6aed3007de56a7d427370f14528b1e2f84188597
+- **Fix round 1:** c396a37e42f97ed6cfbcc601af832dd5a5d52bc6 (reviewed base 1e49a15)
 - **Port:** 5541 (no server started)
 - **Status:** closed
 - **Outcome:** partial — functional implementation complete; Intel hardware performance acceptance pending
-- **PR:** draft against main (linked in the final implementation report)
+- **PR:** https://github.com/pepperhorn/visualz/pull/44 (draft)
 
 ## Goal and scope
 Publish the composited stage as a demand-driven JPEG at the existing image route.
@@ -19,8 +20,9 @@ addition to `visualz/state/runtime.py`, new `tests/render/test_stage_mirror.py`,
 and the two 0034-t1 handoffs. No server, main-loop, UI, dependency, or ledger edits.
 
 ## What changed
-- Engine attaches a before-swap callback to its Context instance and restores it
-  on close. Capture runs after the background, scene layers and overlay rendering.
+- Engine wraps its Context instance swap and restores it on close. GPU downscale
+  follows background, scene layers and overlays, before the original swap; CPU
+  readback of the mirror FBO runs after the original swap returns.
 - GPU blit downsizes the final back buffer to 480×270. Only that small RGBA buffer
   reaches the CPU; there is no full-output `glReadPixels`.
 - Default 2 fps, configurable through `FPS`/constructor, with a 5 fps cap.
@@ -29,10 +31,18 @@ and the two 0034-t1 handoffs. No server, main-loop, UI, dependency, or ledger ed
 - Runtime tracks only opted-in image names. A fetch, including an initial 404,
   renews demand for 10 seconds. Idle frames perform no GL work or encoding.
 - Metadata in `status.images.stage-mirror`: `width`, `height`, increasing `seq`,
-  Unix-seconds `captured_at`, and render-thread `capture_ms`, plus the existing
+  Unix-seconds `captured_at`, total render-thread `capture_ms`, `downscale_ms`
+  (before swap) and `readback_ms` (after swap), plus the existing
   content type and byte count. Sequence gaps indicate dropped waiting frames.
-- Capture errors disable the mirror and preserve stage swapping. Close releases
-  GL resources, stops the worker and removes the last published image.
+- Runtime returns an image-generation object whose monotonic `expires_at` field
+  the renderer reads without acquiring the shared runtime lock. Idle swaps use
+  one deadline comparison and the original swap, with no GL or queue operations.
+- Capture errors disable the hook until restart (no per-frame retries), log once,
+  and signal the worker without joining or acquiring Runtime's lock. GL resources
+  are released later on Engine.close. Explicit close also never joins the worker.
+- Worker publications carry the generation. Runtime checks it under its lock to
+  reject closed or replaced generations. The worker owns final image removal,
+  so an in-flight publication cannot resurrect the feed after worker shutdown.
 
 ## Acceptance and verification
 Functional coverage: rate limit and 5 fps cap; demand start, expiry and restart;
@@ -47,29 +57,50 @@ Exact required verification:
 git diff --stat main...HEAD
 ```
 
-Final verification after orch-deslop:
+## Fix round 1
+Review r1 on `1e49a15` found synchronous pre-swap readback, a one-second failure
+join plus late JPEG publication, and an idle path contending for Runtime's lock.
+The lead explicitly selected downscale-before-swap/read-after-swap over a PBO
+pipeline for this round. No `__main__.py` or Context source edit was required.
+
+Regression tests cover exact downscale/swap/read ordering; both downscale and
+read failures with a blocked encoder and a join trap; a publisher paused after
+its closed check and resumed after close; and expired demand while another
+thread holds Runtime's lock. The delayed publisher is verified to leave no image
+even before the worker's final removal, so cleanup alone cannot mask the race.
+
+Verification after orch-deslop:
 ```text
-$ .venv/bin/ruff check . && .venv/bin/pytest
+$ TMPDIR=/dev/shm/visualz-0034-r1 .venv/bin/ruff check .
 All checks passed!
-668 passed, 254 skipped in 44.42s
-$ xvfb-run -a .venv/bin/pytest
-761 passed, 161 skipped, 92 warnings in 91.45s (0:01:31)
-$ git diff --stat main...HEAD
-Only the owned renderer, runtime, unique test and task handoff files changed.
+$ TMPDIR=/dev/shm/visualz-0034-r1 .venv/bin/pytest --basetemp=/dev/shm/visualz-0034-r1/deslop
+671 passed, 254 skipped in 44.37s
+$ TMPDIR=/dev/shm/visualz-0034-r1 PYOPENGL_PLATFORM=egl xvfb-run -l -n 211 -s '-screen 0 1280x1024x24 -nolisten unix -nolock' -e /dev/shm/visualz-0034-r1/xserver.log bash -c 'export DISPLAY=localhost${DISPLAY}; exec .venv/bin/pytest --basetemp=/dev/shm/visualz-0034-r1/egl-full'
+764 passed, 161 skipped, 1 warning in 101.29s
 $ git diff --check
 (no output)
+$ git diff --stat main...HEAD
+Only owned renderer, runtime, unique test and task handoff files changed.
 ```
-Browser-dependent tests were skipped because Playwright is unavailable; Xvfb
-exercised the real GL tests. Warnings are the existing pygame/pkg_resources
-warning and unavailable Xvfb vsync. No post-review code cleanup was needed;
-orch-deslop reviewed the code diff and this prose, then verification ran again.
+The full diff and prose were reviewed with orch-deslop; no additional code
+cleanup was needed. The required default suite ran again after that review.
+The remaining warning is pygame/pkg_resources; browser tests need Playwright
+and are skipped on this host.
 
-Final 1080p benchmark on llvmpipe (LLVM 21.1.8, 256 bits): first capture 4.873 ms;
-11 warm captures averaged 2.844 ms, max 3.731 ms. This measures blit, small RGBA
-readback and CPU byte copy on the render thread; JPEG encoding is excluded.
-It does **not** meet the Intel target on this software renderer, nor measure
-representative show shaders. A previous concurrent run measured 9.811 ms mean,
-21.435 ms max, showing that these software timings depend on host load.
+Final software benchmark at 1080p, llvmpipe (LLVM 21.1.8, 256 bits): first capture
+7.023 ms; warm mean 3.884 ms, max 9.287 ms. Mean before-swap downscale was
+3.664 ms; mean after-swap readback and byte copy was 0.220 ms. `capture_ms` sums
+the two measured render-thread phases and excludes swap/vsync waiting and JPEG
+encoding. These software numbers do not qualify Intel or representative show
+loads; the lead owns videopc measurement.
+
+Default-temp verification attempts were interrupted after `OSError: [Errno 122]
+Disk quota exceeded`. Temporary data and logs moved to task-specific `/dev/shm`
+paths; no code changes were made for the host quota issue. Plain Xvfb also could
+not write `/tmp/.tX211-lock`, and the subsequent full GL run failed with
+`Attempt to retrieve context when no valid context`. The successful GL probe
+used explicit `PYOPENGL_PLATFORM=egl` and authenticated Xvfb over TCP with
+`-nolisten unix -nolock`; the default suite does not need an X server.
 
 ## Decisions made / known gotchas
 - **Pi/low profile: disabled.** GLES2 lacks core framebuffer downscale blitting.
@@ -77,8 +108,9 @@ representative show shaders. A previous concurrent run measured 9.811 ms mean,
   GLES 3; unsupported contexts continue with the mirror disabled.
 - GL entry-point loading, framebuffer creation, GPU blit warmup and worker startup
   happen before the show loop. After that, only demanded captures perform GL work.
-- The blit/readback is synchronous. JPEG encoding is asynchronous. A small readback
-  can still wait for preceding GPU work: this is not a guarantee of sub-ms timing.
+- CPU readback is synchronous after the original swap, so it can still consume
+  time before the next frame begins. Downscale is issued before presentation.
+  JPEG encoding is asynchronous. These changes do not guarantee sub-ms timing.
 - This host has llvmpipe, not Intel hardware. Intel <1 ms and 1080p/60 Hz acceptance
   remain unverified; no videopc access or deployment was attempted. Keep this
   qualification visible in review and before deployment.
@@ -96,8 +128,8 @@ when only background blackout is enabled.
 
 For hardware qualification, run the new real-GL test on Intel with a display and
 inspect `capture_ms` during a representative show at 1080p/60 Hz. This build host
-cannot validate vsync. If the <1 ms target fails, use asynchronous PBO readback
-before enabling this on the show machine.
+cannot validate vsync. The lead will measure Intel on videopc; software-GL
+timings are informational.
 
 ## Open questions
 None for implementation. Intel performance/vsync qualification remains with lead.
