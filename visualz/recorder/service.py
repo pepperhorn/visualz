@@ -2,6 +2,7 @@
 
 import queue
 import threading
+import time
 
 import numpy as np
 
@@ -195,10 +196,12 @@ class Recorder:
             self.error, self.state = str(error), "error"
 
     def _write_loop(self):
-        take, drive = None, None
+        take, drive, pending = None, None, None
         while True:
             try:
-                kind, data, event, result = self.queue.get(timeout=0.2)
+                item = pending if pending is not None else self.queue.get(timeout=0.2)
+                pending = None
+                kind, data, event, result = item
             except queue.Empty:
                 try:
                     if drive:
@@ -211,6 +214,8 @@ class Recorder:
                     drive.close()
                     drive = None
                 continue
+            tasks = 1
+            audio_frames = len(data[1]) if kind == "audio" else 0
             try:
                 if kind == "quit":
                     return
@@ -234,8 +239,38 @@ class Recorder:
                     result["value"] = (take.name, take.take_id)
                 elif kind == "audio":
                     position, samples = data
+                    blocks = [samples]
+                    count = len(samples)
+                    deadline = time.monotonic() + 0.05
+                    while count < 4096 and not self.abort_write.is_set():
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        try:
+                            # Reserve a full source read in addition to the entire batch.
+                            if self.capacity < 4096 + getattr(self.source, "period", self.capacity):
+                                pending = self.queue.get_nowait()
+                            else:
+                                pending = self.queue.get(timeout=remaining)
+                        except queue.Empty:
+                            break
+                        following_kind, following, _, _ = pending
+                        if (
+                            following_kind != "audio"
+                            or following[0] != position + count
+                            or count + len(following[1]) > min(4096, self.capacity)
+                        ):
+                            break
+                        # Keep pending owned by this loop if append fails.
+                        blocks.append(following[1])
+                        tasks += 1
+                        audio_frames += len(following[1])
+                        count += len(following[1])
+                        pending = None
+                    samples = np.concatenate(blocks) if tasks > 1 else blocks[0]
                     with self.lock:
-                        self.queued -= len(samples)
+                        self.queued -= audio_frames
+                    audio_frames = 0
                     if take and not self.abort_write.is_set():
                         take.gap(position - take.frames, self.source.channels)
                         take.write(samples)
@@ -272,9 +307,13 @@ class Recorder:
                     drive.close()
                     drive = None
             finally:
+                if audio_frames:
+                    with self.lock:
+                        self.queued -= audio_frames
+                for _ in range(tasks):
+                    self.queue.task_done()
                 if event:
                     event.set()
-                self.queue.task_done()
 
     def _finish_failed_take(self, take):
         try:

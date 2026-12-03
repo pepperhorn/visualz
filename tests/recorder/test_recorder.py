@@ -1137,3 +1137,270 @@ def test_recovery_rejects_duplicate_descriptor_identity_with_single_links(tmp_pa
         assert all(path.read_bytes() == data for path, data in before.items())
     finally:
         drive.close()
+
+
+@pytest.mark.parametrize("depth", [16, 24])
+def test_fragmented_44100_capture_batches_checks_and_stops(tmp_path, monkeypatch, depth):
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    class MeasuredDrive(TestDrive):
+        checks = 0
+        writes = []
+
+        def check_space(self, required_bytes=0):
+            self.checks += 1
+            # videopi's measured identity/free-space rate was 234 checks/second.
+            time.sleep(1 / 234)
+            return super().check_space(required_bytes)
+
+    signal = (np.arange(44100 * 32, dtype=np.int32).reshape(-1, 32) - 700000) << 8
+
+    class FragmentedCapture(SimCapture):
+        offset = 0
+        fragments = 0
+        proceed = threading.Event()
+        completed = threading.Event()
+
+        def read(self):
+            if self.offset == len(signal):
+                self.completed.set()
+                return None, 0
+            if self.offset:
+                assert self.proceed.wait(5)
+                # Ten fragments total 441 frames (10 ms), including single frames.
+                pattern = [1, 87, 1, 87, 1, 87, 1, 87, 1, 88]
+                count = pattern[self.fragments % len(pattern)]
+                self.fragments += 1
+            else:
+                count = 4096
+            samples = signal[self.offset : self.offset + count]
+            self.offset += len(samples)
+            return samples, 0
+
+    drive = MeasuredDrive(tmp_path)
+    source = FragmentedCapture(channels=32, rate=44100)
+    recorder = Recorder(source, tmp_path, lambda _: drive)
+    original = TakeWriter.write
+    entered, release = threading.Event(), threading.Event()
+
+    def held_write(take, samples):
+        entered.set()
+        assert release.wait(5)
+        drive.writes.append(len(samples))
+        original(take, samples)
+
+    monkeypatch.setattr(TakeWriter, "write", held_write)
+    try:
+        recorder.record(channels=[1, 3], bit_depth=depth)
+        initial_checks = drive.checks
+        recorder.start_capture()
+        assert entered.wait(5)
+        source.proceed.set()
+        assert source.completed.wait(5)  # Capture survives the held disk-write outlier.
+        assert recorder.queued <= recorder.capacity
+        recorder.pause()
+        recorder.submit(signal, missing=44100)  # Entire paused interval excluded.
+        recorder.resume()
+        recorder.submit(signal[:37], missing=13)
+        started = time.monotonic()
+        release.set()
+        with ThreadPoolExecutor() as pool:
+            status = pool.submit(recorder.stop).result(timeout=2)
+        stop_seconds = time.monotonic() - started
+        assert status["state"] == "idle"
+        assert status["frames"] == status["written_frames"] == 44150
+        assert status["dropouts"] == 1
+        assert max(drive.writes) <= 4096
+        checks = drive.checks - initial_checks
+        assert checks <= 16  # Previously roughly two checks per fragment (>1800).
+        assert stop_seconds < 1
+        expected = np.concatenate([signal, np.zeros((13, 32), np.int32), signal[:37]])
+        for channel in (1, 3):
+            with wave.open(str(tmp_path / recorder.take / f"ch-{channel:02d}.wav")) as audio:
+                assert unpack(audio.readframes(44150), depth) == (
+                    expected[:, channel - 1] >> (32 - depth)
+                ).tolist()
+        metadata = json.loads((tmp_path / recorder.take / "take.json").read_text())
+        assert metadata["dropouts"] == [{"frame": 44100, "frames": 13}]
+        print(f"fragments={source.fragments}, checks={checks}, stop={stop_seconds:.3f}s")
+    finally:
+        release.set()
+        recorder.close()
+
+
+def test_large_write_bounds_space_authorization_and_detects_mount_loss(tmp_path):
+    class RemovingDrive(TestDrive):
+        requests = []
+
+        def check_space(self, required_bytes=0):
+            self.requests.append(required_bytes)
+            if len(self.requests) == 3:
+                self.present = False
+            return super().check_space(required_bytes)
+
+    drive = RemovingDrive(tmp_path)
+    take = TakeWriter(drive, [1, 3], 44100, 24)
+    try:
+        with pytest.raises(OSError, match="removed"):
+            take.write(np.zeros((20000, 32), np.int32))
+        assert drive.requests == [0, 4096 * 3 * 2, 4096 * 3 * 2]
+        assert take.frames == 4096
+        metadata = json.loads((tmp_path / take.name / "take.json").read_text())
+        assert metadata["frames"] == 0
+    finally:
+        take.close(flush=False)
+        drive.close()
+
+
+def test_segment_rotation_checks_space_before_creating_next_files(tmp_path):
+    drive = TestDrive(tmp_path)
+    take = TakeWriter(drive, [1, 3], 44100, 16, segment_bytes=4)
+    try:
+        take.write(np.zeros((2, 3), np.int32))
+
+        def full(required_bytes=0):
+            raise OSError("USB drive has less than 16 MiB free")
+
+        drive.check_space = full
+        with pytest.raises(OSError, match="16 MiB"):
+            take.write(np.zeros((1, 3), np.int32))
+        assert not list((tmp_path / take.name).glob("*-part-*.wav"))
+        assert take.frames == 2
+    finally:
+        take.close()
+        drive.close()
+
+
+@pytest.mark.parametrize("fault", ["assembly", "append", "completion"])
+def test_batch_allocation_failure_keeps_prefetched_stop_and_accounting(tmp_path, monkeypatch, fault):
+    import inspect
+    import threading
+
+    failures = 0
+    entered, release, stop_queued = threading.Event(), threading.Event(), threading.Event()
+    lines, first_line = inspect.getsourcelines(Recorder._write_loop)
+    start_line = next(
+        first_line + index for index, line in enumerate(lines) if "blocks = [samples]" in line
+    )
+    fault_line = next(
+        first_line + index for index, line in enumerate(lines)
+        if ("blocks.append(" if fault == "append" else "samples = np.concatenate(") in line
+    )
+
+    def trace(frame, event, arg):
+        nonlocal failures
+        if (
+            frame.f_code is Recorder._write_loop.__code__
+            and event == "line"
+            and frame.f_lineno == start_line
+            and not entered.is_set()
+        ):
+            entered.set()
+            assert release.wait(5)
+        if (
+            fault != "assembly"
+            and not failures
+            and frame.f_code is Recorder._write_loop.__code__
+            and event == "line"
+            and frame.f_lineno == fault_line
+            and len(frame.f_locals["blocks"]) >= 2
+        ):
+            pending = frame.f_locals["pending"]
+            assert pending[0] == ("audio" if fault == "append" else "stop")
+            failures += 1
+            raise MemoryError("injected batch allocation failure")
+        return trace
+
+    old_trace = threading.gettrace()
+    threading.settrace(trace)
+    recorder = Recorder(SimCapture(channels=3, rate=44100), tmp_path, TestDrive)
+    threading.settrace(old_trace)
+    original_put = recorder.queue.put
+    original_concatenate = np.concatenate
+    stopped, stop_items = [], []
+
+    def put(item, *args, **kwargs):
+        original_put(item, *args, **kwargs)
+        if item[0] == "stop":
+            stop_items.append(item)
+            stop_queued.set()
+
+    def fail_once(blocks):
+        nonlocal failures
+        if fault == "assembly" and not failures:
+            failures += 1
+            assert len(blocks) >= 2 and stop_queued.is_set()
+            raise MemoryError("injected batch allocation failure")
+        return original_concatenate(blocks)
+
+    monkeypatch.setattr(recorder.queue, "put", put)
+    monkeypatch.setattr(np, "concatenate", fail_once)
+    stopper = threading.Thread(target=lambda: stopped.append(recorder.stop()), daemon=True)
+    try:
+        recorder.record(channels=[1, 3])
+        recorder.submit(np.ones((64, 3), np.int32))
+        assert entered.wait(5)
+        recorder.submit(np.ones((64, 3), np.int32))
+        recorder.submit(np.ones((64, 3), np.int32))
+        stopper.start()
+        assert stop_queued.wait(5)
+        release.set()
+        stopper.join(timeout=2)
+        assert not stopper.is_alive()
+        assert failures == 1 and stopped[0]["state"] == "error"
+        assert "injected batch allocation failure" in stopped[0]["error"]
+        assert recorder.queued == recorder.queue.unfinished_tasks == 0
+        assert recorder.writer.is_alive()
+        recorder.record(channels=[1])
+        recorder.submit(np.zeros((8, 3), np.int32))
+        assert recorder.stop()["state"] == "idle"
+        assert recorder.queued == recorder.queue.unfinished_tasks == 0
+    finally:
+        release.set()
+        # Let a failed regression report an assertion instead of hanging cleanup.
+        for item in stop_items:
+            item[2].set()
+        if stopper.ident is not None:
+            stopper.join(timeout=2)
+        recorder.close()
+
+
+@pytest.mark.parametrize("partial", [None, 476, 477, 512, 750])
+@pytest.mark.parametrize("check_delay", [0, 1 / 234])
+def test_paced_reads_fit_1500_frame_buffer(tmp_path, partial, check_delay):
+    import time
+
+    class PacedDrive(TestDrive):
+        def check_space(self, required_bytes=0):
+            if check_delay:
+                time.sleep(check_delay)
+            return super().check_space(required_bytes)
+
+    recorder = Recorder(
+        SimCapture(channels=32, rate=44100), tmp_path, PacedDrive, buffer_seconds=1500 / 44100
+    )
+    counts = [1024] * 24 if partial is None else [partial, 1024] * 12
+    signal = np.arange(sum(counts) * 32, dtype=np.int32).reshape(-1, 32) << 8
+    try:
+        recorder.record(channels=[1, 3], bit_depth=24)
+        assert recorder.capacity == 1500
+        started = time.monotonic()
+        offset = 0
+        for count in counts:
+            time.sleep(max(0, started + offset / 44100 - time.monotonic()))
+            recorder.submit(signal[offset : offset + count])
+            offset += count
+        before_stop = time.monotonic()
+        status = recorder.stop()
+        assert time.monotonic() - before_stop < 1
+        assert status["state"] == "idle" and status["dropouts"] == 0
+        assert status["frames"] == status["written_frames"] == len(signal)
+        for channel in (1, 3):
+            with wave.open(str(tmp_path / recorder.take / f"ch-{channel:02d}.wav")) as audio:
+                assert unpack(audio.readframes(len(signal)), 24) == (
+                    signal[:, channel - 1] >> 8
+                ).tolist()
+    finally:
+        recorder.close()

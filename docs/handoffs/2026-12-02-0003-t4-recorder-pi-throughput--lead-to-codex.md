@@ -25,3 +25,7 @@ Own `visualz/recorder/**`, recorder tests and these handoffs. Leave Visualz audi
 ## Verify
 
 Run Ruff, the recorder suite with actual Bookworm bindings where available, full Xvfb/Chromium suite, and orch-deslop. Open draft PR against main, link according to T3 instructions, return exact head and tests. No merge, watch or child work. Open question to resolve via evidence: which hot path(s) dominate under the Pi's fragmented reads?
+
+## Receiver ack
+
+I will reproduce fragmented full-width 44.1 kHz capture with measured-class USB check overhead, bound capture batching and writer work, and verify sparse sample alignment, pause/Stop, overload, mount loss and recovery. Scope is recorder code, recorder tests and task handoffs only. No hardware access, deployment, merge, watchers or children. Base is `1cd2fc4`; branch is `orch/0003-t4-recorder-pi-throughput`. GBrain context read: `projects/visualz-recorder-installer-pr-16` (USB UUID pinning and off-device qualification limits). No open scope questions.

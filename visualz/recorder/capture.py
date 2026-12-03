@@ -30,6 +30,7 @@ class NativeCapture:
                     if info != dict(channels=counts[0], rate=frequency, format=fmt):
                         raise OSError("Capture parameters differ from requested native settings")
                     self.pcm, self.dtype = pcm, dtype
+                    self.period = pcm.period
                     self.channels, self.rate = info["channels"], info["rate"]
                     self.last_read = None
                     return

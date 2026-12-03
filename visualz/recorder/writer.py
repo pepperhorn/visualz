@@ -113,14 +113,14 @@ class TakeWriter:
         while offset < len(samples):
             if self.abort_event is not None and self.abort_event.is_set():
                 raise OSError("USB drive too slow: audio backlog exceeded limit")
-            self.drive.check_space()
             if self.segment_frames == self.limit:
+                self.drive.check_space()
                 self.flush()
                 for stream in self.files:
                     stream.close()
                 self.files = []
                 self._open_segment()
-            count = min(len(samples) - offset, self.limit - self.segment_frames)
+            count = min(4096, len(samples) - offset, self.limit - self.segment_frames)
             self.drive.check_space(count * self.width * len(self.channels))
             for channel, stream in zip(self.channels, self.files):
                 data = memoryview(
