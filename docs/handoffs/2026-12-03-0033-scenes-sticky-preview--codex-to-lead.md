@@ -144,3 +144,23 @@ git diff --check
 (no output)
 ```
 - **Next:** Lead records the new draft PR and arranges independent review. No deployment.
+
+## Fix round 5 — user-scroll veto for background focus repair
+- **Review:** PR #52 at 2928c7d. Native-resize Text from 100 to 150 px, leave it focused, wheel away, then deliver the delayed preview. Reconciliation resets its inline size and changes the room key; the old broad focus check scrolls back toward Text.
+- **Policy:** Background repair requires a measured two-dimensional intersection between the focused draft control and the currently sticky preview, and no user scroll since that control received focus. Losing footer/nav clearance alone is not a background repair trigger.
+- **Approved clarifications:** The human explicitly kept the existing viewport-resize footer/nav correction, then also approved the existing explicit Show/Hide correction. Both exceptions require no user scroll since focus. Neither exception is called for image loads, field resize or other background layout updates. The original tests demonstrated the conflict: normal-flow Update at bottom 348 behind footer 310 after viewport resize, and Update at bottom 1004 behind footer 835 after Show.
+- **Tracking:** A focus epoch resets the user-scroll veto. Wheel, touch, scroll keys and pointer input establish user intent; captured scroll events set the veto. Our own instant scrollIntoView corrections are marked separately through their scroll-event delivery and do not set the user flag.
+- **Tests:** New delayed-response reproductions drag the actual native Text resize handle at phone and desktop sizes, then wheel up 700 px and retain focus/scroll position when the image arrives. Additional cases leave the focused Update button geometrically covered, then exercise wheel, keyboard, real touch events and a native scrollbar drag; a programmatic-scroll control case distinguishes non-user motion. Native scrollbars are enabled only for the scrollbar fixture case. Existing keyboard, sizing, notice, More, image and hysteresis cases remain.
+- **Scope / orch-deslop:** Only owned HTML, preview tests and this return. Reviewed diff and prose; use one marked programmatic scroll function and keep direct-layout exceptions separate from background repair.
+- **Focused verification:** `31 passed in 108.27s`. After adding a three-frame wait for settled resize callbacks, the four input-source vetoes plus non-user control case passed again: `5 passed, 26 deselected in 12.88s`. Ruff and diff checks passed. Full verification covers the final formatted code.
+- **Full verification:** Passed after orch-deslop, including every prior case and the seven new regressions. Software EGL/headless Chromium; isolated test data in /dev/shm. Warning is pygame's existing pkg_resources deprecation.
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+SDL_VIDEODRIVER=offscreen PYOPENGL_PLATFORM=egl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 .venv/bin/pytest -x -q --basetemp=/dev/shm/visualz-0033-r5-verify
+1094 passed, 1 warning in 646.13s (0:10:46)
+git diff --check
+(no output)
+```
+- **Next:** Lead arranges independent re-review of PR #52, including the two human-approved direct-layout exceptions. No deployment.

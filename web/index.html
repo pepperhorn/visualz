@@ -3094,22 +3094,63 @@
           },
           true,
         );
+        let sceneFocusTarget = null,
+          sceneUserScrolled = false,
+          sceneScrollIntent = false,
+          sceneProgrammaticScroll = false;
+        // Scroll events also come from our own corrections; correlate user input.
+        function sceneScrollInput(event) {
+          if (document.activeElement !== sceneFocusTarget) return;
+          if (event.type === "keydown" && ![
+            "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+            "PageUp", "PageDown", "Home", "End", " ",
+          ].includes(event.key)) return;
+          if (event.type === "keydown" && event.key === " " &&
+              event.target.closest("button, a, [role=button]")) return;
+          sceneScrollIntent = true;
+          sceneProgrammaticScroll = false;
+        }
+        for (const type of ["wheel", "touchmove", "keydown", "pointerdown"])
+          document.addEventListener(type, sceneScrollInput, {
+            capture: true, passive: true,
+          });
+        document.addEventListener("scroll", () => {
+          if (document.activeElement === sceneFocusTarget &&
+              sceneScrollIntent && !sceneProgrammaticScroll)
+            sceneUserScrolled = true;
+        }, { capture: true, passive: true });
         function keepSceneFocusVisible() {
           const focused = document.activeElement;
-          if (!focused.closest(".scene-controls, #scene-preview")) return;
+          if (focused !== sceneFocusTarget || sceneUserScrolled ||
+              !focused.closest(".scene-controls")) return;
+          const preview = $("scene-preview");
+          if (getComputedStyle(preview).position !== "sticky") return;
+          const rect = focused.getBoundingClientRect(),
+            cover = preview.getBoundingClientRect(),
+            covered = rect.top < cover.bottom && rect.bottom > cover.top &&
+              rect.left < cover.right && rect.right > cover.left;
+          if (!covered) return;
+          scrollSceneFocus(focused);
+        }
+        function scrollSceneFocus(focused) {
           const preview = $("scene-preview"),
-            sticky = getComputedStyle(preview).position === "sticky",
-            margin =
-              sticky && focused.closest(".scene-controls")
-                ? preview.offsetHeight + 12
-                : 0,
-            padding = getComputedStyle(document.documentElement),
-            top = parseFloat(padding.scrollPaddingTop) + margin,
-            bottom = innerHeight - parseFloat(padding.scrollPaddingBottom),
-            rect = focused.getBoundingClientRect();
+            margin = getComputedStyle(preview).position === "sticky" &&
+              focused.closest(".scene-controls") ? preview.offsetHeight + 12 : 0;
           focused.style.scrollMarginTop = `${margin}px`;
-          if (rect.top < top || rect.bottom > bottom)
-            focused.scrollIntoView({ block: "nearest" });
+          sceneProgrammaticScroll = true;
+          focused.scrollIntoView({ block: "nearest", behavior: "instant" });
+          requestAnimationFrame(() => { sceneProgrammaticScroll = false; });
+        }
+        // Only viewport resize and explicit Show/Hide get this nav/footer exception.
+        function keepSceneFocusAfterDirectLayoutChange() {
+          const focused = document.activeElement;
+          if (focused !== sceneFocusTarget || sceneUserScrolled ||
+              !focused.closest(".scene-controls, #scene-preview")) return;
+          const padding = getComputedStyle(document.documentElement),
+            rect = focused.getBoundingClientRect();
+          if (rect.top < parseFloat(padding.scrollPaddingTop) ||
+              rect.bottom > innerHeight - parseFloat(padding.scrollPaddingBottom))
+            scrollSceneFocus(focused);
         }
         let observedScenePreview = null,
           sceneLayoutKey = "",
@@ -3152,10 +3193,22 @@
           });
         }
         const scenePreviewResize = new ResizeObserver(scheduleScenePreviewRoom);
-        window.addEventListener("resize", scheduleScenePreviewRoom);
+        window.addEventListener("resize", () => {
+          const focused = sceneFocusTarget;
+          scheduleScenePreviewRoom();
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (sceneFocusTarget === focused && focused)
+              keepSceneFocusAfterDirectLayoutChange();
+          }));
+        });
         $("main").addEventListener("focusin", (event) => {
-          if (event.target.closest(".scene-controls, #scene-preview"))
+          if (event.target.closest(".scene-controls, #scene-preview")) {
+            sceneFocusTarget = event.target;
+            sceneUserScrolled = false;
+            sceneScrollIntent = false;
+            sceneProgrammaticScroll = false;
             requestAnimationFrame(keepSceneFocusVisible);
+          }
           if (event.target.closest(".compact-look"))
             requestAnimationFrame(() => {
               if (event.target === document.activeElement)
@@ -4197,6 +4250,7 @@
             image = el("div", undefined, "scene-preview-image"),
             elapsed = el("input"),
             toggle = button(scenePreviewShown ? "Hide" : "Show", () => {
+              const focused = sceneFocusTarget;
               scenePreviewShown = !scenePreviewShown;
               try {
                 localStorage.setItem(
@@ -4207,6 +4261,10 @@
               clearTimeout(scenePreviewTimer);
               if (scenePreviewShown) scheduleScenePreview();
               render();
+              requestAnimationFrame(() => requestAnimationFrame(() => {
+                if (sceneFocusTarget === focused && focused)
+                  keepSceneFocusAfterDirectLayoutChange();
+              }));
             });
           preview.id = "scene-preview";
           preview.classList.toggle(

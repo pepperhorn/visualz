@@ -10,13 +10,13 @@ from visualz.schema import defaults
 
 
 @pytest.fixture
-async def preview_page(api):
+async def preview_page(api, request):
     playwright = pytest.importorskip("playwright.async_api")
     scene = dict(id="sticky", name="Sticky", mode="plasma", modes={},
                  look=defaults()["settings"]["look"], layers=[])
     assert (await api[0].post("/api/scenes", json=scene)).status == 201
     async with playwright.async_playwright() as p:
-        browser = await p.chromium.launch()
+        browser = await p.chromium.launch(ignore_default_args=getattr(request, "param", []))
         page = await browser.new_page()
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -453,3 +453,140 @@ async def test_room_height_sweep_and_hysteresis(api, preview_page, width):
         await expect(page.locator("#notice")).to_be_hidden(timeout=6000)
         await assert_scene_focus_visible(page)
         assert await preview.evaluate("e => getComputedStyle(e).position") == "sticky"
+
+
+@pytest.mark.parametrize("width,height", [(375, 667), (1280, 900)])
+async def test_resized_text_and_late_image_preserve_user_scroll(api, preview_page, width, height):
+    from playwright.async_api import expect
+
+    page = preview_page
+    c, release = await held_resizable_scene(api, page, width, height)
+    text = await resize_scene_text(page, c)
+    start = await page.evaluate("scrollY")
+    footer = await page.locator("footer").bounding_box()
+    await page.mouse.move(width - 20, footer["y"] - 20)
+    await page.mouse.wheel(0, -700)
+    await page.wait_for_function("start => scrollY < start - 650", arg=start)
+    before = await page.evaluate("scrollY")
+    preview_height = (await page.locator("#scene-preview").bounding_box())["height"]
+    release.set()
+    image = c.get_by_alt_text("Unsaved scene composite preview")
+    await expect(image).to_be_visible()
+    await image.evaluate("node => node.decode()")
+    await page.wait_for_timeout(150)
+    await expect(text).to_be_focused()
+    assert abs(await page.evaluate("scrollY") - before) < 1
+    assert abs((await page.locator("#scene-preview").bounding_box())["height"] - preview_height) < 1
+
+
+async def held_resizable_scene(api, page, width, height):
+    assert (await api[0].post("/api/scenes/sticky/layers/from-template",
+                            json={"template_id": "title-card"})).status == 200
+    await page.set_viewport_size({"width": width, "height": height})
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def preview(route):
+        entered.set()
+        await asyncio.wait_for(release.wait(), 20)
+        await route.fulfill(content_type="image/png", body=preview_png())
+
+    await page.route("**/api/scenes/*/preview?*", preview)
+    c = await edit_scene(api, page)
+    await page.locator("#more").evaluate("node => { node.open = false; }")
+    await asyncio.wait_for(entered.wait(), 10)
+    return c, release
+
+
+async def resize_scene_text(page, c):
+    from playwright.async_api import expect
+
+    text = await tab_to_scene_text(page, c)
+    rect = await text.bounding_box()
+    await page.mouse.move(rect["x"] + rect["width"] - 3, rect["y"] + rect["height"] - 3)
+    await page.mouse.down()
+    await page.mouse.move(rect["x"] + rect["width"] - 3, rect["y"] + rect["height"] + 47, steps=5)
+    await page.mouse.up()
+    assert (await text.bounding_box())["height"] >= 145
+    await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    await expect(text).to_be_focused()
+    return text
+
+
+@pytest.mark.parametrize("source,preview_page", [
+    ("wheel", []), ("keyboard", []), ("touch", []),
+    ("scrollbar", ["--hide-scrollbars"]), ("programmatic", []),
+], indirect=["preview_page"], ids=["wheel", "keyboard", "touch", "scrollbar", "programmatic"])
+async def test_user_scroll_vetoes_actual_preview_overlap(api, preview_page, source):
+    from playwright.async_api import expect
+
+    page = preview_page
+    c, release = await held_resizable_scene(api, page, 1280, 900)
+    if source == "scrollbar":
+        await page.add_style_tag(content="html::-webkit-scrollbar { width: 16px; }")
+    await resize_scene_text(page, c)
+    update = c.get_by_role("button", name="Update scene", exact=True)
+    await update.focus()
+    await assert_scene_focus_visible(page)
+    start = await page.evaluate("scrollY")
+    footer = await page.locator("footer").bounding_box()
+    await page.mouse.move(1260, footer["y"] - 30)
+    if source == "wheel":
+        await page.mouse.wheel(0, 40)
+    elif source == "keyboard":
+        await page.keyboard.press("ArrowDown")
+    elif source == "touch":
+        session = await page.context.new_cdp_session(page)
+        await session.send("Emulation.setTouchEmulationEnabled", {"enabled": True})
+        y = footer["y"] - 30
+        await session.send("Input.dispatchTouchEvent", {
+            "type": "touchStart", "touchPoints": [{"x": 20, "y": y, "id": 1}],
+        })
+        for step in range(1, 11):
+            await session.send("Input.dispatchTouchEvent", {
+                "type": "touchMove", "touchPoints": [{"x": 20, "y": y - step * 10, "id": 1}],
+            })
+            await page.wait_for_timeout(10)
+        await page.wait_for_timeout(100)
+        await session.send("Input.dispatchTouchEvent", {
+            "type": "touchMove", "touchPoints": [{"x": 20, "y": y - 100, "id": 1}],
+        })
+        await session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    elif source == "scrollbar":
+        geometry = await page.evaluate("""() => ({
+            width: innerWidth, client: document.documentElement.clientWidth,
+            thumb: innerHeight * innerHeight / document.documentElement.scrollHeight,
+            top: scrollY * innerHeight / document.documentElement.scrollHeight,
+            delta: 40 * innerHeight / document.documentElement.scrollHeight
+        })""")
+        assert geometry["width"] > geometry["client"]
+        y = geometry["top"] + geometry["thumb"] / 2
+        await page.mouse.move(1272, y)
+        await page.mouse.down()
+        await page.mouse.move(1272, y + geometry["delta"], steps=5)
+        await page.mouse.up()
+    else:
+        await page.evaluate("scrollBy(0, 40)")
+    await page.wait_for_function("start => scrollY > start + 20", arg=start, timeout=3000)
+    await page.wait_for_timeout(250)
+    before = await page.evaluate("scrollY")
+    await expect(update).to_be_focused()
+    covered = await update.evaluate("""node => {
+        const rect = node.getBoundingClientRect();
+        const preview = document.querySelector('#scene-preview').getBoundingClientRect();
+        return rect.top < preview.bottom && rect.bottom > preview.top;
+    }""")
+    assert covered
+    release.set()
+    image = c.get_by_alt_text("Unsaved scene composite preview")
+    await expect(image).to_be_visible()
+    await image.evaluate("node => node.decode()")
+    await page.wait_for_timeout(150)
+    await expect(update).to_be_focused()
+    # A one-pixel viewport change rechecks overlap without moving the layout.
+    await page.set_viewport_size({"width": 1279, "height": 900})
+    await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))")
+    if source == "programmatic":
+        await assert_scene_focus_visible(page)
+        assert await page.evaluate("scrollY") < before - 20
+    else:
+        assert abs(await page.evaluate("scrollY") - before) < 1
