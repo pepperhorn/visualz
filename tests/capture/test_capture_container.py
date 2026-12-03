@@ -1,0 +1,147 @@
+"""Exercise real muxing with a long-GOP synthetic camera in place of V4L2/ALSA."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+import pytest
+
+from visualz.capture import Service
+
+
+def wait_for(predicate, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.02)
+    pytest.fail("synthetic camera timed out")
+
+
+@pytest.fixture(params=["h264", "mjpeg"])
+def synthetic_capture(tmp_path, request):
+    input_format = request.param
+    ffmpeg, ffprobe = shutil.which("ffmpeg"), shutil.which("ffprobe")
+    if not ffmpeg or not ffprobe:
+        pytest.skip("apt ffmpeg/ffprobe unavailable")
+    fixture = tmp_path / "camera.mkv"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=64x48:r=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440",
+            "-t",
+            "8",
+            "-c:v",
+            "libx264" if input_format == "h264" else "mjpeg",
+            "-threads",
+            "1",
+            "-g",
+            "120",
+            "-keyint_min",
+            "120",
+            "-sc_threshold",
+            "0",
+            "-c:a",
+            "aac",
+            str(fixture),
+        ],
+        check=True,
+    )
+    executable = tmp_path / "synthetic-camera"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        + f"""
+import os, sys
+args = sys.argv[1:]
+if 'v4l2' in args:
+    start = args.index('-f')
+    end = args.index('-i') + 2
+    args[start:end] = ['-re', '-stream_loop', '-1', '-i', {str(fixture)!r}]
+    audio = args.index('-thread_queue_size')
+    end = args.index('-i', audio) + 2
+    del args[audio:end]
+    args[args.index('1:a:0')] = '0:a:0'
+os.execv({ffmpeg!r}, [{ffmpeg!r}] + args)
+"""
+    )
+    executable.chmod(0o755)
+
+    class Drive:
+        path = tmp_path
+
+        def check_space(self, minimum):
+            return 1024**3
+
+        def create(self, name):
+            return os.open(self.path / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+
+        def close(self):
+            pass
+
+    service = Service(
+        input_format=input_format,
+        frame_size=(32, 24),
+        vaapi=False,
+        ffmpeg=str(executable),
+        expected_uuid="fake",
+        drive_factory=lambda uuid: Drive(),
+    )
+    service.start()
+    try:
+        wait_for(lambda: service.status()["frames"] >= 45)
+        assert service.status()["streaming"], service.status()
+        yield service
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("kill", [False, True])
+def test_mid_gop_recording_contains_decoded_video(synthetic_capture, kill):
+    service = synthetic_capture
+    result = service.start_recording("synthetic-take")
+    if service.input_format == "h264":
+        assert result["pending"]
+        # No audio-only success while we wait for the next 4-second GOP.
+        time.sleep(0.2)
+        assert service.status()["pending"]
+    wait_for(lambda: service.status()["file_size"] >= 5000)
+    if kill:
+        service._recording.process.kill()
+        service._recording.thread.join(5)
+        assert not service._recording.thread.is_alive()
+    else:
+        result = service.stop_recording()
+        assert result["video_packets"] > 0, result
+        assert result["error"] is None, result
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-count_frames", "-show_streams", "-of", "json", result["file"]],
+        capture_output=True,
+        check=True,
+    )
+    streams = json.loads(probe.stdout)["streams"]
+    assert {s["codec_name"] for s in streams} == {service.input_format, "aac"}
+    video = next(s for s in streams if s["codec_type"] == "video")
+    assert int(video["nb_read_frames"]) > 0
+
+
+@pytest.mark.parametrize("synthetic_capture", ["h264"], indirect=True)
+def test_short_take_before_keyframe_is_a_failure(synthetic_capture):
+    service = synthetic_capture
+    service.start_recording("too-short")
+    time.sleep(0.2)
+    result = service.stop_recording()
+    assert result["video_packets"] == 0
+    assert result["error"]
+    assert not result["recording"]

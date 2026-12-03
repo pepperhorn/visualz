@@ -15,9 +15,12 @@ from uuid import uuid4
 from PIL import Image, ImageEnhance, ImageOps
 
 
-def discover_devices():
+def discover_devices(exclude=()):
+    exclude = {os.path.realpath(path) for path in exclude}
     result = []
     for path in sorted(Path("/dev").glob("video*")):
+        if os.path.realpath(path) in exclude:
+            continue
         try:
             descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
             try:
@@ -41,8 +44,9 @@ def image_key(set_id):
 
 
 class Worker:
-    def __init__(self, store):
+    def __init__(self, store, capture_service=None):
         self.store, self.runtime = store, store.runtime
+        self.capture_service = capture_service
         self._photos = {}
         self._devices = []
         self._jobs = Queue(32)
@@ -83,39 +87,45 @@ class Worker:
         return list(self._devices)
 
     def _capture(self, config):
-        device = config["device"] or (self._devices[0]["id"] if self._devices else None)
-        if device is None:
-            raise ValueError("No UVC camera available")
-        command = [
-            "ffmpeg",
-            "-nostdin",
-            "-v",
-            "error",
-            "-threads",
-            "1",
-            "-f",
-            "v4l2",
-            "-input_format",
-            "mjpeg",
-            "-video_size",
-            "640x360",
-            "-i",
-            device,
-            "-frames:v",
-            "1",
-            "-threads",
-            "1",
-            "-f",
-            "image2pipe",
-            "-vcodec",
-            "mjpeg",
-            "pipe:1",
-        ]
-        result = self._grab(command)
-        if result.returncode:
-            raise ValueError(result.stderr.decode(errors="replace")[-300:])
-        with Image.open(BytesIO(result.stdout)) as source:
-            image = source.convert("RGB")
+        if self.capture_service is not None and (
+            not config["device"]
+            or os.path.realpath(config["device"]) == os.path.realpath(self.capture_service.device)
+        ):
+            image = self.capture_service.snapshot()
+        else:
+            device = config["device"] or (self._devices[0]["id"] if self._devices else None)
+            if device is None:
+                raise ValueError("No UVC camera available")
+            command = [
+                "ffmpeg",
+                "-nostdin",
+                "-v",
+                "error",
+                "-threads",
+                "1",
+                "-f",
+                "v4l2",
+                "-input_format",
+                "mjpeg",
+                "-video_size",
+                "640x360",
+                "-i",
+                device,
+                "-frames:v",
+                "1",
+                "-threads",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "pipe:1",
+            ]
+            result = self._grab(command)
+            if result.returncode:
+                raise ValueError(result.stderr.decode(errors="replace")[-300:])
+            with Image.open(BytesIO(result.stdout)) as source:
+                image = source.convert("RGB")
         if config["mirror"]:
             image = ImageOps.mirror(image)
         image = image.rotate(-config["rotation"], expand=True)
@@ -214,7 +224,13 @@ class Worker:
         while not self._stop.is_set():
             now = time.monotonic()
             if now - scanned > 5:
-                self._devices = discover_devices()
+                if self.capture_service is None:
+                    self._devices = discover_devices()
+                else:
+                    device = self.capture_service.device
+                    self._devices = self.capture_service.devices() + discover_devices(
+                        exclude={device}
+                    )
                 self.runtime.publish_status(
                     "camera", dict(present=bool(self._devices), devices=self._devices)
                 )

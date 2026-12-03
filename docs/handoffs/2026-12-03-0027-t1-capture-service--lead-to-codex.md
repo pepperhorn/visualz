@@ -45,6 +45,7 @@ None.
 
 ---
 ## Receiver ack
+I will build the single-owner capture service, bounded live-frame and snapshot interface, guarded stream-copy recording with reference audio, and fake-process tests. I will preserve picture-set processing and the unconfigured Pi still path, stay within T1 files, and leave API/wiring to T3. No open questions. GBrain consulted: Visualz x86 setup guide merged (OptiPlex 7040), Visualz recorder installer merged.
 
 ---
 ## Return
