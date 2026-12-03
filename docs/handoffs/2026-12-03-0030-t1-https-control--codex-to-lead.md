@@ -142,7 +142,7 @@ Implemented the lead's canonical-path and final-unit-commit decisions:
 Verification before cleanup: focused TLS/deployment checks `162 passed in 26.93s`; full suite `679 passed, 94 skipped in 358.43s`. Orch-deslop restored the original HTTP-only daemon-reload ordering while keeping TLS activation last. Focused verification after cleanup passes (`162 passed in 26.91s`); final full verification passed (`679 passed, 94 skipped in 350.52s`).
 
 ```text
-TMPDIR=/home/t3box/.cache/visualz-0030-tests
+export TMPDIR=/home/t3box/.cache/visualz-0030-tests
 .venv/bin/ruff check .
 All checks passed!
 .venv/bin/pytest
