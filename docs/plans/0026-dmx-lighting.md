@@ -81,6 +81,11 @@ Layers 4 and 5 touch `visualz/schema/**` and `web/index.html`, which 0024 (scene
   - Every strobe, program, macro, effect or speed channel is held at a value inside a declared off or static range. If the channel has no such range (including a fast-end 0, as on the F5 six-channel Strobe), the whole fixture stays dark until that channel is qualified in Settings.
   - Speed or companion metadata the engine can't resolve to a specific channel (by name or by number) is treated as linked to every program or macro channel in the mode. A single-channel qualification can't unlock it.
   - Some imported fixtures may stay dark until the operator qualifies them in T6. That is accepted.
+- **Review r5 decision (human, 2026-12-03): remove the inference, final round.**
+  - No parsing of comments or names to pair speed channels with programs. Every speed or companion channel in a mode is linked to every program, macro or effect channel in that mode. Unlocking any of them takes a joint qualification of the whole set.
+  - Fallback and qualification ranges are computed at the emitted byte resolution. A range that projects ambiguously (one byte belonging to both an autonomous and a static range) counts as autonomous.
+  - Grand master at zero sends every byte of each fixture's footprint to zero. It never picks a fallback or a qualified range.
+  - After this round, merge if the review finds no defect affecting F1–F6 or the spec. Edge cases that only affect unusual imported profiles become follow-ups.
 ### T4 — Persistence and backup
 - **Depends on:** T3, and 0024 merged (schema v4)
 - **Owns:** `visualz/schema/**` (DMX additions and the migration), backup inclusion in `visualz/server/backup.py`, and their tests
