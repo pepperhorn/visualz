@@ -29,6 +29,11 @@ def fake_ffmpeg(tmp_path):
 import os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
+if '-count_packets' in args:
+    import json
+    count = int(b'\xa3\x85' in Path(args[-1]).read_bytes())
+    print(json.dumps({'streams': [{'nb_read_packets': str(count)}]}))
+    sys.exit(0)
 if 'v4l2' in args:
     if '-hwaccel' in args:
         sys.exit(1)
@@ -38,7 +43,7 @@ if 'v4l2' in args:
     os.write(1, b'fake-matroska-header')
     while True:
         os.write(fd, bytes([100, 50, 20]) * w * h)
-        os.write(1, b'\x1f\x43\xb6\x75\x84data')
+        os.write(1, b'\x1f\x43\xb6\x75\x87\xa3\x85\x81\x00\x00\x80x')
         time.sleep(0.02)
 else:
     fd = int(args[-1].split(':')[1])
@@ -83,7 +88,11 @@ def capture(tmp_path, fake_ffmpeg):
         return drive
 
     service = Service(
-        frame_size=(8, 4), ffmpeg=fake_ffmpeg, expected_uuid="pinned-uuid", drive_factory=factory
+        frame_size=(8, 4),
+        ffmpeg=fake_ffmpeg,
+        ffprobe=fake_ffmpeg,
+        expected_uuid="pinned-uuid",
+        drive_factory=factory,
     )
     service.start()
     try:
@@ -232,8 +241,7 @@ def test_still_worker_uses_service_and_keeps_picture_processing(tmp_path, monkey
         assert len(list((tmp_path / "camera/set").glob("*.jpg"))) == 2
         worker._delete("set")
         assert worker.latest("set") is None
-        with pytest.raises(ValueError, match="differs"):
-            worker._capture(dict(config, device="/dev/video1"))
+
     finally:
         store.close()
 
@@ -287,3 +295,161 @@ def test_recording_backpressure_does_not_block_live_frames(capture, monkeypatch)
         release.set()
         recording.thread.join(5)
     assert not recording.thread.is_alive()
+
+
+def test_zero_video_packets_fail_validation(capture, monkeypatch):
+    service, _ = capture
+    monkeypatch.setattr("visualz.capture.video_keyframe", lambda cluster: False)
+    service.start_recording("no-keyframe")
+    time.sleep(0.1)
+    assert service.status()["pending"]
+    result = service.stop_recording()
+    assert result["video_packets"] == 0
+    assert "no video packets" in result["error"]
+
+
+def test_recording_periodically_syncs_and_syncs_on_stop(capture, monkeypatch):
+    service, _ = capture
+    original = os.fsync
+    synced = []
+
+    def sync(fd):
+        synced.append((fd, time.monotonic()))
+        original(fd)
+
+    monkeypatch.setattr(os, "fsync", sync)
+    service.start_recording("durable")
+    recording = service._recording
+    wait_for(lambda: any(fd == recording.fd for fd, _ in synced))
+    assert recording.thread.is_alive()
+    count = len(synced)
+    assert synced[0][1] - recording.started < 2
+    service.stop_recording()
+    assert len(synced) > count
+    assert service.status()["error"] is None
+
+
+def test_snapshot_copy_does_not_hold_frame_lock():
+    from threading import Event, Thread, current_thread
+
+    service = Service()
+    copying, release, rendered = Event(), Event(), Event()
+
+    class GatedImage:
+        def copy(self):
+            if current_thread().name == "snapshot-test":
+                copying.set()
+                assert release.wait(2)
+            return Image.new("RGB", (1, 1))
+
+    service._frame, service._frame_time = GatedImage(), time.monotonic()
+    snapshot = Thread(target=service.snapshot, name="snapshot-test")
+    snapshot.start()
+    assert copying.wait(1)
+
+    def render():
+        assert service.latest_frame().size == (1, 1)
+        rendered.set()
+
+    caller = Thread(target=render)
+    caller.start()
+    try:
+        assert rendered.wait(0.5)
+    finally:
+        release.set()
+        snapshot.join(2)
+        caller.join(2)
+
+
+def test_frame_access_drops_on_lock_contention():
+    from threading import Event, Thread
+
+    service = Service()
+    finished = Event()
+
+    def read():
+        assert service.latest_frame() is None
+        with pytest.raises(ValueError, match="busy"):
+            service.snapshot()
+        finished.set()
+
+    service._lock.acquire()
+    caller = Thread(target=read)
+    caller.start()
+    try:
+        assert finished.wait(0.5)
+    finally:
+        service._lock.release()
+        caller.join(2)
+
+
+def test_close_cannot_join_a_restarted_generation(fake_ffmpeg, monkeypatch):
+    from threading import Event, Thread
+
+    service = Service(frame_size=(8, 4), ffmpeg=fake_ffmpeg, vaapi=False)
+    exited, release, closed = Event(), Event(), Event()
+    original = service._run
+
+    def gated_run():
+        original()
+        exited.set()
+        assert release.wait(3)
+
+    monkeypatch.setattr(service, "_run", gated_run)
+    service.start()
+    wait_for(lambda: service.status()["streaming"])
+    old_thread, process = service._thread, service._process
+    closer = Thread(target=lambda: (service.close(), closed.set()))
+    closer.start()
+    assert exited.wait(2)
+    try:
+        with pytest.raises(ValueError, match="closing"):
+            service.start()
+        assert service._thread is old_thread
+        assert not closed.is_set()
+    finally:
+        release.set()
+        closer.join(3)
+    assert closed.is_set()
+    assert process.poll() is not None
+    assert not old_thread.is_alive()
+    # A later explicit start is a new generation with its own complete close.
+    monkeypatch.setattr(service, "_run", original)
+    service.start()
+    wait_for(lambda: service.status()["streaming"])
+    process = service._process
+    service.close()
+    assert process.poll() is not None
+    assert not service._thread.is_alive()
+
+
+def test_stop_close_and_capture_exit_reap_all_children(capture):
+    from threading import Barrier, Thread
+
+    service, _ = capture
+    service.start_recording("concurrent-stop")
+    wait_for(lambda: service.status()["file_size"] > 0)
+    owner, muxer = service._process, service._recording.process
+    gate = Barrier(3)
+    errors = []
+
+    def finish(action):
+        gate.wait()
+        try:
+            action()
+        except Exception as exc:
+            errors.append(exc)
+
+    stopper = Thread(target=finish, args=(service.stop_recording,))
+    closer = Thread(target=finish, args=(service.close,))
+    stopper.start()
+    closer.start()
+    gate.wait()
+    owner.kill()
+    stopper.join(5)
+    closer.join(5)
+    assert not errors
+    assert not stopper.is_alive() and not closer.is_alive()
+    assert owner.poll() is not None
+    assert muxer.poll() is not None
+    assert not service._thread.is_alive()

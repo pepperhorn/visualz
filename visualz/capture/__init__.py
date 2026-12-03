@@ -7,6 +7,7 @@ snapshot() raises when no current frame is available. Neither waits for ffmpeg.
 
 from datetime import datetime, timezone
 import os
+import json
 from queue import Empty, Full, Queue
 import re
 import select
@@ -24,7 +25,7 @@ CLUSTER = b"\x1f\x43\xb6\x75"
 MAX_CLUSTER = 16 * 1024 * 1024
 
 
-def clusters(stream, timeout=None):
+def clusters(stream, timeout=None, stop=None):
     """Retain Matroska track headers, then yield complete, bounded clusters.
 
     ffmpeg emits finite clusters even with an unknown-length live Segment.
@@ -32,9 +33,13 @@ def clusters(stream, timeout=None):
     """
     buffer = bytearray()
     header = None
-    while True:
-        if timeout is not None and not select.select([stream], [], [], timeout)[0]:
-            raise OSError("Camera capture stalled")
+    last_data = time.monotonic()
+    while stop is None or not stop.is_set():
+        if timeout is not None and not select.select([stream], [], [], min(timeout, 0.1))[0]:
+            if time.monotonic() - last_data >= timeout:
+                raise OSError("Camera capture stalled")
+            continue
+        last_data = time.monotonic()
         chunk = stream.read(65536)
         if not chunk:
             return
@@ -66,6 +71,31 @@ def clusters(stream, timeout=None):
             del buffer[:total]
 
 
+def ebml_value(data, offset, *, identifier=False):
+    first = data[offset]
+    length = next(n for n in range(1, 9) if first & (1 << (8 - n)))
+    end = offset + length
+    value = int.from_bytes(data[offset:end], "big")
+    if not identifier:
+        value &= (1 << (7 * length)) - 1
+    return value, end
+
+
+def video_keyframe(cluster):
+    """ffmpeg maps video first (track 1), using Matroska SimpleBlocks."""
+    _, offset = ebml_value(cluster, 4)
+    while offset < len(cluster):
+        identifier, offset = ebml_value(cluster, offset, identifier=True)
+        size, offset = ebml_value(cluster, offset)
+        end = offset + size
+        if identifier == 0xA3:
+            track, flags = ebml_value(cluster, offset)
+            if track == 1 and cluster[flags + 2] & 0x80:
+                return True
+        offset = end
+    return False
+
+
 def reap(process, timeout=3):
     try:
         process.wait(timeout=timeout)
@@ -89,6 +119,8 @@ class _Recording:
         self.free = 0
         self.error = None
         self.header = header
+        self.pending = True
+        self.video_packets = 0
         command = [
             service.ffmpeg,
             "-nostdin",
@@ -114,7 +146,7 @@ class _Recording:
             ]
         else:
             command += ["-cluster_time_limit", "1000", "-f", "matroska"]
-        command += [f"pipe:{fd}"]
+        command += ["-flush_packets", "1", f"pipe:{fd}"]
         self.process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -140,12 +172,16 @@ class _Recording:
                     continue
 
     def _run(self):
+        synced = time.monotonic()
         try:
             self._write(self.header)
             while not self.end.is_set() or not self.queue.empty():
                 self.free = self.drive.check_space(self.service.minimum_free_bytes)
                 if self.process.poll() is not None:
                     raise OSError("Video recording muxer exited")
+                if time.monotonic() - synced >= 1:
+                    os.fsync(self.fd)
+                    synced = time.monotonic()
                 try:
                     data = self.queue.get(timeout=0.1)
                 except Empty:
@@ -160,6 +196,33 @@ class _Recording:
             reap(self.process)
             if self.process.returncode and not self.error:
                 self.error = f"Video recording muxer exited ({self.process.returncode})"
+            try:
+                os.fsync(self.fd)
+                probe = subprocess.run(
+                    [
+                        self.service.ffprobe,
+                        "-v",
+                        "error",
+                        "-select_streams",
+                        "v:0",
+                        "-count_packets",
+                        "-show_entries",
+                        "stream=nb_read_packets",
+                        "-of",
+                        "json",
+                        f"/proc/self/fd/{self.fd}",
+                    ],
+                    pass_fds=(self.fd,),
+                    capture_output=True,
+                    timeout=30,
+                    check=True,
+                )
+                streams = json.loads(probe.stdout)["streams"]
+                self.video_packets = sum(int(v.get("nb_read_packets", 0)) for v in streams)
+                if not self.video_packets:
+                    raise ValueError("Recording contains no video packets")
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                self.error = self.error or f"Video recording validation failed: {exc}"
             self.bytes = os.fstat(self.fd).st_size
             os.close(self.fd)
             self.drive.close()
@@ -172,6 +235,9 @@ class _Recording:
     def status(self):
         return dict(
             recording=self.thread.is_alive() and not self.end.is_set(),
+            pending=self.pending and not self.end.is_set(),
+            finalizing=self.end.is_set() and self.thread.is_alive(),
+            video_packets=self.video_packets,
             file=str(self.path),
             elapsed=(self.finished or time.monotonic()) - self.started,
             file_size=self.bytes,
@@ -194,6 +260,7 @@ class Service:
         minimum_free_bytes=256 * 1024 * 1024,
         vaapi=True,
         ffmpeg="ffmpeg",
+        ffprobe="ffprobe",
         drive_factory=RecordingDrive,
     ):
         if input_format not in {"h264", "mjpeg"}:
@@ -207,7 +274,12 @@ class Service:
         self.microphone, self.expected_uuid = microphone, expected_uuid
         self.minimum_free_bytes, self.vaapi, self.ffmpeg = minimum_free_bytes, vaapi, ffmpeg
         self.drive_factory = drive_factory
+        self.ffprobe = ffprobe
         self._lock, self._lifecycle = Lock(), RLock()
+        self._state_lock = Lock()
+        self._closing = False
+        self._closed = Event()
+        self._closed.set()
         self._stop = Event()
         self._thread = self._process = self._recording = None
         self._frame = self._header = None
@@ -215,6 +287,9 @@ class Service:
         self._error = None
         self._frames = self._dropped = self._restarts = self._last_read = 0
         self._decoder = "software"
+
+    def devices(self):
+        return [dict(id=self.device, name=self.device)]
 
     def command(self, frame_fd, hardware):
         command = [self.ffmpeg, "-nostdin", "-v", "error", "-threads", "1"]
@@ -273,7 +348,9 @@ class Service:
         ]
 
     def start(self):
-        with self._lifecycle:
+        with self._state_lock:
+            if self._closing:
+                raise ValueError("Capture service is closing")
             if self._thread and self._thread.is_alive():
                 return
             self._stop.clear()
@@ -303,35 +380,42 @@ class Service:
             frames = None
             process = None
             try:
-                process = subprocess.Popen(
-                    self.command(write_fd, hardware),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    pass_fds=(write_fd,),
-                    bufsize=0,
-                )
-                self._process = process
+                with self._state_lock:
+                    if self._stop.is_set():
+                        break
+                    process = subprocess.Popen(
+                        self.command(write_fd, hardware),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        pass_fds=(write_fd,),
+                        bufsize=0,
+                    )
+                    self._process = process
                 os.close(write_fd)
                 write_fd = None
-                with os.fdopen(read_fd, "rb", buffering=0) as stream:
-                    read_fd = None
-                    frames = Thread(target=self._read_frames, args=(stream,), daemon=True)
-                    frames.start()
-                    self._decoder = "vaapi" if hardware else "software"
-                    for header, cluster in clusters(process.stdout, timeout=5):
-                        with self._lock:
-                            self._header = header
-                            self._error = None
-                            recording = self._recording
-                            if recording and not recording.end.is_set():
-                                try:
-                                    recording.queue.put_nowait(cluster)
-                                except Full:
-                                    recording.error = "Video recording queue overflow"
-                                    recording.end.set()
-                        if self._stop.is_set():
-                            break
-                    raise OSError(f"Camera capture exited ({process.poll()})")
+                stream = os.fdopen(read_fd, "rb", buffering=0)
+                read_fd = None
+                frames = Thread(target=self._read_frames, args=(stream,), daemon=True)
+                frames.start()
+                self._decoder = "vaapi" if hardware else "software"
+                for header, cluster in clusters(process.stdout, timeout=5, stop=self._stop):
+                    with self._lock:
+                        self._header = header
+                        self._error = None
+                        recording = self._recording
+                        if recording and not recording.end.is_set():
+                            if recording.pending:
+                                if not video_keyframe(cluster):
+                                    continue
+                                recording.pending = False
+                            try:
+                                recording.queue.put_nowait(cluster)
+                            except Full:
+                                recording.error = "Video recording queue overflow"
+                                recording.end.set()
+                    if self._stop.is_set():
+                        break
+                raise OSError(f"Camera capture exited ({process.poll()})")
             except (OSError, ValueError) as exc:
                 self._error = str(exc)
             finally:
@@ -344,6 +428,7 @@ class Service:
                     process.stdout.close()
                 if frames:
                     frames.join()
+                    stream.close()
                 if read_fd is not None:
                     os.close(read_fd)
                 with self._lock:
@@ -356,16 +441,25 @@ class Service:
                 self._restarts += 1
 
     def latest_frame(self):
-        with self._lock:
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
             image = self._frame
             self._last_read = self._frames
+        finally:
+            self._lock.release()
         return image.copy() if image is not None else None
 
     def snapshot(self):
-        with self._lock:
-            if self._frame is None or time.monotonic() - self._frame_time > 2:
-                raise ValueError("No current camera frame")
-            return self._frame.copy()
+        if not self._lock.acquire(blocking=False):
+            raise ValueError("Camera frame is busy")
+        try:
+            image, captured = self._frame, self._frame_time
+        finally:
+            self._lock.release()
+        if image is None or time.monotonic() - captured > 2:
+            raise ValueError("No current camera frame")
+        return image.copy()
 
     def start_recording(self, take_id=None, *, take_timestamp=None):
         """Reuse an audio take's id and YYYY-MM-DD_HH-MM-SS timestamp when linked."""
@@ -430,11 +524,21 @@ class Service:
         return result
 
     def close(self):
-        self._stop.set()
-        process = self._process
-        if process is not None and process.poll() is None:
-            process.terminate()
-            reap(process)
-        if self._thread:
-            self._thread.join()
-        self.stop_recording()
+        with self._state_lock:
+            already_closing = self._closing
+            if not already_closing:
+                self._closing = True
+                self._closed.clear()
+                self._stop.set()
+                thread = self._thread
+        if already_closing:
+            self._closed.wait()
+            return
+        try:
+            if thread:
+                thread.join()
+            self.stop_recording()
+        finally:
+            with self._state_lock:
+                self._closing = False
+                self._closed.set()

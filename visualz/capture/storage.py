@@ -63,6 +63,7 @@ class RecordingDrive:
         )
         try:
             validate_descriptor(self, fd)
+            os.fsync(self.fd)
         except Exception:
             os.close(fd)
             raise

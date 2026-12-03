@@ -20,7 +20,7 @@ Deliver T1's single-owner UVC capture, snapshots, guarded stream-copy recording 
 
 ## Scope
 - **In / files owned:** `visualz/capture/**`, `visualz/camera/__init__.py`, `tests/capture/**`, own 0027-t1 handoffs. Only these files changed.
-- **Out:** server, main wiring, schema, UI, PTZ, renderer and recorder changes. Existing camera tests were unchanged.
+- **Out:** server, main wiring, schema, UI, PTZ, renderer and recorder changes. The running-worker regression in `tests/camera/test_camera.py` covers owned-device discovery and unowned-camera snapshots.
 
 ## Acceptance criteria
 - [x] One supervised camera-owner ffmpeg supplies RGB live frames and encoded video/reference audio.
@@ -40,11 +40,11 @@ git diff --stat main...HEAD
 
 ## Known gotchas / decisions made
 - `Service.start()` / `close()` manage ownership. T3 injects it via `Worker(store, capture_service=service)`; the worker does not start or close the injected service.
-- `latest_frame()` returns an owned RGB PIL image or `None`; it never waits for a frame. `snapshot()` returns a copy and rejects missing/stale frames. Consumers can modify returned images safely.
+- `latest_frame()` returns an owned RGB PIL image or `None`; it never waits for a frame. `snapshot()` returns a copy and rejects missing/stale frames or lock contention. Consumers can modify returned images safely.
 - `start_recording(take_id=None, *, take_timestamp=None)` accepts a recorder UUID and an optional exact `YYYY-MM-DD_HH-MM-SS` timestamp. Pass both from T3 for shared names. Standalone names use UTC plus a generated ID. Existing files are never overwritten.
 - The capture process continuously emits bounded Matroska clusters and raw RGB on separate pipes. A recording muxer receives cached track headers and subsequent complete clusters; it never opens the camera. H.264 is never re-encoded. Default reserve: 256 MiB, minimum allowed: 16 MiB.
-- Status includes streaming/decoder, frame and overwritten-frame counts, restarts, recording state, elapsed time, filename, size, available bytes and errors. Dropped-frame counts describe unconsumed live frames, not recording loss.
-- Recording joins at the next cluster/keyframe. T1 does not qualify the AC5 100 ms audio/video alignment requirement; T3/T6 must measure this on the Tiny and address its GOP/probing latency if needed.
+- Status includes streaming/decoder, frame and overwritten-frame counts, restarts, recording/pending/finalizing state, verified video packet count, elapsed time, filename, size, available bytes and errors. Dropped-frame counts describe unconsumed live frames, not recording loss.
+- Recording stays pending until a Matroska cluster containing a video keyframe arrives. Stopping before video reaches the output fails validation. T1 does not qualify the AC5 100 ms audio/video alignment requirement; T3/T6 must measure this on the Tiny and address its GOP/probing latency if needed.
 - Storage intentionally accepts only UUID-pinned ext4 VZREC at `/srv/visualz-recordings`. No directories or mounts are created. This meets T1's explicit VZREC guard; optional USB selection remains future integration.
 
 ## Open questions
@@ -58,12 +58,28 @@ None for T1. Hardware CPU/fps, VAAPI support, Tiny/Zoom format behavior and 30-m
   ```text
   $ .venv/bin/ruff check . && .venv/bin/pytest
   All checks passed!
-  ====================== 683 passed, 251 skipped in 58.04s =======================
-  $ .venv/bin/pytest tests/capture -q
-  21 passed in 9.62s
+  ================= 696 passed, 251 skipped in 71.47s (0:01:11) ==================
   ```
-  The skipped tests require optional browser/GL/display or media capabilities. The capture tests all ran, including real ffmpeg/ffprobe kill recovery for both formats.
+  The skipped tests require optional browser/GL/display or media capabilities. All 31 capture tests ran, including real ffmpeg/ffprobe decoded-frame checks for both formats.
 - **orch-deslop:** reviewed committed/staged changes and prose; no redundant comments or abstractions to remove. Re-ran full verification.
 - **Out-of-scope issues found:** recorder guard currently supports USB only; 0025 T2 still owns that change.
 - **Follow-ups:** T3 configures service, UUID, microphone and linked-take timestamp; T6 measures startup alignment and performance on videopc.
 - **For GBrain (lead to promote):** stream-copy recording can start without reopening UVC by forwarding complete Matroska clusters with cached track headers. Synthetic H.264 and MJPEG kill tests validate recoverable output containers; hardware qualification remains separate.
+
+
+## Fix round 1
+Review: https://github.com/pepperhorn/visualz/pull/43#pullrequestreview-6163486142 (reviewed 8c5c915).
+
+1. **Video-free success:** time-limited Matroska clusters could start mid-GOP. ffmpeg stream copy discarded non-key video while copying audio, and the original tests checked only declared codecs and decoder exit. The relay now parses SimpleBlock keyframe flags for video track 1 (the first mapped track), holds the recording pending until a keyframe cluster, and sends no audio-only prefix. Finalization probes the pinned output descriptor and requires video packets. A stopped pending take fails. Synthetic tests now use a 120-frame GOP, start mid-GOP, and require decoded frames after both normal stop and muxer kill. A separate test stops before the next keyframe.
+2. **Durability:** output flushes packets, MP4 fragments every one second, and Matroska clusters every one second. The recording worker fsyncs the file every second and at finalization. Creating the file fsyncs the containing directory. Regression tests observe active-worker and final file syncs, plus directory sync. This bounds the intended recovery window to a few seconds when storage honors sync; physical power-loss qualification remains T6 and is separate from SIGKILL/container tests.
+3. **Camera behavior:** service inventory supplies the owned camera. Discovery skips that path before `os.open`. Explicit unowned devices retain the existing one-shot ffmpeg still path. A running worker test covers both cameras and asserts the owned device is never opened by discovery and only the unowned device is opened for a still.
+4. **Frame reads:** both frame accessors try the frame lock without waiting, retain an immutable image reference, then copy outside the lock. Contention returns no live frame or a snapshot busy error. Deterministic tests gate a snapshot copy and separately hold the frame lock while checking both callers finish.
+5. **Shutdown:** a dedicated state lock serializes start/closing transitions and process publication. Close binds its join to the current worker and prevents start from clearing its stop event while closing. Only the supervisor terminates/reaps capture, and its pipe reader polls the stop event. The frame pipe stays open until capture is reaped and the frame reader has joined. A gated exiting worker test reproduces the reviewed interleaving, verifies start is rejected during close, and checks a later explicit start/close reaps its new child too. Existing supervision tests also kill capture while recording and check muxer finalization.
+
+Verification after fixes and orch-deslop:
+```text
+$ .venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+================= 696 passed, 251 skipped in 71.47s (0:01:11) ==================
+```
+All 31 capture tests ran. The running-worker test also covers explicit, null and empty device selections. The concurrent stop/close/capture-exit test verifies both capture and recording children are reaped. Diff and prose reviewed under orch-deslop; no redundant code or comments to remove. Only T1-owned files changed.

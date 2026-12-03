@@ -117,3 +117,76 @@ def test_capture_controls_and_saved_photo_restore(tmp_path, monkeypatch):
         assert not list((tmp_path / "camera" / "crowd").glob("*.jpg"))
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("managed_device", [None, "", "/dev/video-owned"])
+def test_running_worker_skips_owned_device_and_preserves_other_camera(
+    tmp_path, monkeypatch, managed_device
+):
+    from io import BytesIO
+    from pathlib import Path
+    import os
+    import struct
+    from types import SimpleNamespace
+
+    owned, other = "/dev/video-owned", "/dev/video-other"
+    opened, grabbed = [], []
+    original_open, original_glob = os.open, Path.glob
+
+    def device_open(path, flags, *args, **kwargs):
+        if str(path) in {owned, other}:
+            opened.append(str(path))
+            return original_open("/dev/null", flags)
+        return original_open(path, flags, *args, **kwargs)
+
+    def glob(path, pattern):
+        if path == Path("/dev") and pattern == "video*":
+            return iter([Path(owned), Path(other)])
+        return original_glob(path, pattern)
+
+    def ioctl(fd, code, capability):
+        capability[:8] = b"uvcvideo"
+        capability[16:21] = b"Other"
+        struct.pack_into("II", capability, 84, 1, 0)
+
+    class Capture:
+        device = owned
+
+        def devices(self):
+            return [dict(id=owned, name="Managed camera")]
+
+        def snapshot(self):
+            return Image.new("RGB", (32, 24), "blue")
+
+    content = BytesIO()
+    Image.new("RGB", (40, 20), "white").save(content, "JPEG")
+
+    def grab(command):
+        grabbed.append(command[command.index("-i") + 1])
+        return SimpleNamespace(returncode=0, stdout=content.getvalue())
+
+    monkeypatch.setattr(os, "open", device_open)
+    monkeypatch.setattr(Path, "glob", glob)
+    monkeypatch.setattr("visualz.camera.fcntl.ioctl", ioctl)
+    store = Store(tmp_path)
+    managed, unmanaged = picture_set(), picture_set()
+    managed["camera"]["device"] = managed_device
+    unmanaged["id"] = "other"
+    unmanaged["camera"]["device"] = other
+    store.patch({"picture_sets": {"crowd": managed, "other": unmanaged}})
+    worker = Worker(store, capture_service=Capture())
+    monkeypatch.setattr(worker, "_grab", grab)
+    worker.start()
+    try:
+        worker.snap("crowd")
+        worker.snap("other")
+        wait_for(lambda: worker.latest("crowd") is not None and worker.latest("other") is not None)
+        assert owned not in opened
+        assert other in opened
+        assert grabbed == [other]
+        assert worker.latest("crowd").size == (32, 24)
+        assert worker.latest("other").size == (40, 20)
+        assert worker.devices()[0] == dict(id=owned, name="Managed camera")
+    finally:
+        worker.close()
+        store.close()

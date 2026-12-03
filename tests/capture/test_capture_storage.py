@@ -82,3 +82,21 @@ def test_refuses_uuid_label_mismatch(mount, monkeypatch):
     monkeypatch.setattr("visualz.capture.storage.uuid_device", lambda uuid: "8:99")
     with pytest.raises(OSError, match="does not match"):
         RecordingDrive("wrong-uuid")
+
+
+def test_creation_syncs_directory_entry(mount, monkeypatch):
+    synced = []
+    original = os.fsync
+
+    def sync(fd):
+        synced.append(fd)
+        original(fd)
+
+    monkeypatch.setattr(os, "fsync", sync)
+    drive = RecordingDrive("uuid")
+    try:
+        fd = drive.create("durable.mp4")
+        os.close(fd)
+        assert synced == [drive.fd]
+    finally:
+        drive.close()

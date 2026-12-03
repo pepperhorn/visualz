@@ -15,9 +15,11 @@ from uuid import uuid4
 from PIL import Image, ImageEnhance, ImageOps
 
 
-def discover_devices():
+def discover_devices(exclude=()):
     result = []
     for path in sorted(Path("/dev").glob("video*")):
+        if str(path) in exclude:
+            continue
         try:
             descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
             try:
@@ -84,9 +86,9 @@ class Worker:
         return list(self._devices)
 
     def _capture(self, config):
-        if self.capture_service is not None:
-            if config["device"] and config["device"] != self.capture_service.device:
-                raise ValueError("Picture set camera differs from the capture service")
+        if self.capture_service is not None and (
+            not config["device"] or config["device"] == self.capture_service.device
+        ):
             image = self.capture_service.snapshot()
         else:
             device = config["device"] or (self._devices[0]["id"] if self._devices else None)
@@ -220,7 +222,13 @@ class Worker:
         while not self._stop.is_set():
             now = time.monotonic()
             if now - scanned > 5:
-                self._devices = discover_devices()
+                if self.capture_service is None:
+                    self._devices = discover_devices()
+                else:
+                    device = self.capture_service.device
+                    self._devices = self.capture_service.devices() + discover_devices(
+                        exclude={device}
+                    )
                 self.runtime.publish_status(
                     "camera", dict(present=bool(self._devices), devices=self._devices)
                 )
