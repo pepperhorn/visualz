@@ -24,6 +24,7 @@ Next ID: 0018
 | 0027 | Tiny live feed: PTZ, live input for effects, and H.264 recording to VZREC (OBSBOT Tiny v1) | specced | human: approve spec 0027 and answer its 2 open questions (positions count, camera mic) | — | — | — | — | — | [spec](../specs/0027-tiny-live-feed.md) | — | — | 2026-12-02 |
 | 0028 | Split the control UI (`web/index.html`) into ES modules, no build step | blocked | #31 (0014) merged 345dcdc; waits for #36 (0024-T3) to merge or close; then plan and dispatch | — | — | — | — | — | [spec](../specs/0028-split-control-ui.md) | — | — | 2026-12-02 |
 | 0029 | [quick] Control UI port 5211 → 3502 everywhere | dispatched | child 0029-impl-r1 | implement: codex/gpt-6.1-sol | orch/0029-control-port-3502 | — | — | — | — | — | [quick](../handoffs/2026-12-03-0029-control-port-3502--lead-to-codex.md) | 2026-12-03 |
+| 0030 | HTTPS control UI on 443 with a Let's Encrypt cert (Cloudflare DNS-01) | specced | human: confirm the domain for videopc.<domain> and approve the spec | — | — | — | — | — | [spec](../specs/0030-https-control.md) | — | — | 2026-12-03 |
 
 ## Done / closed
 
