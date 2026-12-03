@@ -1,0 +1,68 @@
+# Handoff: 0027-t7 — Recording pre-roll (codex → lead)
+
+- **Date:** 2026-12-03
+- **Type:** return
+- **Ledger:** 0027 · **Spec:** [0027 AC5](../specs/0027-tiny-live-feed.md) · **Plan:** [T7](../plans/0027-tiny-live-feed.md)
+- **Branch:** orch/0027-t7-recording-preroll
+- **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-e8051cb3-8deac7ebb1d597c4
+- **PR:** pending creation
+- **Base commit:** 25e34d344113e41b363d97b0fd5f25e5955e5e07
+- **Port:** 5477 (unused)
+- **Status:** open
+
+## Goal
+Start a video take from the preceding keyframe with camera mic audio intact, and expose the take's offset within that file. [Dispatch and acknowledgement](2026-12-03-0027-t7-recording-preroll--lead-to-codex.md).
+
+## Context you need
+Read the dispatch, revised spec AC5, plan T7 and [T1 shared-lock state table](2026-12-03-0027-t1-capture-service--codex-to-lead.md). T3 can consume `start_recording(take_id=None, start_at=None, *, take_timestamp=None)`. `start_at` uses `time.monotonic()` and defaults to request time; future/nonfinite values are rejected. Existing take timestamp naming remains available.
+
+GBrain search consulted **Visualz recorder installer merged**, **Visualz recorder first X32 hardware test**, and **Visualz five additional modes in Live and Auto-cycle**. No pre-roll keyword matches; repository documents govern this implementation.
+
+## Scope
+- **In / files owned:** `visualz/capture/**`, new `tests/capture/test_capture_preroll.py`, existing capture tests where start behavior changes, and own 0027-t7 handoffs.
+- **Changed:** capture service, the new pre-roll tests, `test_capture_container.py`, `test_capture_service.py`, and own handoffs.
+- **Out / do not touch:** HTTP/API wiring, audio take linking, UI, renderer, hardware qualification, ledger and other docs.
+
+## Acceptance criteria
+- [x] AC-a: real 4 s GOP fixture starts without pending; a take stopped after 200 ms decodes. The first recorded video packet's hash matches the source's preceding keyframe. Camera AAC reference audio remains in the file.
+- [x] AC-b: controlled-clock/fake-relay test verifies a 500 ms offset, paired wall times, all sidecar fields and matching start/status metadata.
+- [x] AC-c: byte/time limits, cold start, recovery on a new keyframe, idle history expiry and failure invalidation tested. A start earlier than retained history reports `start_before_buffer`.
+- [x] AC-d: capture race tests retained; slow setup across a new GOP preserves history and continuity. Sidecar creation is tested with the state lock available.
+- [x] AC-e: Ruff and full pytest suite pass; output below.
+
+## Verify with
+```bash
+python3.11 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+mkdir -p .venv/task-tmp
+TMPDIR="$PWD/.venv/task-tmp" .venv/bin/ruff check . && TMPDIR="$PWD/.venv/task-tmp" .venv/bin/pytest
+git diff --stat main...HEAD
+```
+
+## Known gotchas / decisions made
+- Defaults: `preroll_max_bytes=8*1024*1024`, `preroll_max_seconds=6.0`. History includes the header in its byte budget. A prepared start keeps a separate bounded reference list across slow disk/muxer setup; both lists reference immutable cluster bytes. New keyframes replace normal history; a prepared take retains its requested GOP until commit or cap failure.
+- Timing uses ffmpeg's default Matroska 1 ms TimestampScale, cluster timecode plus signed SimpleBlock relative PTS. Track 1 is video. Anchor the final video PTS in the first complete video cluster to that cluster's monotonic arrival, then retain that media-to-monotonic offset for the capture generation. Wall time uses a paired wall-minus-monotonic sample. This compensates for the duration of the completed cluster and avoids mapping every frame to a burst's arrival time. It cannot measure camera/ffmpeg pipeline latency; videopc accuracy qualification remains T6.
+- JSON sidecar `<video-file>.json` is exclusively created through the same guarded RecordingDrive, synced before the first media cluster is written, outside Service._lock. Fields: `take_id`, `start_at`, `start_at_wall_time`, `first_video_frame_monotonic`, `first_video_frame_wall_time`, `take_offset_ms`, `clock_mapping_method`. Wall times are Unix seconds. Start/status expose the same names.
+- Pending fallback initially returns null first-frame/offset fields. When a keyframe arrives, status and sidecar gain the actual mapping. An uncovered start yields a negative offset rather than claiming coverage. `preroll_fallback` retains the reason; global `preroll_available`, `preroll_bytes`, `preroll_reason` describe current history. T3 must inspect pending/fallback when linking takes.
+- Existing tests changed only for start semantics: container tests now expect immediate pre-roll and decodable short takes; the zero-video service test clears buffered history and suppresses relay keyframe detection to preserve its no-video validation case. Other lifecycle/race tests are unchanged.
+
+## Open questions
+None. Physical pipeline latency and the spec's 100 ms accuracy target require T6 on videopc.
+
+## Receiver ack
+Lead acknowledges through the ledger.
+
+## Return
+- **Outcome:** done.
+- **Commits:** acknowledgement d9e0cf9, implementation and return committed separately.
+- **Verification output:**
+
+```text
+All checks passed!
+================= 817 passed, 278 skipped in 132.13s (0:02:12) =================
+```
+
+All 64 capture tests ran. The remaining skips are environment-dependent tests; no hardware qualification was attempted.
+- **orch-deslop:** reviewed the owned code diff, tests and return prose. Removed a redundant fixture alias and kept the bounded setup reservation needed for the GOP race. Final verification rerun passed after cleanup.
+- **Out-of-scope issues found:** none.
+- **Follow-ups:** T3 consumes the metadata and fallback state; T6 measures clock-mapping error on videopc.
+- **For GBrain (lead to promote):** retain the requested GOP during slow recording setup; selecting only the latest GOP at commit can lose take coverage across a keyframe boundary.
