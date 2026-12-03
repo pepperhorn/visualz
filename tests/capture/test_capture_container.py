@@ -1,6 +1,7 @@
 """Exercise real muxing with a long-GOP synthetic camera in place of V4L2/ALSA."""
 
 import json
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -180,3 +181,91 @@ def test_short_take_mid_gop_has_prerolled_video(synthetic_capture):
     previous = first_packet(Path(result["file"]).parent / "camera.mkv")
     assert "K" in previous["flags"]
     assert first_packet(result["file"]) == previous
+
+
+@pytest.mark.parametrize("synthetic_capture", ["h264"], indirect=True)
+def test_short_takes_across_later_gops_and_pending_midcluster(synthetic_capture, monkeypatch):
+    from visualz.capture import cluster_blocks, ebml_value, video_timing
+
+    service = synthetic_capture
+    relay = service._relay_cluster_locked
+    midcluster_keys = []
+    keyframe_hashes = {}
+
+    def observe(cluster, arrived):
+        _, blocks = cluster_blocks(cluster)
+        video = [b for b in blocks if b[2] == 1]
+        if video and not video[0][4] and any(b[4] for b in video):
+            midcluster_keys.append(video_timing(cluster)[0])
+        relay(cluster, arrived)
+        keyframe = next((b for b in video if b[4]), None)
+        if keyframe is not None:
+            _, offset = ebml_value(cluster, keyframe[0], identifier=True)
+            _, offset = ebml_value(cluster, offset)
+            _, flags = ebml_value(cluster, offset)
+            packet = cluster[flags + 3 : keyframe[1]]
+            first_at = video_timing(cluster)[0] + service._clock_offset
+            keyframe_hashes[first_at] = "SHA256:" + hashlib.sha256(packet).hexdigest()
+
+    monkeypatch.setattr(service, "_relay_cluster_locked", observe)
+
+    def check_take(started):
+        time.sleep(0.2)
+        stopped = service.stop_recording()
+        assert stopped["video_packets"] > 0, stopped
+        assert stopped["error"] is None, stopped
+        assert stopped["first_video_frame_monotonic"] == started["first_video_frame_monotonic"]
+        assert stopped["take_offset_ms"] == started["take_offset_ms"]
+        decoded = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", stopped["file"], "-f", "null", "-"],
+            capture_output=True,
+            check=True,
+        )
+        assert not decoded.stderr
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_packets",
+                "-show_entries",
+                "packet=codec_type,flags,data_hash",
+                "-show_data_hash",
+                "sha256",
+                "-of",
+                "json",
+                stopped["file"],
+            ],
+            capture_output=True,
+            check=True,
+        )
+        packets = json.loads(probe.stdout)["packets"]
+        video = next(p for p in packets if p["codec_type"] == "video")
+        assert any(p["codec_type"] == "audio" for p in packets)
+        assert "K" in video["flags"]
+        assert video["data_hash"] == keyframe_hashes[started["first_video_frame_monotonic"]]
+        metadata = json.loads(Path(stopped["file"] + ".json").read_text())
+        assert metadata["take_offset_ms"] == stopped["take_offset_ms"]
+
+    with service._lock:
+        initial_first = service._preroll[0][1]
+    for index, frames in enumerate([210, 330, 450]):
+        wait_for(lambda: service.status()["frames"] >= frames)
+        started = service.start_recording(f"later-gop-{index}")
+        assert not started["pending"], started
+        assert started["first_video_frame_monotonic"] > initial_first + 3.5
+        assert started["take_offset_ms"] >= 0
+        check_take(started)
+    assert len(midcluster_keys) >= 2
+
+    # Exhaust history and exercise the same boundary on the pending path.
+    service.preroll_max_bytes = 1
+    with service._lock:
+        service._preroll.clear()
+        service._preroll_bytes = 0
+    started = service.start_recording("pending-midcluster")
+    assert started["pending"]
+    wait_for(lambda: not service.status()["pending"])
+    ready = service.status()
+    assert ready["take_offset_ms"] < 0
+    check_take(ready)

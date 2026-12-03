@@ -79,33 +79,80 @@ def ebml_value(data, offset, *, identifier=False):
     return value, end
 
 
-def video_timing(cluster):
-    """Return first/last video PTS (seconds) and first-video keyframe flag.
+def ebml_elements(data, offset=0):
+    while offset < len(data):
+        start = offset
+        identifier, offset = ebml_value(data, offset, identifier=True)
+        size, offset = ebml_value(data, offset)
+        end = offset + size
+        yield identifier, start, offset, end
+        offset = end
 
-    The capture command uses ffmpeg's default Matroska TimestampScale (1 ms).
-    SimpleBlock relative timestamps are signed, including reordered frames.
-    """
+
+def cluster_blocks(cluster):
+    """Read ffmpeg track blocks, including BlockGroups without ReferenceBlock."""
     _, offset = ebml_value(cluster, 4)
     base, blocks = 0, []
-    while offset < len(cluster):
-        identifier, offset = ebml_value(cluster, offset, identifier=True)
-        size, offset = ebml_value(cluster, offset)
-        end = offset + size
+    for identifier, start, payload, end in ebml_elements(cluster, offset):
         if identifier == 0xE7:
-            base = int.from_bytes(cluster[offset:end], "big")
-        elif identifier == 0xA3:
-            track, flags = ebml_value(cluster, offset)
-            if track == 1:
-                relative = int.from_bytes(cluster[flags : flags + 2], "big", signed=True)
-                blocks.append((relative, bool(cluster[flags + 2] & 0x80)))
-        offset = end
-    if not blocks:
+            base = int.from_bytes(cluster[payload:end], "big")
+        elif identifier in {0xA3, 0xA0}:
+            block, keyframe = payload, False
+            if identifier == 0xA0:
+                children = list(ebml_elements(cluster[payload:end]))
+                keyframe = not any(tag == 0xFB for tag, *_ in children)
+                block = next((payload + pos for tag, _, pos, _ in children if tag == 0xA1), None)
+                if block is None:
+                    continue
+            track, flags = ebml_value(cluster, block)
+            relative = int.from_bytes(cluster[flags : flags + 2], "big", signed=True)
+            if identifier == 0xA3:
+                keyframe = bool(cluster[flags + 2] & 0x80)
+            blocks.append((start, end, track, relative, keyframe))
+    return base, blocks
+
+
+def video_timing(cluster):
+    """Return start/last video PTS and whether the cluster contains a keyframe.
+
+    Start is the first keyframe's own PTS when present, otherwise the first
+    video block's PTS. ffmpeg's Matroska TimestampScale defaults to 1 ms.
+    """
+    base, blocks = cluster_blocks(cluster)
+    video = [b for b in blocks if b[2] == 1]
+    if not video:
         return None, None, False
-    return (base + blocks[0][0]) / 1000, (base + max(b[0] for b in blocks)) / 1000, blocks[0][1]
+    keyframe = next((b for b in video if b[4]), None)
+    first = keyframe if keyframe is not None else video[0]
+    return (base + first[3]) / 1000, (base + max(b[3] for b in video)) / 1000, keyframe is not None
 
 
 def video_keyframe(cluster):
     return video_timing(cluster)[2]
+
+
+def keyframe_cluster(cluster):
+    """Drop leading video and audio preceding the keyframe, preserving PTS.
+
+    Active recordings still receive the original cluster. Only new file starts
+    and new pre-roll history use this independent-decode boundary.
+    """
+    _, blocks = cluster_blocks(cluster)
+    keyframe = next(b for b in blocks if b[2] == 1 and b[4])
+    drop = {
+        b[0]
+        for b in blocks
+        if (b[2] == 1 and b[0] < keyframe[0]) or (b[2] != 1 and b[3] < keyframe[3])
+    }
+    _, offset = ebml_value(cluster, 4)
+    body = b"".join(
+        cluster[start:end]
+        for tag, start, _, end in ebml_elements(cluster, offset)
+        if start not in drop and tag not in {0xBF, 0xA7, 0xAB}
+    )
+    length = next(n for n in range(1, 9) if len(body) < (1 << (7 * n)) - 1)
+    size = (len(body) | (1 << (7 * length))).to_bytes(length, "big")
+    return CLUSTER + size + body
 
 
 def reap(process, timeout=3):
@@ -600,13 +647,14 @@ class Service:
             self._clock_offset = arrived - last
             self._wall_offset = time.time() - arrived
         first_at = None if first is None else first + self._clock_offset
+        start_cluster = keyframe_cluster(cluster) if keyframe else cluster
         if keyframe:
             self._preroll.clear()
             self._preroll_bytes = len(self._header)
             self._preroll_reason = None
         if self._preroll or keyframe:
-            self._preroll.append((cluster, first_at))
-            self._preroll_bytes += len(cluster)
+            self._preroll.append((start_cluster, first_at))
+            self._preroll_bytes += len(start_cluster)
             if self._preroll_bytes > self.preroll_max_bytes:
                 self._preroll.clear()
                 self._preroll_bytes = 0
@@ -627,6 +675,7 @@ class Service:
                     return
                 recording.pending = False
                 self._first_frame_locked(recording, first_at)
+                cluster = start_cluster
             try:
                 recording.queue.put_nowait(cluster)
             except Full:

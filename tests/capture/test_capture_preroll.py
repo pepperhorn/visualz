@@ -193,3 +193,50 @@ def test_preparing_history_also_obeys_byte_cap(manual_service):
     assert started["preroll_fallback"] == "byte_limit"
     assert service._preparing is None
     service.stop_recording()
+
+
+@pytest.mark.parametrize("block_group", [False, True])
+def test_midcluster_keyframe_trim_preserves_timing_and_aligned_audio(block_group):
+    from queue import Queue
+    from threading import Event
+
+    from visualz.capture import cluster_blocks, keyframe_cluster, video_keyframe
+
+    def element(tag, body):
+        return bytes([tag, 0x80 | len(body)]) + body
+
+    def block(track, pts, keyframe=False):
+        body = bytes([0x80 | track]) + pts.to_bytes(2, "big", signed=True)
+        body += bytes([0x80 if keyframe else 0]) + b"x"
+        if block_group:
+            group = element(0xA1, body)
+            if not keyframe:
+                group += element(0xFB, b"\xff")
+            return element(0xA0, group)
+        return element(0xA3, body)
+
+    body = element(0xE7, (1000).to_bytes(2, "big"))
+    body += block(1, -10) + block(2, 10) + block(2, 50)
+    body += block(1, 40, True) + block(1, 80)
+    original = CLUSTER + bytes([0x80 | len(body)]) + body
+    assert video_keyframe(original)
+    assert video_timing(original) == (1.04, 1.08, True)
+    trimmed = keyframe_cluster(original)
+    base, blocks = cluster_blocks(trimmed)
+    assert base == 1000
+    assert [(b[2], b[3], b[4]) for b in blocks] == [(2, 50, False), (1, 40, True), (1, 80, False)]
+    assert video_timing(trimmed) == (1.04, 1.08, True)
+    service = relay_service()
+    with service._lock:
+        service._relay_cluster_locked(original, 100)
+        data, first_at = service._preroll[0]
+        assert data == trimmed
+        assert first_at == pytest.approx(99.96)
+        recording = SimpleNamespace(
+            metadata={"start_at": 100}, pending=True, end=Event(), queue=Queue()
+        )
+        service._recording = recording
+        service._relay_cluster_locked(original, 100)
+        assert not recording.pending
+        assert recording.queue.get_nowait() == trimmed
+        assert recording.metadata["take_offset_ms"] == pytest.approx(40)
