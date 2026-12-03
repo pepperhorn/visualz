@@ -164,3 +164,33 @@ git diff --check
 (no output)
 ```
 - **Next:** Lead arranges independent re-review of PR #52, including the two human-approved direct-layout exceptions. No deployment.
+
+## Fix round 6 — one focus repair path, page-only scroll veto (Claude Opus)
+- **Implementer:** Claude Opus 5.5 (`claude-opus-5-5`), at the human's request. Worked in worktree /home/t3box/.t3/worktrees/visualz/t3-ae721e4c-8ee66eeb667ab354 because the r5 worktree still had the branch checked out; pushed to `orch/0033-r4-sticky-room`.
+- **Review:** r6 on e9d0db2 (https://github.com/pepperhorn/visualz/pull/52#pullrequestreview-6180226644). (1) Scrolling inside Text counted as a page scroll and blocked the resize correction. (2) Forward Tab left Text partly behind the footer at 375×667 and 667×501.
+- **Native focus probe:** Chromium's own focus scrolling does nothing while any part of the focused element is visible. It ignores scroll-padding for that visibility test, so a control half behind the footer stays there. CSS alone cannot fix r6 (2). Each focus therefore makes one `scrollIntoView({block: "nearest"})` call, and CSS supplies the clearance.
+- **Design:**
+  - *Clearance in CSS.* Root `scroll-padding` already clears nav, notice and footer. Scene controls get `scroll-margin-top: var(--scene-preview-clearance)`. The room measurement sets that variable to the preview height plus 12 px while sticky, and to 0 otherwise. The per-focus inline `scrollMarginTop` writes are gone.
+  - *Fresh focus.* Tab or tap into a Scene control calls `scrollIntoView({block: "nearest"})` once, on the next frame. It moves the page only when the control is outside the clear area, and only as far as needed.
+  - *Every later change.* Image load, preview resize, Show/Hide, field resize, notices, More, and viewport resize all go through `repairSceneFocus()`. It runs from the measured-room update whenever the layout key changes. It scrolls only when the focused control is actually covered (top above the nav/notice bottom or the sticky preview's bottom, or bottom below the footer's top), and only when the user hasn't scrolled the page since focus. The two separate r5 paths and the double-rAF calls after resize and Show/Hide are gone.
+  - *User page scroll (rule 1b).* The veto needs a document scroll event while scroll intent is active. Wheel, touchmove, scroll keys outside form fields, and pointerdown on the root scrollbar or with the middle button each open a 1 s intent window. A held scrollbar pointer keeps it open until pointerup. Textarea scroll events don't bubble to the non-capturing document listener, which fixes r6 (1). A viewport resize and a new focus close the window, so scroll anchoring after a resize isn't charged to an earlier wheel. The page's own corrections record the resulting `scrollY` and are ignored.
+- **Rules applied:** Rule 1(a) now names the nav and footer as well as the preview, so background repair covers all three. It is still subject to (b). Rule 2 (resize, Show/Hide) is the same check. A fresh focus is placed with the 12 px gaps, which matches browser focus behavior.
+- **Known limit:** Anchoring scroll from a background event within 1 s of a wheel inside Text is counted as user scrolling. That suppresses a correction; it never causes one.
+- **Tests:** New `test_forward_tab_to_text_clears_footer` tabs from Refresh, or from the collapsed toggle, to Text at 375×667 and 667×501 with the preview shown and hidden. It checks every focus stop. New `test_text_inner_scroll_keeps_resize_correction` reproduces r6 (1) at 1280×900 → 1280×660. Three of the six new cases failed on e9d0db2 (Text bottom 629.8 > footer 602, 471.5 > 436, 804 > 595); all pass now. `test_user_scroll_vetoes_actual_preview_overlap` now places Update under the preview before focusing it. The old setup left Update 97 px below the preview, so a 40 px scroll could never cover it. All r1–r5 cases are unchanged and pass.
+- **Mutation checks:** Disabling the veto fails the wheel, keyboard, touch and scrollbar cases and both resized-Text cases. Removing the resize intent reset fails the inner-scroll case. Removing the fresh-focus reveal fails four Tab cases.
+- **Scope / orch-deslop:** Only web/index.html, tests/web/test_scene_sticky_preview.py and this return changed. Removed a redundant scroll-target check (shown by mutation to change nothing). Net change to the Scene focus JS is smaller than r5.
+- **Setup note:** Playwright 1.58 in a fresh venv expects Chromium revision 1208, which is not cached and can't be installed on Ubuntu 26.04. Playwright 1.65.3 matches the cached revision 1255. Project dependency files are unchanged.
+- **Focused verification:** `tests/web/` gave `201 passed, 2 skipped` (the two skips are Live overlay ES 2 cases); every sticky preview case ran.
+- **Full verification:** Passed after orch-deslop, using software EGL and headless Chromium with test data in the worktree. The first full run had no `DISPLAY`, so 95 GL tests skipped. A rerun of those 12 modules with `DISPLAY=:99` passed all 185 of their tests with none skipped. The warning is pygame's existing pkg_resources deprecation.
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+SDL_VIDEODRIVER=offscreen PYOPENGL_PLATFORM=egl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 .venv/bin/pytest -q -rs
+1004 passed, 95 skipped in 633.94s (0:10:33)
+DISPLAY=:99 (same env) .venv/bin/pytest -q -rs <the 12 modules that skipped>
+185 passed, 1 warning in 65.67s (0:01:05)
+git diff --check
+(no output)
+```
+- **Next:** The lead arranges an independent re-review. No deployment.
