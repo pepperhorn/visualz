@@ -84,9 +84,14 @@ class StageMirror:
         self.closed = False
         self.failure = None
         self.demand = runtime.track_image_demand(NAME, DEMAND_SECONDS)
+        try:
+            self.worker = Thread(target=self._encode, name="stage-mirror", daemon=True)
+            self.worker.start()
+        except Exception as exc:
+            self.close()
+            runtime.publish_status("stage", {"mirror_error": f"Encoder worker startup failed: {exc}"})
+            raise
         context.swap = self.swap
-        self.worker = Thread(target=self._encode, name="stage-mirror", daemon=True)
-        self.worker.start()
 
     def swap(self):
         now = self.clock()

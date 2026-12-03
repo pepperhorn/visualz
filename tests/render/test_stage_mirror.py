@@ -338,6 +338,35 @@ def test_offscreen_context_skips_all_mirror_setup(monkeypatch):
         module.StageMirror(SimpleNamespace(size=SIZE), Runtime())
 
 
+def test_worker_start_failure_leaves_swap_and_releases_readback(monkeypatch):
+    import visualz.render.mirror as module
+
+    swaps = []
+    context = SimpleNamespace(size=SIZE, swap=lambda: swaps.append(True))
+    original_swap = context.swap
+    runtime = Runtime()
+    reader = FakeReadback()
+    monkeypatch.setattr(module, "supported", lambda profile: True)
+    monkeypatch.setattr(module, "Readback", lambda *args: reader)
+
+    def fail_start(worker):
+        assert context.swap is original_swap
+        raise RuntimeError("cannot start thread")
+
+    monkeypatch.setattr(module.Thread, "start", fail_start)
+    assert module.attach(context, runtime, "high") is None
+    assert context.swap is original_swap
+    assert reader.closed
+    demand = runtime._image_requests[NAME]
+    assert demand.closed and demand.retiring
+    assert "cannot start thread" in runtime.status()["stage"]["mirror_error"]
+    assert runtime.image(NAME) is None
+    assert NAME not in runtime.status().get("images", {})
+    context.swap()
+    assert swaps == [True]
+    assert reader.calls == 0
+
+
 def test_idle_swap_does_not_take_runtime_lock(mirror):
     mirror, runtime, reader, now = mirror
     entered, release, presented = Event(), Event(), Event()

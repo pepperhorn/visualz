@@ -154,6 +154,39 @@ max 2.164 ms; pre-swap mean 1.573 ms and post-swap mean 0.195 ms. These are
 informational software-renderer timings, with Intel qualification still owned
 by the lead.
 
+## Fix round 3
+Review r3 on `9e83d64` confirmed the round-two fixes and found that Thread.start
+failure left a swap hook without a worker. Startup now installs the hook only
+after Thread.start succeeds. A worker construction/start exception closes the
+mirror, retires its demand generation and frees its readback before propagating
+to attach's existing startup-error handler. The original context swap remains
+installed. `status.stage.mirror_error` records the startup failure.
+
+The new regression injects a Thread.start exception through the real attach path,
+checks the original swap even at the moment start is attempted, verifies closed
+readback and retired demand, and then fetches stage-mirror and swaps. The fetch
+returns no image and the swap performs zero GPU captures.
+
+Verification after orch-deslop (no further cleanup needed):
+```text
+$ .venv/bin/ruff check .
+All checks passed!
+$ TMPDIR=/dev/shm/0034-r3 .venv/bin/pytest --basetemp=/dev/shm/0034-r3/final
+677 passed, 254 skipped in 41.28s
+$ TMPDIR=/dev/shm/0034-r3 PYOPENGL_PLATFORM=egl SDL_VIDEODRIVER=offscreen DISPLAY=:offscreen .venv/bin/pytest tests/render/test_stage_mirror.py -q --basetemp=/dev/shm/0034-r3/gl
+16 passed, 1 warning in 0.78s
+$ git diff --check
+(no output)
+$ git diff --stat main...HEAD
+Only owned renderer, runtime, unique test and task handoff files changed.
+```
+The full default suite ran again after the diff/prose review. Temporary data
+still uses /dev/shm to avoid the existing /tmp quota; the EGL warning is the
+existing pygame/pkg_resources warning. Browser tests require Playwright and
+remain skipped. The latest EGL software benchmark measured 2.204 ms warm mean,
+3.778 ms max (pre-swap mean 1.939 ms, post-swap mean 0.265 ms). These software
+measurements do not replace the lead's Intel qualification.
+
 ## Decisions made / known gotchas
 - **Pi/low profile: disabled.** GLES2 lacks core framebuffer downscale blitting.
   There is no full-resolution readback fallback. High-profile hardware requires
