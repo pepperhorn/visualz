@@ -379,3 +379,7 @@ Record measured results, not just pass/fail:
 
 For blank output, audio, mDNS, state backup and recovery, use
 [State, upgrades and recovery](pi-setup.md#state-upgrades-and-recovery).
+Upgrades refuse recorder configuration or another listener on 3502 before making
+changes; move the recorder using the recording guide’s rollback and reinstall
+steps with its original options plus `--port 5212` (or another free port), or
+free the other listener’s port, then retry.

@@ -147,6 +147,10 @@ backing up or restoring that whole directory; preserve ownership with `sudo cp -
 The installer never copies a checkout's `data/` or changes this directory. Update
 from a separate checkout and rerun the installer; it replaces `/opt/visualz` code
 and enables the service, leaving state intact. A restart or reboot is required.
+Before making changes, the installer refuses an existing recorder configured on
+3502 or another process listening there; follow the recorder rollback guide and
+reinstall it with its original options plus `--port 5212` (or another free port),
+or free the port occupied by the other process, then retry.
 
 - Blank HDMI or DRM permission error: inspect `journalctl -u visualz -b` and
   `journalctl -k -b`. Ensure the screen is connected, tty1 is active, the service

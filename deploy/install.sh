@@ -54,6 +54,54 @@ if [[ -n $wifi_ssid ]]; then
     fi
 fi
 
+check_control_port() {
+    python3 - <<'CHECK_PORT'
+import re
+import subprocess
+import sys
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def unit_property(unit, name):
+    result = subprocess.run(
+        ["systemctl", "show", unit, "-p", "LoadState", "-p", name],
+        capture_output=True, text=True,
+    )
+    properties = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    if properties.get("LoadState") == "not-found":
+        return ""
+    result.check_returncode()
+    return properties[name]
+
+
+def conflict(reason):
+    sys.exit(
+        f"visualz install: {reason}; free TCP port 3502 before retrying. "
+        "For a recorder conflict, follow docs/guides/recording.md rollback, then "
+        "rerun deploy/recorder-install.sh with the original hardware/USB options "
+        "and --port <other> (for example 5212)."
+    )
+
+
+try:
+    recorder = unit_property("visualz-recorder.service", "ExecStart")
+    if re.search(r"--port(?:=|\s+)3502(?:\s|;|$)", recorder):
+        conflict("installed visualz-recorder.service is configured on port 3502")
+    listeners = output("ss", "-H", "-ltnp", "sport = :3502")
+    if listeners:
+        visualz_pid = unit_property("visualz.service", "MainPID")
+        for listener in listeners.splitlines():
+            owners = re.findall(r"pid=(\d+)", listener)
+            if not owners or visualz_pid == "0" or any(pid != visualz_pid for pid in owners):
+                conflict(f"non-Visualz or unidentified listener on port 3502: {listener}")
+except (OSError, subprocess.CalledProcessError) as exc:
+    sys.exit(f"visualz install: cannot check TCP port 3502 before making changes: {exc}")
+CHECK_PORT
+}
+
 install_packages() {
     apt-get update
     apt-get install -y python3 python3-aiohttp python3-jsonschema python3-pil \
@@ -94,7 +142,8 @@ install_service() {
     systemctl enable --now avahi-daemon.service
 }
 
-# Reject ambiguous Pi boot configuration before apt or other target changes.
+# Run read-only preflights before apt or other target changes.
+check_control_port
 [[ $platform != pi ]] || python3 "$source_dir/deploy/configure-pi.py" --check /boot/firmware
 install_packages
 [[ $platform != pi ]] || configure_pi
