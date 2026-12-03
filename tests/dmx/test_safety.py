@@ -27,9 +27,11 @@ def test_fog_non_fire_paths(engine):
     engine.looks['hostile'] = Look('hostile', {'f2': {'Fog': 255}})
     engine.recall('hostile', now=0, fade=1)
     for kind in ('fog', 'raw'):
-        engine.add_route(Route('all', 'level', kind=kind, channel='Fog'))
-        engine.add_route(Route('all', 'beat', kind=kind, channel='Fog', action='flash'))
-        engine.add_route(Route('all', 'beat', channel='Fog', action='chase', steps=({kind: 1},)))
+        for route in (Route('all', 'level', kind=kind, channel='Fog'),
+                      Route('all', 'beat', kind=kind, channel='Fog', action='flash'),
+                      Route('all', 'beat', channel='Fog', action='chase', steps=({kind: 1},))):
+            with pytest.raises(ValueError):
+                engine.add_route(route)
     for i in range(200):
         assert engine.tick(i / 40, {'level': 1, 'beat': True, 'beat_sequence': i},
                            [(255, 0, 0)])[0] == 0
@@ -39,15 +41,15 @@ def test_fire_limits_release_disconnect_and_restart(engine):
     assert engine.tick(0)[0] == 0
     assert engine.fire('f2', now=0, client='phone')
     assert engine.tick(1)[0] == 255
-    assert not engine.fire('f2', now=4)  # repeated hold cannot extend
+    assert not engine.fire('f2', now=4, client='phone')  # repeated hold cannot extend
     assert engine.tick(4.999)[0] == 255
     assert engine.tick(5)[0] == 0
-    assert not engine.fire('f2', now=34.999)
+    assert not engine.fire('f2', now=34.999, client='phone')
     assert engine.fire('f2', now=35, duration=2, value=128, client='phone')
     assert engine.tick(35)[0] == 128
     engine.release('f2', now=36)
     assert engine.tick(36)[0] == 0
-    assert not engine.fire('f2', now=65)
+    assert not engine.fire('f2', now=65, client='phone')
     assert engine.fire('f2', now=66, client='phone')
     engine.disconnect('other', now=66)
     assert engine.tick(66)[0] == 255
@@ -63,27 +65,27 @@ def test_fire_limits_release_disconnect_and_restart(engine):
 def test_settings_override(engine):
     engine = Engine(list(engine.patches.values()), settings=SafetySettings(
         flash_cap_hz=1, smoke_max_burst=1, smoke_cooldown=2))
-    assert engine.fire('f2', now=0)
+    assert engine.fire('f2', now=0, client='phone')
     assert engine.tick(1)[0] == 0
-    assert not engine.fire('f2', now=2.99)
-    assert engine.fire('f2', now=3)
+    assert not engine.fire('f2', now=2.99, client='phone')
+    assert engine.fire('f2', now=3, client='phone')
 
 
-def test_strobe_locked_and_unlock_maximum(engine):
+def test_strobe_locked_and_unlock_interval(engine):
     engine.set_control('f6', 'strobe', 1)
     engine.set_control('f3', 'strobe', 1)
     engine.set_control('f2', 'raw', 255, channel='Strobe')
     frame = engine.tick(0)
     assert frame[5] == frame[25] == frame[87] == 0
-    engine.safety.unlock_strobe('f6', 40)
-    engine.safety.unlock_strobe('f3', 150)
+    engine.safety.unlock_strobe('f6', 'Strobe', (13, 40))
+    engine.safety.unlock_strobe('f3', 'Dimmer/Strobe', (135, 150))
     frame = engine.tick(1)
     assert frame[87] == 40
     assert frame[25] == 150
-    engine.safety.unlock_strobe('f6', None)
+    engine.safety.unlock_strobe('f6', 'Strobe', None)
     assert engine.tick(2)[87] == 0
     # Raw bypass attempts on the mixed channel are checked by selected range.
-    engine.safety.unlock_strobe('f3', None)
+    engine.safety.unlock_strobe('f3', 'Dimmer/Strobe', None)
     for value in range(135, 240):
         engine.set_control('f3', 'raw', value, channel='Dimmer/Strobe')
         assert engine.tick(3 + value)[25] == 0
@@ -94,7 +96,7 @@ def test_master_only_scales_intensity_and_blackout_all(engine):
     engine.set_control('f3', 'pan', 0.5)
     engine.set_control('f6', 'intensity', 1)
     engine.set_colour('f6', (255, 128, 64))
-    engine.fire('f2', now=0)
+    engine.fire('f2', now=0, client='phone')
     engine.safety.grand_master = 0.5
     frame = engine.tick(0)
     assert frame[25] == 71  # mixed dimmer range 8..134
@@ -131,14 +133,135 @@ def test_invalid_safety_settings(settings):
 
 
 def test_smoke_clock_cannot_extend_burst(engine):
-    assert engine.fire('f2', now=100)
-    with pytest.raises(ValueError, match='monotonic'):
-        engine.tick(0)
+    assert engine.fire('f2', now=100, client='phone')
+    assert engine.tick(0) == bytes(512)
+    assert 'monotonic' in engine.last_error
     assert engine.tick(105)[0] == 0
     with pytest.raises(ValueError, match='monotonic'):
-        engine.fire('f2', now=0)
+        engine.fire('f2', now=0, client='phone')
 
 
 def test_beat_cannot_use_uncapped_continuous_route():
     with pytest.raises(ValueError, match='capped'):
         Route('fixture', 'beat')
+
+
+@pytest.mark.parametrize('source', ['audio', 'palette', 'chase'])
+def test_runtime_error_replaces_published_fog_frame(engine, source):
+    assert engine.fire('f2', now=0, client='phone')
+    published = engine.tick(0)
+    assert published[0] == 255
+    audio, palette = {}, ()
+    if source == 'audio':
+        engine.add_route(Route('f6', 'level'))
+        audio = {'level': float('nan')}
+    elif source == 'palette':
+        engine.follow_palette('f6')
+        palette = [(1, 2)]
+    else:
+        step = {'intensity': 1}
+        engine.add_route(Route('f6', 'beat', action='chase', steps=(step,)))
+        step['intensity'] = float('nan')
+        audio = {'beat': True, 'beat_sequence': 1}
+    published = engine.tick(1, audio, palette)
+    assert published == bytes(512)
+    assert engine.last_error is not None
+    # Error cancels the request; recovery cannot resume the previous fog action.
+    engine.clear_routes()
+    engine.follow_palette('f6', None)
+    assert engine.tick(2)[0] == 0
+    assert not engine.fire('f2', now=2, client='phone')
+
+
+def test_blackout_precedes_fallible_evaluation(engine, monkeypatch):
+    engine.fire('f2', now=0, client='phone')
+    published = engine.tick(0)
+    assert published[0] == 255
+    engine.disconnect('phone', now=1)
+    engine.safety.blackout = True
+    monkeypatch.setattr(engine, '_evaluate', lambda *args: pytest.fail('blackout evaluated routes'))
+    published = engine.tick(1, {'level': float('nan')}, [(1, 2)])
+    assert published == bytes(512)
+
+
+@pytest.mark.parametrize('route', [
+    Route('f6', 'level', kind='raw'),
+    Route('f6', 'level', kind='unknown'),
+    Route('f6', 'level', kind='pan'),
+    Route('f6', 'level', kind='raw', channel='missing'),
+    Route('f6', 'beat', action='chase', steps=({'intensity': 2},)),
+])
+def test_reject_invalid_route_before_registration(engine, route):
+    with pytest.raises(ValueError):
+        engine.add_route(route)
+    assert not engine._routes
+
+
+def test_missed_ticks_cannot_credit_fog_cooldown(engine):
+    engine.fire('f2', now=0, client='phone')
+    assert engine.tick(0)[0] == 255
+    # The sender could have repeated that frame throughout this gap.
+    assert not engine.fire('f2', now=35, client='phone')
+    assert engine.tick(35)[0] == 0
+    assert not engine.fire('f2', now=64.999, client='phone')
+    assert engine.fire('f2', now=65, client='phone')
+    assert engine.tick(65)[0] == 255
+    engine.disconnect('phone', now=66)
+    assert not engine.fire('f2', now=100, client='phone')
+    assert engine.tick(100)[0] == 0
+    assert not engine.fire('f2', now=129.999, client='phone')
+    assert engine.fire('f2', now=130, client='phone')
+
+
+def test_hold_requires_owner_burst_may_be_unowned(engine):
+    for client in (None, '', ' '):
+        with pytest.raises(ValueError, match='client'):
+            engine.fire('f2', now=0, client=client)
+    assert engine.fire('f2', now=0, duration=1)
+    assert engine.tick(0)[0] == 255
+    assert engine.tick(1)[0] == 0
+
+
+@pytest.mark.parametrize('number,channel,interval', [(1, 'Strobe', (100, 255)),
+                                                   (5, 'Strobe', (100, 255))])
+def test_reverse_strobe_clamps_both_ends(number, channel, interval):
+    profiles = load_builtin_profiles()
+    profile = next(p for k, p in profiles.items() if k.startswith(f'f{number}-'))
+    patch = Patch('reverse', profile, profile.modes[-1], 1)
+    engine = Engine([patch])
+    offset = next(c.offset for c in patch.mode.channels if c.key == channel)
+    engine.safety.unlock_strobe('reverse', channel, interval)
+    assert engine.tick(0) == bytes(512)
+    for value in (10, 50, 100, 200, 255):
+        engine.set_control('reverse', 'raw', value, channel=channel)
+        assert engine.tick(value)[offset] == max(100, value)
+    engine.safety.unlock_strobe('reverse', channel, None)
+    assert engine.tick(256)[offset] == 0
+
+
+@pytest.mark.parametrize('path', ['manual', 'raw', 'look', 'chase', 'flash', 'route'])
+def test_autonomous_programs_require_range_qualification(path):
+    profile = load_builtin_profiles()['f1-beamz-magic1']
+    engine = Engine([Patch('derby', profile, profile.modes[0], 1)])
+    if path == 'manual':
+        engine.set_control('derby', 'program', 1)
+    elif path == 'raw':
+        engine.set_control('derby', 'raw', 201, channel='Programs')
+    elif path == 'look':
+        engine.looks['auto'] = Look('auto', {'derby': {'Programs': 201}})
+        engine.recall('auto', now=0)
+    elif path == 'chase':
+        engine.add_route(Route('derby', 'beat', channel='Programs', action='chase',
+                               steps=({'program': 1},)))
+    elif path == 'flash':
+        engine.add_route(Route('derby', 'beat', kind='program', channel='Programs', action='flash'))
+    else:
+        engine.add_route(Route('derby', 'level', kind='raw', channel='Programs'))
+    audio = {'level': 1, 'beat': True, 'beat_sequence': 1}
+    assert engine.tick(0, audio)[6] == 0
+    engine.safety.unlock_programs('derby', 'Programs', (201, 255))
+    assert engine.tick(0.01, audio)[6] >= 201
+    # Qualification of the Sound range does not qualify Automatic.
+    engine.clear_routes()
+    engine.set_control('derby', 'program', 0)
+    assert engine.tick(1)[6] == 0

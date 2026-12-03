@@ -40,6 +40,7 @@ def test_six_profiles_exact_controls(profiles):
     engine.set_control('f3', 'pan', 0.5)
     engine.set_control('f3', 'tilt', 0.25)
     engine.set_control('f3', 'intensity', 1)
+    engine.safety.unlock_programs('f1', 'Programs', (201, 255))
     engine.set_control('f1', 'program', 1, channel='Programs')
     engine.set_control('f4', 'colour', 1, channel='Amber')
     engine.set_colour('f5', (10, 20, 30))
@@ -61,6 +62,7 @@ def test_groups_looks_fades_and_slots(profiles):
     engine.snapshot('dark')
     engine.set_colour('wash', (255, 128, 64))
     engine.set_control('wash', 'intensity', 1)
+    engine.safety.unlock_programs('f6', 'Programs', (40, 49))
     engine.set_control('f6', 'program', 3)
     engine.snapshot('bright')
     engine.recall('dark', now=0)
@@ -75,8 +77,8 @@ def test_groups_looks_fades_and_slots(profiles):
     engine.recall('bright', now=3, fade=2)
     assert engine.tick(3)[0] == 128
     assert engine.tick(4)[0] == 192
-    with pytest.raises(ValueError, match='monotonic'):
-        engine.tick(3)
+    assert engine.tick(3) == bytes(512)
+    assert 'monotonic' in engine.last_error
 
 
 def test_audio_smoothing_and_palette(profiles):
@@ -96,13 +98,13 @@ def test_audio_smoothing_and_palette(profiles):
 
 def test_beat_chase_sequence_and_cap(profiles):
     engine = Engine([fixture(profiles, 1)])
-    engine.add_route(Route('f1', 'beat', action='chase', kind='program',
-                           channel='Programs', steps=({'program': 0}, {'program': 1})))
-    assert engine.tick(0, {'beat_sequence': 0})[6] == 0
-    assert engine.tick(0.01, {'beat_sequence': 1, 'beat': True})[6] == 51
-    assert engine.tick(0.02, {'beat_sequence': 2, 'beat': True})[6] == 51
-    assert engine.tick(0.35, {'beat_sequence': 3, 'beat': True})[6] == 201
-    assert engine.tick(0.7, {'beat_sequence': 3, 'beat': True})[6] == 201
+    engine.add_route(Route('f1', 'beat', action='chase', kind='macro',
+                           channel='Derby colours', steps=({'macro': 0}, {'macro': 1})))
+    assert engine.tick(0, {'beat_sequence': 0})[2] == 0
+    assert engine.tick(0.01, {'beat_sequence': 1, 'beat': True})[2] == 10
+    assert engine.tick(0.02, {'beat_sequence': 2, 'beat': True})[2] == 10
+    assert engine.tick(0.35, {'beat_sequence': 3, 'beat': True})[2] == 45
+    assert engine.tick(0.7, {'beat_sequence': 3, 'beat': True})[2] == 45
 
 
 def test_imported_fine_resolution_and_slot_kind(profiles):
@@ -144,8 +146,23 @@ def test_invalid_routes(kwargs):
 
 def test_routes_map_full_raw_and_slot_domains(profiles):
     engine = Engine([fixture(profiles, 6)])
+    engine.safety.unlock_programs('f6', 'Programs', (140, 255))
     engine.add_route(Route('f6', 'level', kind='program', channel='Programs'))
     engine.add_route(Route('f6', 'bass', kind='raw', channel='White'))
     frame = engine.tick(0, {'level': 1, 'bass': 0.5})
     assert frame[8] == 140  # final Sound slot, not just slot one
     assert frame[4] == 128
+
+
+def test_non_rgb_picker_palette_and_explicit_emitter_off(profiles):
+    engine = Engine([fixture(profiles, 1), fixture(profiles, 6, 30)])
+    engine.set_control('f1', 'colour', 1, channel='White')
+    engine.set_control('f1', 'colour', 1, channel='UV')
+    engine.set_colour('f1', (0, 0, 0))
+    engine.follow_palette('f1')
+    assert engine.tick(0, {}, [(0, 0, 0)])[:2] == bytes([255, 255])
+    engine.set_control('f1', 'colour', 0, channel='White')
+    engine.set_control('f1', 'colour', 0, channel='UV')
+    assert engine.tick(1, {}, [(255, 255, 255)])[:2] == bytes(2)
+    engine.follow_palette('f6')
+    assert engine.tick(2, {}, [(1, 2, 3)])[30:33] == bytes([1, 2, 3])

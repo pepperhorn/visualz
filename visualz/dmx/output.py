@@ -6,6 +6,7 @@ close() attempts a zero frame. After a crash the dongle may hold its last frame.
 This transport has no fixture knowledge: the engine must enforce fog/strobe safety.
 """
 
+import math
 import termios
 import threading
 import time
@@ -119,6 +120,8 @@ class DMXOutput:
     status() returns connected, port,
     protocol (detected or None), fps (measured over the past second), frames,
     errors, and last_error. Reconnect retries the same stable device path.
+    A stale frame is replaced with zeros after stale_timeout seconds (default
+    0.5); the producer must keep calling set_frame even for an unchanged look.
     All serial I/O belongs to the worker; callers only swap an immutable buffer.
     """
 
@@ -129,6 +132,7 @@ class DMXOutput:
         *,
         fps=35,
         reconnect_interval=1.0,
+        stale_timeout=0.5,
         serial_factory=None,
     ):
         if protocol not in {"auto", "pro", "open"}:
@@ -137,6 +141,10 @@ class DMXOutput:
             raise ValueError("fps must be between 30 and 40")
         if reconnect_interval <= 0:
             raise ValueError("reconnect_interval must be positive")
+        if not math.isfinite(stale_timeout) or stale_timeout <= 0:
+            raise ValueError("stale_timeout must be positive and finite")
+        self._stale_timeout = stale_timeout
+        self._updated = -math.inf
         self._port = port
         self._protocol = protocol
         self._interval = 1 / fps
@@ -157,6 +165,7 @@ class DMXOutput:
             raise ValueError("DMX frame must be exactly 512 bytes, without start code")
         with self._lock:
             self._frame = frame
+            self._updated = time.monotonic()
 
     def status(self) -> dict:
         with self._lock:
@@ -215,7 +224,8 @@ class DMXOutput:
                         backend = self._connect()
                         deadline = time.monotonic()
                     with self._lock:
-                        frame = ZERO_FRAME if first_frame else self._frame
+                        stale = time.monotonic() - self._updated >= self._stale_timeout
+                        frame = ZERO_FRAME if first_frame or stale else self._frame
                     backend.send_frame(frame)
                     first_frame = False
                     now = time.monotonic()

@@ -73,25 +73,47 @@ class Safety:
     """All fog state is ephemeral; only fire() can create a firing request.
 
     Callers supply monotonic seconds. Repeating a hold request does not extend
-    its deadline. Cooldown begins at release or the burst deadline, whichever
-    occurs first. Settings are supplied by the settings owner, never a route.
+    its deadline. Rearm requires a returned off frame; cooldown begins at
+    that frame. The caller must publish every returned frame to DMXOutput.
+    Settings are supplied by the settings owner, never a route.
     """
 
     def __init__(self, settings: SafetySettings | None = None):
         self.settings = settings or SafetySettings()
         self.grand_master = 1.0
         self.blackout = False
-        self._strobe_max: dict[str, int] = {}
+        self._strobe_ranges: dict[tuple[str, str], tuple[int, int]] = {}
+        self._program_ranges: dict[tuple[str, str], tuple[int, int]] = {}
+        self._awaiting_off: set[str] = set()
         self._fires: dict[str, _Fire] = {}
         self._ready: dict[str, float] = {}
         self._last_flash = -math.inf
         self._now = -math.inf
 
-    def unlock_strobe(self, fixture_id: str, maximum_dmx: int | None) -> None:
-        if maximum_dmx is None:
-            self._strobe_max.pop(fixture_id, None)
-        else:
-            self._strobe_max[fixture_id] = int(bounded(maximum_dmx, 0, 255))
+    @staticmethod
+    def _qualify(registry: dict[tuple[str, str], tuple[int, int]],
+                 fixture_id: str, channel: str,
+                 safe_range: tuple[int, int] | None) -> None:
+        key = (fixture_id, channel)
+        if safe_range is None:
+            registry.pop(key, None)
+            return
+        low, high = safe_range
+        if type(low) is not int or type(high) is not int:
+            raise ValueError('safe DMX interval must use integers')
+        bounded(low, 0, 255)
+        bounded(high, low, 255)
+        registry[key] = (low, high)
+
+    def unlock_strobe(self, fixture_id: str, channel: str,
+                      safe_range: tuple[int, int] | None) -> None:
+        """Qualify a coarse-DMX interval after measuring its emitted flash rate."""
+        self._qualify(self._strobe_ranges, fixture_id, channel, safe_range)
+
+    def unlock_programs(self, fixture_id: str, channel: str,
+                        safe_range: tuple[int, int] | None) -> None:
+        """Qualify an autonomous program interval independently of strobe."""
+        self._qualify(self._program_ranges, fixture_id, channel, safe_range)
 
     def _check_time(self, now: float) -> None:
         bounded(now, 0, float('inf'))
@@ -110,16 +132,19 @@ class Safety:
         self._check_time(now)
         for fixture_id, fire in list(self._fires.items()):
             if now >= fire.until:
-                self._ready[fixture_id] = fire.until + self.settings.smoke_cooldown
+                self._awaiting_off.add(fixture_id)
                 del self._fires[fixture_id]
 
     def fire(self, fixture_id: str, now: float, *, duration: float | None = None,
              value: int = 255, client: str | None = None) -> bool:
+        if duration is None and (not isinstance(client, str) or not client.strip()):
+            raise ValueError('hold-to-fire requires a client id')
         seconds = self.settings.smoke_max_burst if duration is None else bounded(
             duration, 0, self.settings.smoke_max_burst)
         value = int(bounded(value, 0, 255))
         self._expire(now)
-        if fixture_id in self._fires or now < self._ready.get(fixture_id, -math.inf):
+        if (fixture_id in self._fires or fixture_id in self._awaiting_off
+                or now < self._ready.get(fixture_id, -math.inf)):
             return False
         self._fires[fixture_id] = _Fire(now + seconds, value, client)
         return True
@@ -127,15 +152,34 @@ class Safety:
     def release(self, fixture_id: str, now: float) -> None:
         self._expire(now)
         if self._fires.pop(fixture_id, None) is not None:
-            self._ready[fixture_id] = now + self.settings.smoke_cooldown
+            self._awaiting_off.add(fixture_id)
 
     def disconnect(self, client: str, now: float) -> None:
         for fixture_id, fire in list(self._fires.items()):
             if fire.client == client:
                 self.release(fixture_id, now)
 
-    def apply(self, frame: bytearray, patches: Iterable[PatchedFixture], now: float) -> bytes:
+    def prepare(self, now: float) -> None:
+        """Expire fog before route, palette or look evaluation can fail."""
         self._expire(now)
+
+    def _off_emitted(self, fixture_id: str, now: float) -> None:
+        if fixture_id in self._awaiting_off:
+            self._awaiting_off.remove(fixture_id)
+            self._ready[fixture_id] = now + self.settings.smoke_cooldown
+
+    def zero_frame(self) -> bytes:
+        """Cancel active fog and record the returned off boundary, even on error."""
+        self._awaiting_off.update(self._fires)
+        self._fires.clear()
+        for fixture_id in tuple(self._awaiting_off):
+            self._off_emitted(fixture_id, self._now)
+        return bytes(512)
+
+    def apply(self, frame: bytearray, patches: Iterable[PatchedFixture], now: float) -> bytes:
+        self.prepare(now)
+        if self.blackout:
+            return self.zero_frame()
         master = bounded(self.grand_master, 0, 1)
         for patch in patches:
             base = patch.start_address - 1
@@ -144,26 +188,38 @@ class Safety:
                 if channel.hazard == 'fog':
                     fire = self._fires.get(patch.fixture_id)
                     value = 0 if fire is None else round(fire.value / 255 * maximum(channel))
+                    if value == 0:
+                        self._off_emitted(patch.fixture_id, now)
                 else:
-                    # Inspect the selected range, including raw writes. A mixed
-                    # dimmer/strobe channel must retain its normal dimmer range.
                     for cap in channel.capabilities:
                         lo, hi = capability_range(channel, cap.dmx_range)
                         if not lo <= value <= hi:
                             continue
                         effect = cap.parameters.get('shutterEffect')
+                        registry = None
                         if cap.kind == 'strobe' and effect not in ('Open', 'Closed'):
-                            limit = self._strobe_max.get(patch.fixture_id)
-                            if limit is None:
+                            registry = self._strobe_ranges
+                        elif cap.kind == 'program' or cap.parameters.get('soundControlled'):
+                            registry = self._program_ranges
+                        # Preserve the zero startup/off fallback where the manual
+                        # gives no explicit off range.
+                        if registry is not None and value != 0:
+                            interval = registry.get((patch.fixture_id, channel.key))
+                            if interval is not None:
+                                shift = 8 * len(channel.fine_offsets)
+                                low = interval[0] << shift
+                                high = ((interval[1] + 1) << shift) - 1
+                            # Qualification must fit the selected capability;
+                            # an interval on another range never unlocks this one.
+                            if interval is None or not lo <= low <= high <= hi:
                                 value = self._no_strobe(channel)
                             else:
-                                limit = round(limit / 255 * maximum(channel))
-                                value = min(value, limit) if limit >= lo else self._no_strobe(channel)
+                                value = max(low, min(value, high))
                         elif cap.kind == 'intensity':
                             value = 0 if master == 0 else round(lo + (value - lo) * master)
                         break
                 write_value(frame, base, channel, value)
-        return bytes(512) if self.blackout else bytes(frame)
+        return bytes(frame)
 
     @staticmethod
     def _no_strobe(channel: Channel) -> int:

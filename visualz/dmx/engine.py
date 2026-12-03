@@ -107,6 +107,7 @@ class Engine:
         self._last_tick: float | None = None
         self._beat_sequence: int | None = None
         self._beat_high = False
+        self.last_error: str | None = None
         for patch in patches:
             self.add_patch(patch)
 
@@ -157,7 +158,10 @@ class Engine:
                 else:
                     amount = bounded(value, 0, 1)
                     lo, hi = capability_range(ch, caps[0].dmx_range)
-                    encoded = round(lo + amount * (hi - lo))
+                    off = next((cap for cap in ch.capabilities if cap.type == 'NoFunction'), None)
+                    encoded = (capability_range(ch, off.dmx_range)[0]
+                               if amount == 0 and kind == 'colour' and off is not None
+                               else round(lo + amount * (hi - lo)))
                 values[fixture_id][ch.key] = encoded
 
     def set_control(self, target: str, kind: str, value: float, *, channel: str | None = None) -> None:
@@ -173,7 +177,12 @@ class Engine:
         # emitters remain zero and can be adjusted explicitly by channel key.
         components = {'Red': r, 'Green': g, 'Blue': b}
         for fixture_id in self._targets(target):
-            for ch in self.patches[fixture_id].mode.channels:
+            channels = self.patches[fixture_id].mode.channels
+            emitters = {cap.parameters.get('color') for ch in channels
+                        for cap in ch.capabilities if cap.kind == 'colour'}
+            if not {'Red', 'Green', 'Blue'} <= emitters:
+                continue
+            for ch in channels:
                 for cap in ch.capabilities:
                     if cap.kind == 'colour':
                         self._control(values, fixture_id, 'colour',
@@ -221,7 +230,22 @@ class Engine:
             self._fade = None
 
     def add_route(self, route: Route) -> None:
-        self._targets(route.target)
+        targets = self._targets(route.target)
+        controls = ([(kind, value) for step in route.steps for kind, value in step.items()]
+                    if route.action == 'chase' else [(route.kind, route.maximum)])
+        if not controls:
+            raise ValueError('route requires controls')
+        for kind, value in controls:
+            if kind == 'fog' or (kind == 'raw' and route.channel is None):
+                raise ValueError('invalid or hazardous route control')
+            matches = [ch for f in targets for ch in self.patches[f].mode.channels
+                       if (route.channel is None or ch.key == route.channel)
+                       and (kind == 'raw' or any(c.kind == kind for c in ch.capabilities))]
+            if not matches or any(ch.hazard == 'fog' for ch in matches):
+                raise ValueError('route has no eligible non-hazard control')
+            scratch = {f: {} for f in self.patches}
+            self._control(scratch, route.target, kind, value, route.channel,
+                          normalized=route.action != 'chase')
         self._routes.append(_RouteState(route))
 
     def clear_routes(self) -> None:
@@ -248,6 +272,25 @@ class Engine:
         self.safety.disconnect(client, now)
 
     def tick(self, now: float, audio: Mapping[str, float] | None = None,
+             palette: Sequence[Sequence[float]] = ()) -> bytes:
+        """Return a frame on every call, including invalid input or evaluation failure.
+
+        Publish it immediately to DMXOutput; its stale-frame watchdog covers
+        missed calls. last_error exposes failures without retaining hazard output.
+        """
+        try:
+            self.safety.prepare(now)
+            if self.safety.blackout:
+                self.last_error = None
+                return self.safety.zero_frame()
+            frame = self._evaluate(now, audio, palette)
+            self.last_error = None
+            return frame
+        except Exception as exc:
+            self.last_error = f'{type(exc).__name__}: {exc}'
+            return self.safety.zero_frame()
+
+    def _evaluate(self, now: float, audio: Mapping[str, float] | None = None,
              palette: Sequence[Sequence[float]] = ()) -> bytes:
         bounded(now, 0, float('inf'))
         if self._last_tick is not None and now < self._last_tick:

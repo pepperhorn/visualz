@@ -139,7 +139,7 @@ def test_sender_rate_zero_start_update_and_close():
         status = output.status()
         assert 30 <= status["fps"] <= 40
         assert 19 <= status["frames"] <= 28
-        assert serial.writes[-1][1][5:-1] == frame
+        assert serial.writes[-1][1][5:-1] == bytes(512)
         assert settings[0]["write_timeout"] == 0.1
         assert settings[0]["timeout"] == 0.02
     finally:
@@ -343,3 +343,35 @@ def test_posix_probe_errors_back_off_and_reopen(stage):
     finally:
         output.close()
     assert recovered.closed
+
+
+@pytest.mark.parametrize('protocol', ['pro', 'open'])
+def test_stale_frame_watchdog_and_refresh(protocol):
+    serial = Serial()
+    timeout = 0.08
+    output = DMXOutput(protocol=protocol, serial_factory=lambda **kwargs: serial,
+                       stale_timeout=timeout)
+
+    def payload(data):
+        return data[5:-1] if protocol == 'pro' else data[1:]
+
+    try:
+        wait_for(lambda: bool(serial.writes))
+        frame = bytes([255]) + bytes(511)  # A fog-on frame.
+        output.set_frame(frame)
+        wait_for(lambda: payload(serial.writes[-1][1]) == frame)
+        # Producer stops; the independent sender replaces its cached frame.
+        wait_for(lambda: payload(serial.writes[-1][1]) == bytes(512))
+        count = len(serial.writes)
+        wait_for(lambda: len(serial.writes) >= count + 3)
+        assert all(payload(data) == bytes(512) for _, data in serial.writes[count:])
+        output.set_frame(frame)
+        wait_for(lambda: payload(serial.writes[-1][1]) == frame)
+    finally:
+        output.close()
+
+
+@pytest.mark.parametrize('timeout', [0, -1, float('nan'), float('inf')])
+def test_stale_frame_timeout_validation(timeout):
+    with pytest.raises(ValueError, match='stale_timeout'):
+        DMXOutput(stale_timeout=timeout)
