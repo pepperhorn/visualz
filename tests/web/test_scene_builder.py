@@ -633,6 +633,15 @@ async def test_reordered_document_keys_preserve_recall_and_template_selection(ap
         await first.get_by_role("button", name="Recall scene", exact=True).click()
     assert (await recalled.value).status == 200
     assert store.get()["active_scene"] == "intended"
+    await expect(first.get_by_text("Saved scene recalled", exact=True)).to_be_visible()
+
+    def reorder_active_scene(state):
+        state["scenes"]["intended"] = reorder(state["scenes"]["intended"])
+        state["settings"]["blackout"]["enabled"] = False
+
+    store.transaction(reorder_active_scene)
+    await expect(first.locator("footer").get_by_role("button", name="Blackout", exact=True)).to_be_visible()
+    await expect(first.get_by_text("Saved scene recalled", exact=True)).to_be_visible()
     await draft.get_by_role("button", name="Copy template into draft", exact=True).click()
     await expect(draft.locator(".scene-layer")).to_have_count(1)
 

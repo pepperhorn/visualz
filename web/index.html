@@ -3400,14 +3400,15 @@
           if (saved) {
             const overrides =
               ["mode", "look", "source_asset", "picture_set"].some(
-                (key) => key in saved && !same(saved[key], state.settings[key]),
+                (key) =>
+                  key in saved && !sameDocument(saved[key], state.settings[key]),
               ) ||
               Object.entries(saved.modes).some(
-                ([key, value]) => !same(value, state.settings.modes[key]),
+                ([key, value]) => !sameDocument(value, state.settings.modes[key]),
               ) ||
               ["background", "layers"].some(
                 (key) =>
-                  key in saved && !same(saved[key], state.live_scene[key]),
+                  key in saved && !sameDocument(saved[key], state.live_scene[key]),
               );
             c.append(
               el(
