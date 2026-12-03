@@ -544,7 +544,7 @@ async def test_live_tile_green_over_opaque_preview(api, operators, width):
 
     page = operators[0]
     await page.set_viewport_size({"width": width, "height": 844})
-    preview = Image.new("RGB", (160, 90), "black")
+    preview = Image.new("RGB", (160, 90), "red")
     ImageDraw.Draw(preview).rectangle((60, 30, 100, 60), fill="white")
     png = BytesIO()
     preview.save(png, "PNG")
@@ -567,7 +567,7 @@ async def test_live_tile_green_over_opaque_preview(api, operators, width):
         )
 
     neutral, detail = await pixels()
-    assert neutral == (0, 0, 0) and detail == (255, 255, 255)
+    assert neutral == (255, 0, 0) and detail == (255, 255, 255)
     await title.hover()
     await title.focus()
     assert (await pixels())[0] == neutral
@@ -575,7 +575,7 @@ async def test_live_tile_green_over_opaque_preview(api, operators, width):
     await expect(title).to_have_attribute("aria-pressed", "true")
     await expect(title).to_have_text("Title card · On")
     dark, light = await pixels()
-    assert dark[1] > 50 and dark[1] > 1.8 * max(dark[0], dark[2])
+    assert dark[1] > max(dark[0], dark[2]) + 25
     assert min(light) > max(dark)  # Preview detail survives the green tint.
     await expect(title).to_have_css("background-color", "rgb(25, 115, 59)")
     await expect(title).to_have_css("color", "rgb(255, 255, 255)")
