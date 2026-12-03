@@ -22,3 +22,7 @@ Audio device presentation in web/index.html and targeted tests/web coverage, plu
 Ruff, diff check, and real Chromium tests for a videopc-like device list, a selected advanced alias, refresh/no writes, and device-only saves. Run existing audio-channel browser tests and orch-deslop. No deployment.
 
 ## Receiver ack
+
+Implement the Audio device presentation in web/index.html and targeted Chromium coverage. Show distinct endpoints with friendly labels, expose all original ALSA IDs through Advanced, preserve saved aliases and unavailable IDs, and retain exact device channel metadata. No backend, Camera, Recorder or deployment changes. Verify, run orch-deslop, commit a return handoff, push this branch and open a draft PR. No open questions.
+
+GBrain background: projects/visualz-audio-dropdowns-pr-26 and projects/visualz-preview-picker-pr-31 (browser dependency caveat).
