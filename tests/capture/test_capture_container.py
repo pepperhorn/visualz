@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -111,11 +112,8 @@ os.execv({ffmpeg!r}, [{ffmpeg!r}] + args)
 def test_mid_gop_recording_contains_decoded_video(synthetic_capture, kill):
     service = synthetic_capture
     result = service.start_recording("synthetic-take")
-    if service.input_format == "h264":
-        assert result["pending"]
-        # No audio-only success while we wait for the next 4-second GOP.
-        time.sleep(0.2)
-        assert service.status()["pending"]
+    assert not result["pending"]
+    assert result["take_offset_ms"] >= 0
     wait_for(lambda: service.status()["file_size"] >= 5000)
     if kill:
         service._recording.process.kill()
@@ -137,11 +135,48 @@ def test_mid_gop_recording_contains_decoded_video(synthetic_capture, kill):
 
 
 @pytest.mark.parametrize("synthetic_capture", ["h264"], indirect=True)
-def test_short_take_before_keyframe_is_a_failure(synthetic_capture):
+def test_short_take_mid_gop_has_prerolled_video(synthetic_capture):
     service = synthetic_capture
-    service.start_recording("too-short")
+    started = service.start_recording("short-preroll")
+    assert not started["pending"]
     time.sleep(0.2)
     result = service.stop_recording()
-    assert result["video_packets"] == 0
-    assert result["error"]
+    assert result["video_packets"] > 0
+    assert result["error"] is None
+    metadata = json.loads(Path(result["file"] + ".json").read_text())
+    assert metadata["take_offset_ms"] == started["take_offset_ms"]
+    assert metadata["take_id"] == "short-preroll"
+    assert metadata["take_offset_ms"] > 500
+    decoded = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", result["file"], "-f", "null", "-"],
+        capture_output=True,
+        check=True,
+    )
+    assert not decoded.stderr
     assert not result["recording"]
+
+    def first_packet(path):
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_packets",
+                "-show_data_hash",
+                "sha256",
+                "-show_entries",
+                "packet=data_hash,flags",
+                "-of",
+                "json",
+                str(path),
+            ],
+            capture_output=True,
+            check=True,
+        )
+        return json.loads(probe.stdout)["packets"][0]
+
+    previous = first_packet(Path(result["file"]).parent / "camera.mkv")
+    assert "K" in previous["flags"]
+    assert first_packet(result["file"]) == previous

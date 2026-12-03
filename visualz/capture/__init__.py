@@ -8,6 +8,7 @@ snapshot() raises when no current frame is available. Neither waits for ffmpeg.
 from datetime import datetime, timezone
 import os
 import json
+import math
 from queue import Empty, Full, Queue
 import re
 import select
@@ -78,19 +79,33 @@ def ebml_value(data, offset, *, identifier=False):
     return value, end
 
 
-def video_keyframe(cluster):
-    """ffmpeg maps video first (track 1), using Matroska SimpleBlocks."""
+def video_timing(cluster):
+    """Return first/last video PTS (seconds) and first-video keyframe flag.
+
+    The capture command uses ffmpeg's default Matroska TimestampScale (1 ms).
+    SimpleBlock relative timestamps are signed, including reordered frames.
+    """
     _, offset = ebml_value(cluster, 4)
+    base, blocks = 0, []
     while offset < len(cluster):
         identifier, offset = ebml_value(cluster, offset, identifier=True)
         size, offset = ebml_value(cluster, offset)
         end = offset + size
-        if identifier == 0xA3:
+        if identifier == 0xE7:
+            base = int.from_bytes(cluster[offset:end], "big")
+        elif identifier == 0xA3:
             track, flags = ebml_value(cluster, offset)
-            if track == 1 and cluster[flags + 2] & 0x80:
-                return True
+            if track == 1:
+                relative = int.from_bytes(cluster[flags : flags + 2], "big", signed=True)
+                blocks.append((relative, bool(cluster[flags + 2] & 0x80)))
         offset = end
-    return False
+    if not blocks:
+        return None, None, False
+    return (base + blocks[0][0]) / 1000, (base + max(b[0] for b in blocks)) / 1000, blocks[0][1]
+
+
+def video_keyframe(cluster):
+    return video_timing(cluster)[2]
 
 
 def reap(process, timeout=3):
@@ -119,6 +134,9 @@ class _Recording:
         self.owner = owner
         self.pending = True
         self.video_packets = 0
+        self.preroll = ()
+        self.metadata = {}
+        self.fallback = None
         command = [
             service.ffmpeg,
             "-nostdin",
@@ -197,8 +215,16 @@ class _Recording:
 
     def _run(self):
         synced = time.monotonic()
+        metadata_written = False
         try:
             self._write(self.header)
+            for data in self.preroll:
+                if not metadata_written:
+                    self._write_metadata()
+                    metadata_written = True
+                self._write(data)
+            with self.service._lock:
+                self.preroll = ()
             while not self.end.is_set() or not self.queue.empty():
                 free = self.drive.check_space(self.service.minimum_free_bytes)
                 with self.service._lock:
@@ -214,6 +240,9 @@ class _Recording:
                     data = self.queue.get(timeout=0.1)
                 except Empty:
                     continue
+                if not metadata_written:
+                    self._write_metadata()
+                    metadata_written = True
                 self._write(data)
                 size = os.fstat(self.fd).st_size
                 with self.service._lock:
@@ -231,6 +260,8 @@ class _Recording:
                 if self.process.returncode and not self.error:
                     self.error = f"Video recording muxer exited ({self.process.returncode})"
             try:
+                if not metadata_written:
+                    self._write_metadata()
                 os.fsync(self.fd)
                 probe = subprocess.run(
                     [
@@ -266,6 +297,16 @@ class _Recording:
             with self.service._lock:
                 self.bytes, self.finished = size, time.monotonic()
 
+    def _write_metadata(self):
+        with self.service._lock:
+            metadata = dict(self.metadata)
+        fd = self.drive.create(self.path.name + ".json")
+        with os.fdopen(fd, "w") as stream:
+            json.dump(metadata, stream, indent=2, allow_nan=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+
     def stop(self):
         with self.service._lock:
             self.end.set()
@@ -286,6 +327,8 @@ class _Recording:
             file_size=self.bytes,
             free_bytes=self.free,
             error=self.error,
+            preroll_fallback=self.fallback,
+            **self.metadata,
         )
 
 
@@ -301,6 +344,8 @@ class Service:
         microphone="hw:CARD=Tiny,DEV=0",
         expected_uuid=None,
         minimum_free_bytes=256 * 1024 * 1024,
+        preroll_max_bytes=8 * 1024 * 1024,
+        preroll_max_seconds=6.0,
         vaapi=True,
         ffmpeg="ffmpeg",
         ffprobe="ffprobe",
@@ -312,6 +357,19 @@ class Service:
             raise ValueError("Capture dimensions and frame rate must be positive integers")
         if minimum_free_bytes < 16 * 1024 * 1024:
             raise ValueError("Recording reserve must be at least 16 MiB")
+        if (
+            preroll_max_bytes <= 0
+            or not math.isfinite(preroll_max_seconds)
+            or preroll_max_seconds <= 0
+        ):
+            raise ValueError("Pre-roll limits must be positive and finite")
+        self.preroll_max_bytes = preroll_max_bytes
+        self.preroll_max_seconds = preroll_max_seconds
+        self._preroll = []
+        self._preparing = None
+        self._preroll_bytes = 0
+        self._preroll_reason = "cold_start"
+        self._clock_offset = self._wall_offset = None
         self.device, self.input_format = device, input_format
         self.capture_size, self.frame_size, self.fps = capture_size, frame_size, fps
         self.microphone, self.expected_uuid = microphone, expected_uuid
@@ -493,19 +551,7 @@ class Service:
                         self._owner_deadline = time.monotonic() + 5
                         for header, cluster in decoded:
                             self._set_owner_state_locked(process, "online", header=header)
-                            recording = self._recording
-                            if recording and not recording.end.is_set():
-                                if recording.pending:
-                                    if not video_keyframe(cluster):
-                                        continue
-                                    recording.pending = False
-                                try:
-                                    recording.queue.put_nowait(cluster)
-                                except Full:
-                                    recording.error = (
-                                        recording.error or "Video recording queue overflow"
-                                    )
-                                    recording.end.set()
+                            self._relay_cluster_locked(cluster, time.monotonic())
             except (OSError, ValueError) as exc:
                 with self._lock:
                     if not self._stop.is_set() and self._owner_state != "failed":
@@ -531,6 +577,68 @@ class Service:
             if not self._stop.wait(0.5):
                 with self._lock:
                     self._restarts += 1
+
+    def _expire_preroll_locked(self, now):
+        if self._preroll and now - self._preroll[0][1] > self.preroll_max_seconds:
+            self._preroll.clear()
+            self._preroll_bytes = 0
+            self._preroll_reason = "time_limit"
+        preparing = self._preparing
+        if (
+            preparing is not None
+            and preparing["reason"] is None
+            and now - preparing["first"] > self.preroll_max_seconds
+        ):
+            preparing["reason"] = "time_limit"
+            preparing["data"].clear()
+
+    def _relay_cluster_locked(self, cluster, arrived):
+        first, last, keyframe = video_timing(cluster)
+        if self._clock_offset is None and first is not None:
+            # A complete cluster arrives after its final frame. Anchor once per
+            # owner; preserve media intervals rather than pipe scheduling jitter.
+            self._clock_offset = arrived - last
+            self._wall_offset = time.time() - arrived
+        first_at = None if first is None else first + self._clock_offset
+        if keyframe:
+            self._preroll.clear()
+            self._preroll_bytes = len(self._header)
+            self._preroll_reason = None
+        if self._preroll or keyframe:
+            self._preroll.append((cluster, first_at))
+            self._preroll_bytes += len(cluster)
+            if self._preroll_bytes > self.preroll_max_bytes:
+                self._preroll.clear()
+                self._preroll_bytes = 0
+                self._preroll_reason = "byte_limit"
+        self._expire_preroll_locked(arrived)
+        preparing = self._preparing
+        if preparing is not None and preparing["reason"] is None:
+            preparing["data"].append(cluster)
+            preparing["bytes"] += len(cluster)
+            if preparing["bytes"] > self.preroll_max_bytes:
+                preparing["reason"] = "byte_limit"
+            if preparing["reason"]:
+                preparing["data"].clear()
+        recording = self._recording
+        if recording and not recording.end.is_set():
+            if recording.pending:
+                if not keyframe:
+                    return
+                recording.pending = False
+                self._first_frame_locked(recording, first_at)
+            try:
+                recording.queue.put_nowait(cluster)
+            except Full:
+                recording.error = recording.error or "Video recording queue overflow"
+                recording.end.set()
+
+    def _first_frame_locked(self, recording, first_at):
+        recording.metadata.update(
+            first_video_frame_monotonic=first_at,
+            first_video_frame_wall_time=first_at + self._wall_offset,
+            take_offset_ms=(recording.metadata["start_at"] - first_at) * 1000,
+        )
 
     def latest_frame(self):
         if not self._lock.acquire(blocking=False):
@@ -565,6 +673,10 @@ class Service:
             self._header, self._error = header, None
         else:
             self._header = self._frame = None
+            self._preroll.clear()
+            self._preroll_bytes = 0
+            self._preroll_reason = "cold_start"
+            self._clock_offset = self._wall_offset = None
         if error is not None:
             self._error = error
         if state == "offline":
@@ -607,8 +719,12 @@ class Service:
             recording.end.set()
         return recording
 
-    def start_recording(self, take_id=None, *, take_timestamp=None):
+    def start_recording(self, take_id=None, start_at=None, *, take_timestamp=None):
         """Reuse an audio take's id and YYYY-MM-DD_HH-MM-SS timestamp when linked."""
+        requested = time.monotonic() if start_at is None else start_at
+        requested_wall = time.time() + (requested - time.monotonic())
+        if not math.isfinite(requested) or requested > time.monotonic():
+            raise ValueError("start_at must be a finite monotonic timestamp at or before now")
         if take_timestamp is not None and not re.fullmatch(
             r"[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}", take_timestamp
         ):
@@ -625,42 +741,84 @@ class Service:
                 if error:
                     raise ValueError("Camera is not streaming: " + error)
                 header = self._header
-            if not self.expected_uuid:
-                raise ValueError("Configure the VZREC filesystem UUID before recording")
-            drive = self.drive_factory(self.expected_uuid)
-            fd = recording = None
+                self._expire_preroll_locked(time.monotonic())
+                preparing = None
+                if self._preroll and self._preroll[0][1] <= requested:
+                    preparing = dict(
+                        data=[data for data, _ in self._preroll],
+                        first=self._preroll[0][1],
+                        bytes=self._preroll_bytes,
+                        reason=None,
+                    )
+                self._preparing = preparing
             try:
-                drive.check_space(self.minimum_free_bytes)
-                stamp = take_timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
-                name = stamp + "-" + (take_id or uuid4().hex[:8]) + "-camera"
-                name += ".mp4" if self.input_format == "h264" else ".mkv"
-                fd = drive.create(name)
-                with self._lock:
-                    error = self._owner_error_locked(owner)
-                    if error:
-                        raise ValueError(error)
-                recording = _Recording(self, drive, fd, drive.path / name, header, owner)
-                with self._lock:
-                    error = self._owner_error_locked(owner)
-                    if error:
-                        raise ValueError(error)
-                    if recording.process.poll() is not None:
-                        raise OSError("Video recording muxer exited during setup")
-                    self._recording = recording
-                    recording._commit.set()
-                    return recording._status_locked()
-            except Exception:
-                if recording is not None:
-                    recording.abort()
-                if fd is not None:
-                    try:
-                        drive.discard(name, fd)
-                    finally:
-                        os.close(fd)
+                if not self.expected_uuid:
+                    raise ValueError("Configure the VZREC filesystem UUID before recording")
+                drive = self.drive_factory(self.expected_uuid)
+                fd = recording = None
+                try:
+                    drive.check_space(self.minimum_free_bytes)
+                    stamp = take_timestamp or datetime.now(timezone.utc).strftime(
+                        "%Y-%m-%d_%H-%M-%S"
+                    )
+                    name = stamp + "-" + (take_id or uuid4().hex[:8]) + "-camera"
+                    name += ".mp4" if self.input_format == "h264" else ".mkv"
+                    fd = drive.create(name)
+                    with self._lock:
+                        error = self._owner_error_locked(owner)
+                        if error:
+                            raise ValueError(error)
+                    recording = _Recording(self, drive, fd, drive.path / name, header, owner)
+                    with self._lock:
+                        error = self._owner_error_locked(owner)
+                        if error:
+                            raise ValueError(error)
+                        if recording.process.poll() is not None:
+                            raise OSError("Video recording muxer exited during setup")
+                        recording.metadata = dict(
+                            take_id=take_id,
+                            start_at=requested,
+                            start_at_wall_time=requested_wall,
+                            first_video_frame_monotonic=None,
+                            first_video_frame_wall_time=None,
+                            take_offset_ms=None,
+                            clock_mapping_method="first_cluster_arrival_minus_last_video_pts; "
+                            "Matroska TimestampScale=1ms; fixed per-owner offset; "
+                            "wall=monotonic+paired_wall_offset",
+                        )
+                        self._expire_preroll_locked(time.monotonic())
+                        if preparing is not None and preparing["reason"] is None:
+                            recording.preroll = tuple(preparing["data"])
+                            recording.pending = False
+                            self._first_frame_locked(recording, preparing["first"])
+                        elif self._preroll and self._preroll[0][1] <= requested:
+                            recording.preroll = tuple(data for data, _ in self._preroll)
+                            recording.pending = False
+                            self._first_frame_locked(recording, self._preroll[0][1])
+                        else:
+                            recording.fallback = (
+                                preparing["reason"]
+                                if preparing is not None
+                                else self._preroll_reason or "start_before_buffer"
+                            )
+                        self._recording = recording
+                        recording._commit.set()
+                        return recording._status_locked()
+                except Exception:
+                    if recording is not None:
+                        recording.abort()
+                    if fd is not None:
+                        try:
+                            drive.discard(name, fd)
+                        finally:
+                            os.close(fd)
+                            drive.close()
+                    else:
                         drive.close()
-                else:
-                    drive.close()
-                raise
+                    raise
+            finally:
+                with self._lock:
+                    self._preparing = None
 
     def stop_recording(self):
         with self._lifecycle:
@@ -674,7 +832,11 @@ class Service:
         with self._lock:
             healthy = self._owner_error_locked(self._process) is None
             recording = self._recording
+            self._expire_preroll_locked(time.monotonic())
             result = dict(
+                preroll_bytes=self._preroll_bytes,
+                preroll_available=bool(self._preroll),
+                preroll_reason=self._preroll_reason,
                 device=self.device,
                 capture_state=self._owner_state,
                 streaming=healthy,

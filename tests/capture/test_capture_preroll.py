@@ -1,0 +1,195 @@
+"""Bounded relay history and take timing without a physical camera."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import time
+
+import pytest
+
+from visualz.capture import CLUSTER, Service, video_timing
+from test_capture_service import FakeDrive, fake_ffmpeg  # noqa: F401
+
+
+def cluster(pts, *, keyframe=False, relative=0):
+    body = b"\xe7\x82" + pts.to_bytes(2, "big")
+    body += b"\xa3\x85\x81" + relative.to_bytes(2, "big", signed=True)
+    body += bytes([0x80 if keyframe else 0]) + b"x"
+    return CLUSTER + bytes([0x80 | len(body)]) + body
+
+
+def relay_service(**options):
+    service = Service(**options)
+    owner = SimpleNamespace(poll=lambda: None)
+    service._process = owner
+    service._set_owner_state_locked(owner, "online", header=b"header")
+    return service
+
+
+def test_block_timing_includes_signed_relative_pts():
+    assert video_timing(cluster(1000, relative=-33, keyframe=True)) == (0.967, 0.967, True)
+
+
+@pytest.mark.parametrize("limit", ["bytes", "time"])
+def test_caps_drop_history_and_next_keyframe_recovers(limit):
+    service = relay_service(
+        preroll_max_bytes=64 if limit == "bytes" else 4096, preroll_max_seconds=0.5
+    )
+    with service._lock:
+        assert service._preroll_reason == "cold_start"
+        service._relay_cluster_locked(cluster(0, keyframe=True), 100)
+        for n in range(1, 5):
+            service._relay_cluster_locked(
+                cluster(n * 100), 100 + n * (0.2 if limit == "time" else 0.1)
+            )
+        assert not service._preroll
+        assert service._preroll_bytes == 0
+        assert service._preroll_reason == ("byte_limit" if limit == "bytes" else "time_limit")
+        service._relay_cluster_locked(cluster(500, keyframe=True), 100.5)
+        assert len(service._preroll) == 1
+        assert service._preroll_bytes <= service.preroll_max_bytes
+        assert service._preroll_reason is None
+
+
+def test_keyframe_replaces_previous_gop_and_status_expires_idle_history():
+    service = relay_service()
+    now = time.monotonic()
+    with service._lock:
+        service._relay_cluster_locked(cluster(0, keyframe=True), now)
+        service._relay_cluster_locked(cluster(100), now + 0.1)
+        service._relay_cluster_locked(cluster(200, keyframe=True), now + 0.2)
+        assert [data for data, _ in service._preroll] == [cluster(200, keyframe=True)]
+        service._preroll[0] = (service._preroll[0][0], now - 7)
+    assert not service.status()["preroll_available"]
+    assert service.status()["preroll_reason"] == "time_limit"
+
+
+@pytest.fixture
+def manual_service(tmp_path, request):
+    executable = request.getfixturevalue("fake_ffmpeg")
+    service = relay_service(
+        ffmpeg=executable,
+        ffprobe=executable,
+        expected_uuid="fake",
+        drive_factory=lambda uuid: FakeDrive(tmp_path),
+    )
+    try:
+        yield service
+    finally:
+        service.stop_recording()
+
+
+def test_controlled_clock_offset_and_sidecar(manual_service, monkeypatch):
+    service = manual_service
+    now = time.monotonic()
+    with monkeypatch.context() as clock:
+        clock.setattr("visualz.capture.time.time", lambda: 1700000000)
+        clock.setattr("visualz.capture.time.monotonic", lambda: now)
+        with service._lock:
+            service._relay_cluster_locked(cluster(1000, keyframe=True), now - 0.6)
+            service._relay_cluster_locked(cluster(1200), now - 0.4)
+        result = service.start_recording("timed", now - 0.1)
+    assert not result["pending"]
+    assert result["first_video_frame_monotonic"] == pytest.approx(now - 0.6)
+    assert result["take_offset_ms"] == pytest.approx(500, abs=0.001)
+    stopped = service.stop_recording()
+    metadata = json.loads(Path(result["file"] + ".json").read_text())
+    for name, value in metadata.items():
+        assert value == stopped[name] == result[name]
+    assert metadata["start_at_wall_time"] == pytest.approx(1699999999.9)
+    assert metadata["first_video_frame_wall_time"] == pytest.approx(1699999999.4)
+    assert metadata["clock_mapping_method"]
+    assert stopped["error"] is None
+    assert Path(result["file"]).read_bytes() == b"header" + cluster(1000, keyframe=True) + cluster(
+        1200
+    )
+
+
+@pytest.mark.parametrize(
+    "reason", ["cold_start", "byte_limit", "time_limit", "start_before_buffer"]
+)
+def test_pending_fallback_and_first_keyframe_timing(manual_service, reason):
+    service = manual_service
+    now = time.monotonic()
+    with service._lock:
+        if reason == "start_before_buffer":
+            service._relay_cluster_locked(cluster(1000, keyframe=True), now)
+        else:
+            service._preroll_reason = reason
+    result = service.start_recording("pending", now - 0.1)
+    assert result["pending"]
+    assert result["preroll_fallback"] == reason
+    assert result["take_offset_ms"] is None
+    with service._lock:
+        service._relay_cluster_locked(cluster(2000, keyframe=True), now + 0.2)
+    result = service.stop_recording()
+    assert not result["pending"]
+    assert result["take_offset_ms"] < 0  # Fallback reports missing coverage honestly.
+    assert result["video_packets"] > 0
+    assert json.loads(Path(result["file"] + ".json").read_text())["take_offset_ms"] < 0
+
+
+def test_history_is_invalidated_on_owner_failure():
+    service = relay_service()
+    with service._lock:
+        service._relay_cluster_locked(cluster(1000, keyframe=True), time.monotonic())
+        service._fail_owner_locked(service._process, "lost input")
+        assert not service._preroll
+        assert service._clock_offset is None
+
+
+def test_start_preserves_requested_gop_across_slow_setup(manual_service):
+    service = manual_service
+    now = time.monotonic()
+    old = cluster(1000, keyframe=True)
+    following = cluster(1500, keyframe=True)
+    with service._lock:
+        service._relay_cluster_locked(old, now - 0.5)
+    factory = service.drive_factory
+
+    def create_drive(uuid):
+        drive = factory(uuid)
+        create = drive.create
+
+        def create_file(name):
+            assert service._lock.acquire(blocking=False)
+            try:
+                if not name.endswith(".json"):
+                    service._relay_cluster_locked(following, now)
+            finally:
+                service._lock.release()
+            return create(name)
+
+        drive.create = create_file
+        return drive
+
+    service.drive_factory = create_drive
+    started = service.start_recording("cross-gop", now - 0.1)
+    assert not started["pending"]
+    assert started["first_video_frame_monotonic"] == pytest.approx(now - 0.5)
+    result = service.stop_recording()
+    assert Path(result["file"]).read_bytes() == b"header" + old + following
+    assert result["error"] is None
+
+
+def test_preparing_history_also_obeys_byte_cap(manual_service):
+    service = manual_service
+    now = time.monotonic()
+    service.preroll_max_bytes = 32
+    with service._lock:
+        service._relay_cluster_locked(cluster(1000, keyframe=True), now - 0.1)
+    factory = service.drive_factory
+
+    def create_drive(uuid):
+        with service._lock:
+            service._relay_cluster_locked(cluster(1100), now)
+            assert service._preparing["reason"] == "byte_limit"
+            assert not service._preparing["data"]
+        return factory(uuid)
+
+    service.drive_factory = create_drive
+    started = service.start_recording("prepare-cap")
+    assert started["pending"]
+    assert started["preroll_fallback"] == "byte_limit"
+    assert service._preparing is None
+    service.stop_recording()
