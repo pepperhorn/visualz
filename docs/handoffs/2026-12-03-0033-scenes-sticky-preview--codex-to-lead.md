@@ -6,7 +6,7 @@
 - **Dispatch:** [0033 brief and receiver ack](2026-12-03-0033-scenes-sticky-preview--lead-to-codex.md)
 - **Branch:** orch/0033-scenes-sticky-preview
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-074afdc1-a8e1fa152d1425bb
-- **PR:** pending
+- **PR:** https://github.com/pepperhorn/visualz/pull/45
 - **Base commit:** df7dbe0
 - **Port:** 5530 (no server started)
 - **Status:** closed
