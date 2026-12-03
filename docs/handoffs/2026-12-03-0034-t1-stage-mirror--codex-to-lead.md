@@ -37,12 +37,18 @@ and the two 0034-t1 handoffs. No server, main-loop, UI, dependency, or ledger ed
 - Runtime returns an image-generation object whose monotonic `expires_at` field
   the renderer reads without acquiring the shared runtime lock. Idle swaps use
   one deadline comparison and the original swap, with no GL or queue operations.
-- Capture errors disable the hook until restart (no per-frame retries), log once,
-  and signal the worker without joining or acquiring Runtime's lock. GL resources
-  are released later on Engine.close. Explicit close also never joins the worker.
-- Worker publications carry the generation. Runtime checks it under its lock to
-  reject closed or replaced generations. The worker owns final image removal,
-  so an in-flight publication cannot resurrect the feed after worker shutdown.
+- Capture errors disable the hook until restart and enqueue worker teardown. The
+  render thread stores the exception tuple without formatting or logging it, and
+  does not acquire Runtime's lock or join the worker. The worker reports it once.
+- Explicit close retires the generation and removes its image under the same
+  Runtime lock as publication. It may wait for an in-flight publication; failure
+  disablement never takes that path. GL resources are released on Engine.close.
+- Publication retains the owner generation with its image and metadata. A
+  lock-free retirement intent immediately hides that generation from image and
+  status readers, even if an in-flight write passed its guard before retirement.
+  The worker performs final locked removal after finishing its in-flight work.
+- Non-presenting preview contexts without a callable swap are skipped before GL
+  capability checks, mirror allocation or warmup.
 
 ## Acceptance and verification
 Functional coverage: rate limit and 5 fps cap; demand start, expiry and restart;
@@ -101,6 +107,52 @@ not write `/tmp/.tX211-lock`, and the subsequent full GL run failed with
 `Attempt to retrieve context when no valid context`. The successful GL probe
 used explicit `PYOPENGL_PLATFORM=egl` and authenticated Xvfb over TCP with
 `-nolisten unix -nolock`; the default suite does not need an X server.
+
+## Fix round 2
+Review r2 on `b8feadd` reproduced publication after the in-lock generation guard,
+and capture failure blocked by a logging handler. The round-one before-guard
+publication test did not cover the first interleaving. This round adds locked
+final closure plus owner filtering for immediate, nonblocking retirement on a
+capture failure. Actual `generation.closed` changes only under Runtime's lock;
+`generation.retiring` records the render thread's lock-free retirement intent.
+
+New regressions pause publication inside Runtime immediately after its guard.
+The explicit-close case verifies that close serializes with that publication.
+The failure case deliberately allows the late internal assignment, holds the
+worker before cleanup, and verifies both public readers hide the image and its
+metadata. Tests with a blocked logging sink cover downscale and read failure;
+logging runs only on the worker and cannot delay either swap path. The preview
+regression traps both GL capability checks and Readback allocation for a context
+without swap.
+
+Round 2 code is committed separately from these return notes; see the latest
+`fix: retire mirror publications atomically and defer failure logging` commit.
+
+After orch-deslop review, the failure sentinel was moved after the fallback swap
+so no queue notification or diagnostic precedes presentation on that path. The
+blocking-handler regression also asserts presentation precedes worker logging.
+
+Final verification:
+```text
+$ .venv/bin/ruff check .
+All checks passed!
+$ TMPDIR=/dev/shm/0034-r2 .venv/bin/pytest --basetemp=/dev/shm/0034-r2/final
+676 passed, 254 skipped in 42.98s
+$ TMPDIR=/dev/shm/0034-r2 PYOPENGL_PLATFORM=egl SDL_VIDEODRIVER=offscreen DISPLAY=:offscreen .venv/bin/pytest tests/render/test_stage_mirror.py -q --basetemp=/dev/shm/0034-r2/gl-final
+15 passed, 1 warning in 0.68s
+$ git diff --check
+(no output)
+$ git diff --stat main...HEAD
+Only owned renderer, runtime, unique test and task handoff files changed.
+```
+The full default suite ran after the final code adjustment. The EGL run uses a
+real SDL offscreen GL context; its warning is pygame/pkg_resources. Browser tests
+need Playwright and remain skipped. `/dev/shm` avoids the existing /tmp quota.
+
+Current 1080p llvmpipe benchmark: first capture 8.539 ms; warm mean 1.768 ms,
+max 2.164 ms; pre-swap mean 1.573 ms and post-swap mean 0.195 ms. These are
+informational software-renderer timings, with Intel qualification still owned
+by the lead.
 
 ## Decisions made / known gotchas
 - **Pi/low profile: disabled.** GLES2 lacks core framebuffer downscale blitting.
