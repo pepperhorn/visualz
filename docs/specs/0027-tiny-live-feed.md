@@ -74,4 +74,4 @@ A webcam can be opened by only one process at a time, so these three can't be se
 
 ## Open questions
 1. **Positions:** how many saved camera positions do you want on the main screen? Default: 6.
-2. **Camera microphone:** record the Tiny's built-in microphone as a reference track? Default: yes. It helps line up video with the multitrack in an editor.
+2. ~~**Camera microphone:**~~ *Answered (human, 2026-12-03): yes, as scratch audio inside the video recording.* The Tiny mic is recorded as a reference track in the same file as the H.264 stream (G5), not as a separate audio take.
