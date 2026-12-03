@@ -121,14 +121,14 @@ id visualz
 arecord -l
 arecord -L
 v4l2-ctl --list-devices
-curl http://localhost:5211/api/stage/status
+curl http://localhost:3502/api/stage/status
 ```
 
 The service runs as `visualz`, in the `video`, `render`, `audio`, and `input`
 groups, with tty1 attached and automatic restart even on a clean exit. A crash
 retries after three seconds. It does not wait for an Internet connection.
 Avahi advertises the existing hostname; use
-`http://<hostname>.local:5211/control` or the machine's IP address. The integrated
+`http://<hostname>.local:3502/control` or the machine's IP address. The integrated
 overlay displays the address for the first 20 seconds after startup.
 
 For the hardware gate, record: OS/board, GL renderer, HDMI mode, boot-to-stage time
@@ -147,6 +147,10 @@ backing up or restoring that whole directory; preserve ownership with `sudo cp -
 The installer never copies a checkout's `data/` or changes this directory. Update
 from a separate checkout and rerun the installer; it replaces `/opt/visualz` code
 and enables the service, leaving state intact. A restart or reboot is required.
+Before making changes, the installer refuses an existing recorder configured on
+3502 or another process listening there; follow the recorder rollback guide and
+reinstall it with its original options plus `--port 5212` (or another free port),
+or free the port occupied by the other process, then retry.
 
 - Blank HDMI or DRM permission error: inspect `journalctl -u visualz -b` and
   `journalctl -k -b`. Ensure the screen is connected, tty1 is active, the service
@@ -158,7 +162,7 @@ and enables the service, leaving state intact. A restart or reboot is required.
   A device appearing in the list does not prove it supplies audio. Use headphones
   and mixer meters to verify the feed before adjusting sensitivity.
 - No `.local` URL: use `hostname -I`, check `avahi-daemon` and network isolation.
-  If UFW is active, allow TCP 5211 only from the trusted control subnet; the
+  If UFW is active, allow TCP 3502 only from the trusted control subnet; the
   installer does not change firewall policy.
 - Disable the show: `sudo systemctl disable --now visualz.service`, then
   `sudo systemctl start getty@tty1.service` to restore the console login.

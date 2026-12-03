@@ -14,7 +14,7 @@ StateDirectory=visualz
 Environment=SDL_VIDEODRIVER=kmsdrm
 Environment=PYOPENGL_PLATFORM=egl
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/usr/bin/python3 -m visualz --data-dir /var/lib/visualz/data --port 5211
+ExecStart=/usr/bin/python3 -m visualz --data-dir /var/lib/visualz/data --port 3502
 Restart=always
 RestartSec=3
 TimeoutStopSec=20

@@ -286,8 +286,8 @@ selects a checkbox. Select Done to advance each screen.
    [Verify after reboot](pi-setup.md#verify-after-reboot) for service, journal,
    group and audio checks. Confirm `systemctl show visualz.service -p User -p TTYPath`
    reports `visualz` and `/dev/tty1`.
-4. Open `http://videopc.local:5211/control` on the phone on the same trusted LAN;
-   use `http://IP_ADDRESS:5211/control` if mDNS is unavailable. The UI has no
+4. Open `http://videopc.local:3502/control` on the phone on the same trusted LAN;
+   use `http://IP_ADDRESS:3502/control` if mDNS is unavailable. The UI has no
    authentication. Confirm the Live status reports **high**, and settings use
    automatic hardware profile in System. Set the stage output dimensions to
    1920×1080 for qualification when the projector supports it, then run
@@ -360,7 +360,7 @@ Record measured results, not just pass/fail:
 - OS release, CPU (`lscpu`), RAM (`free -h`), disks (`lsblk -f`), revision installed.
 - Smoke output and GL renderer: Mesa Intel HD 530, without software rendering.
 - Projector connector, actual output mode, detected high profile, and internal
-  render resolution from `curl http://localhost:5211/api/stage/status`.
+  render resolution from `curl http://localhost:3502/api/stage/status`.
 - At 1920×1080, sample stage status during 60 seconds in **each visual mode**.
   Record fps per mode; each must hold at least 55 fps (60 fps target).
 - Time from power-on to visible stage: at most 60 s. After saving settings,
@@ -379,3 +379,7 @@ Record measured results, not just pass/fail:
 
 For blank output, audio, mDNS, state backup and recovery, use
 [State, upgrades and recovery](pi-setup.md#state-upgrades-and-recovery).
+Upgrades refuse recorder configuration or another listener on 3502 before making
+changes; move the recorder using the recording guide’s rollback and reinstall
+steps with its original options plus `--port 5212` (or another free port), or
+free the other listener’s port, then retry.

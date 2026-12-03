@@ -14,7 +14,7 @@ from visualz.camera import Worker
 from visualz.gl import Context
 from visualz.overlay import Overlay
 from visualz.render import Engine
-from visualz.server import Server
+from visualz.server import DEFAULT_PORT, Server
 from visualz.state import Store
 from visualz.schema.profiles import stage_size
 from visualz.media import register_commands
@@ -35,7 +35,7 @@ def main():
     parser.add_argument(
         "--window", action="store_true", help="Use a desktop window instead of KMS/DRM"
     )
-    parser.add_argument("--port", type=int, default=5211)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--data-dir", default="data")
     parser.add_argument("--size", type=size_arg, default=None)
     args = parser.parse_args()
