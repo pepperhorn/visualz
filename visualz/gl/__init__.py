@@ -4,7 +4,12 @@ All resources expose close(); callers own their lifetime and the current context
 Positions/UVs use a triangle strip. Texture bytes are top-to-bottom RGBA.
 """
 
+import ctypes
+import logging
 import os
+import time
+
+from visualz.schema.profiles import host_profile
 
 VERTEX = """attribute vec2 position;
 attribute vec2 texcoord;
@@ -22,6 +27,32 @@ def api():
     return GLES2
 
 
+class _DisplayMode(ctypes.Structure):
+    _fields_ = [
+        ("format", ctypes.c_uint32),
+        ("w", ctypes.c_int),
+        ("h", ctypes.c_int),
+        ("refresh_rate", ctypes.c_int),
+        ("driverdata", ctypes.c_void_p),
+    ]
+
+
+def display_refresh(pygame):
+    """Use pygame's linked SDL, never a second SDL instance from the system."""
+    try:
+        sdl = ctypes.CDLL(pygame.base.__file__)
+        get_mode = sdl.SDL_GetCurrentDisplayMode
+        get_mode.argtypes = [ctypes.c_int, ctypes.POINTER(_DisplayMode)]
+        get_mode.restype = ctypes.c_int
+        mode = _DisplayMode()
+        if get_mode(0, ctypes.byref(mode)) == 0 and mode.refresh_rate > 0:
+            return mode.refresh_rate
+    except (OSError, AttributeError):
+        pass
+    logging.getLogger(__name__).warning("Display refresh unavailable; pacing at 60 Hz")
+    return 60
+
+
 class Context:
     """Context(size=(1280,720), window=False): SDL KMS/DRM or desktop ES 2."""
 
@@ -32,6 +63,7 @@ class Context:
         import pygame
 
         self.pygame = pygame
+        self.frame_period = None
         try:
             pygame.display.init()
             pygame.display.gl_set_attribute(
@@ -43,7 +75,18 @@ class Context:
             flags = pygame.OPENGL | pygame.DOUBLEBUF
             if not window:
                 flags |= pygame.FULLSCREEN
-            pygame.display.set_mode(size, flags)
+            if host_profile() == "high":
+                try:
+                    pygame.display.set_mode(size, flags, vsync=1)
+                except pygame.error:
+                    logging.getLogger(__name__).warning(
+                        "Vsync refused; using software frame pacing"
+                    )
+                    pygame.display.set_mode(size, flags, vsync=0)
+                self.frame_period = 1 / min(60, display_refresh(pygame))
+                self.last_swap = time.monotonic()
+            else:
+                pygame.display.set_mode(size, flags)
             pygame.mouse.set_visible(window)
             self.size = size
             gl = api()
@@ -61,6 +104,12 @@ class Context:
 
     def swap(self):
         self.pygame.display.flip()
+        if self.frame_period is None:
+            return
+        remaining = self.frame_period - (time.monotonic() - self.last_swap)
+        if remaining > 0:
+            time.sleep(remaining)
+        self.last_swap = time.monotonic()
 
     def close(self):
         self.pygame.display.quit()

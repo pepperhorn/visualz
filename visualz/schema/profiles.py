@@ -2,10 +2,13 @@
 
 pi_model='pi2' selects the low profile's smaller internal target. High internal
 resolution follows output; callers still honour explicit settings dimensions and
-per-mode quality. No hardware detection or GL imports live in this data module.
+per-mode quality. Output sizing detects the host before GL is available.
 """
 
 from copy import deepcopy
+from pathlib import Path
+import platform
+import re
 
 PROFILES = {
     "low": dict(
@@ -56,8 +59,40 @@ def profile_defaults(profile="low", output=None, pi_model=None):
     return values
 
 
+def host_profile():
+    """Conservative pre-GL default; the renderer still qualifies GPU quality."""
+    return "high" if platform.machine().lower() in ("x86_64", "amd64", "i386", "i686") else "low"
+
+
+def connector_modes():
+    """Read a single connected display; leave multi-display selection to SDL."""
+    connected = []
+    for status in Path("/sys/class/drm").glob("card*-*/status"):
+        try:
+            if status.read_text().strip() == "connected":
+                connected.append((status.parent / "modes").read_text().splitlines())
+        except OSError:
+            continue
+    return connected[0] if len(connected) == 1 else []
+
+
+def output_size(modes, fallback=(1920, 1080)):
+    """Prefer progressive mode names within the output cap, then interlaced."""
+    sizes = []
+    for mode in modes:
+        match = re.fullmatch(r"(\d+)x(\d+)(i?)", mode)
+        if match:
+            width, height = map(int, match.group(1, 2))
+            if 0 < width <= 1920 and 0 < height <= 1080:
+                sizes.append((not bool(match[3]), width * height, width, height))
+    return max(sizes)[2:] if sizes else fallback
+
+
 def stage_size(settings, detected=None):
-    defaults = profile_defaults(resolve_profile(settings["hardware_profile"], detected))
+    name = resolve_profile(settings["hardware_profile"], detected or host_profile())
+    defaults = profile_defaults(name)
+    if name == "high" and "auto" in (settings["stage"]["width"], settings["stage"]["height"]):
+        defaults["output"] = output_size(connector_modes(), defaults["output"])
     stage = settings["stage"]
     return tuple(
         default if stage[key] == "auto" else stage[key]

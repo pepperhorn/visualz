@@ -69,9 +69,10 @@ def test_theme_and_palettes_are_hex_only():
         validate("settings", settings)
 
 
-def test_r2_2_profile_auto_and_full_hd_contract():
+def test_r2_2_profile_auto_and_full_hd_contract(monkeypatch):
     from visualz.schema.profiles import profile_defaults, stage_size, resolve_profile
 
+    monkeypatch.setattr("visualz.schema.profiles.connector_modes", lambda: [])
     settings = defaults()["settings"]
     assert all(value == "auto" for value in settings["stage"].values())
     assert all(value["quality"] == "auto" for value in settings["modes"].values())
