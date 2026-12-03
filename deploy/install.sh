@@ -57,7 +57,7 @@ fi
 install_packages() {
     apt-get update
     apt-get install -y python3 python3-aiohttp python3-jsonschema python3-pil \
-        python3-numpy python3-pygame python3-opengl python3-alsaaudio \
+        python3-serial python3-numpy python3-pygame python3-opengl python3-alsaaudio \
         libsdl2-2.0-0 libgles2 libegl1 libgl1-mesa-dri libgbm1 \
         ffmpeg v4l-utils alsa-utils avahi-daemon rsync
 }
@@ -68,13 +68,17 @@ configure_pi() {
 
 install_service() {
     check_install_paths /opt/visualz "$source_dir"
-    for group in video render audio input; do
+    for group in video render audio input dialout; do
         getent group "$group" >/dev/null || groupadd --system "$group"
     done
     if ! id visualz >/dev/null 2>&1; then
         useradd --system --user-group --home-dir /var/lib/visualz --shell /usr/sbin/nologin visualz
     fi
-    usermod -a -G video,render,audio,input visualz
+    usermod -a -G video,render,audio,input,dialout visualz
+    install -d -m 0755 /etc/udev/rules.d
+    install -m 0644 "$source_dir/deploy/udev/99-visualz-dmx.rules" /etc/udev/rules.d/99-visualz-dmx.rules
+    udevadm control --reload-rules
+    udevadm trigger --subsystem-match=tty
     # Stop before replacing code; leave persistent state untouched.
     systemctl stop visualz.service 2>/dev/null || true
     install -d -m 0755 /opt/visualz

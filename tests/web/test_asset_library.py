@@ -72,11 +72,11 @@ async def test_asset_thumbnails_names_and_sync(api, width, height):
 
         await row.get_by_role("button", name="Use as kaleido source", exact=True).click()
         await page.get_by_role("button", name="Look", exact=True).click()
-        await expect(page.get_by_label("Source asset", exact=True)).to_have_value(
-            json.dumps(asset["path"])
+        await expect(page.get_by_label("Source asset", exact=True)).to_have_attribute(
+            "value", json.dumps(asset["path"])
         )
         await expect(
-            page.get_by_label("Source asset", exact=True).locator("option:checked")
+            page.get_by_label("Source asset", exact=True).locator("span").last
         ).to_have_text("Other phone")
         await page.get_by_role("button", name="Assets", exact=True).click()
         page.once("dialog", lambda d: d.accept("Pictures"))
@@ -84,14 +84,14 @@ async def test_asset_thumbnails_names_and_sync(api, width, height):
         dialog = page.get_by_role("dialog")
         await dialog.get_by_role("button", name="Add item", exact=True).click()
         await expect(
-            dialog.get_by_label("Asset", exact=True).locator("option:checked")
+            dialog.get_by_label("Asset", exact=True).locator("span").last
         ).to_have_text("Other phone")
         await dialog.get_by_role("button", name="Close", exact=True).click()
         await page.get_by_role("button", name="Overlays", exact=True).click()
         await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
         await dialog.get_by_role("button", name="Add Logo", exact=True).click()
         await expect(
-            dialog.get_by_label("Asset", exact=True).locator("option:checked")
+            dialog.get_by_label("Asset", exact=True).locator("span").last
         ).to_have_text("Other phone")
         await dialog.get_by_role("button", name="Close", exact=True).click()
         await page.get_by_role("button", name="Assets", exact=True).click()
@@ -237,7 +237,7 @@ async def test_still_logo_names_are_plain_text_and_loops_stay_unpreviewed(api, a
     await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
     dialog = page.get_by_role("dialog")
     await dialog.get_by_role("button", name="Add Logo", exact=True).click()
-    await expect(dialog.get_by_label("Asset", exact=True).locator("option:checked")).to_have_text(
+    await expect(dialog.get_by_label("Asset", exact=True).locator("span").last).to_have_text(
         "#11aaccff"
     )
     assert store.get()["overlays"]["lower-third"]["logo"]["asset"] == asset["path"]

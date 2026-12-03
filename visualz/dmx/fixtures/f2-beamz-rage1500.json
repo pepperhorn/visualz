@@ -1,0 +1,80 @@
+{
+  "$schema": "../ofl-subset.schema.json",
+  "name": "BeamZ Rage 1500LED 160.715",
+  "categories": [
+    "Other"
+  ],
+  "meta": {
+    "authors": [
+      "Visualz"
+    ],
+    "createDate": "2026-12-02",
+    "lastModifyDate": "2026-12-02"
+  },
+  "verified": false,
+  "comment": "Fog requires explicit fire; never route or recall it. No numeric strobe calibration or off range documented.",
+  "links": {
+    "manual": [
+      "https://www.bax-shop.nl/downloads/products/9000-0056-1616/160712_160715_160718_manual_v1.1.pdf"
+    ]
+  },
+  "source": {
+    "title": "BeamZ Rage 1000/1500/1800 instruction manual V1.1, DMX chart p26",
+    "url": "https://www.bax-shop.nl/downloads/products/9000-0056-1616/160712_160715_160718_manual_v1.1.pdf"
+  },
+  "availableChannels": {
+    "Fog": {
+      "capability": {
+        "type": "Fog",
+        "fogOutputStart": "off",
+        "fogOutputEnd": "strong"
+      },
+      "hazard": "fog"
+    },
+    "Dimmer": {
+      "capability": {
+        "type": "Intensity"
+      }
+    },
+    "Red": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Red"
+      }
+    },
+    "Green": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Green"
+      }
+    },
+    "Blue": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Blue"
+      }
+    },
+    "Strobe": {
+      "capability": {
+        "type": "ShutterStrobe",
+        "shutterEffect": "Strobe",
+        "speedStart": "slow",
+        "speedEnd": "fast"
+      }
+    }
+  },
+  "modes": [
+    {
+      "name": "6-channel",
+      "shortName": "6ch",
+      "channels": [
+        "Fog",
+        "Dimmer",
+        "Red",
+        "Green",
+        "Blue",
+        "Strobe"
+      ]
+    }
+  ]
+}

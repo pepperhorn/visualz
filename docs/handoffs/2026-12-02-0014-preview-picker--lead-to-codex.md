@@ -7,7 +7,7 @@
 - **PR:** —
 - **Base commit:** 50c0c7f52ab8ccf4f435629df8e8f11030132659 (plus this docs commit)
 - **Port (if running a server):** 5340
-- **Status:** open
+- **Status:** closed
 
 ## Goal
 Replace the native `<select>` for palette, font, font asset, media asset and position/corner fields with one reusable popup picker. It shows a visual preview of every option (swatches, real type samples, thumbnails, position diagrams) and commits through the existing save path. Everything else stays as it is.
@@ -47,6 +47,7 @@ None. If the font route needs anything beyond a GET handler (for example new pac
 
 ---
 ## Receiver ack
+I will implement one reusable preview picker for the specified styled fields, preserve the existing save values and reconciliation, add a restricted bundled-font GET route, and verify keyboard, broadcasts, responsive layout and real font loading. I will change only the owned files, run the full suite and deslop, and return a draft PR with screenshots. No open questions.
 
 ---
 ## Return

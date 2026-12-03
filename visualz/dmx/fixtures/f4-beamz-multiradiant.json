@@ -1,0 +1,128 @@
+{
+  "$schema": "../ofl-subset.schema.json",
+  "name": "BeamZ LED MultiRadiant 153.718",
+  "categories": [
+    "Other"
+  ],
+  "meta": {
+    "authors": [
+      "Visualz"
+    ],
+    "createDate": "2026-12-02",
+    "lastModifyDate": "2026-12-02"
+  },
+  "verified": false,
+  "comment": "Manufacturer manual mirrored by Billebro. Program values 0..10 are undocumented. No strobe rate, direction or off range given.",
+  "links": {
+    "manual": [
+      "https://www.billebro.se/proddoc/PRID_9995_doc_153_718.pdf"
+    ]
+  },
+  "source": {
+    "title": "BeamZ LED MultiRadiant 5x3W RGBAW DMX instruction manual ver2, DMX chart p6",
+    "url": "https://www.billebro.se/proddoc/PRID_9995_doc_153_718.pdf"
+  },
+  "availableChannels": {
+    "Red": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Red"
+      }
+    },
+    "Green": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Green"
+      }
+    },
+    "Blue": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Blue"
+      }
+    },
+    "Amber": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "Amber"
+      }
+    },
+    "White": {
+      "capability": {
+        "type": "ColorIntensity",
+        "color": "White"
+      }
+    },
+    "Strobe": {
+      "capability": {
+        "type": "ShutterStrobe",
+        "shutterEffect": "Strobe"
+      }
+    },
+    "Rotation": {
+      "capabilities": [
+        {
+          "type": "Rotation",
+          "dmxRange": [
+            0,
+            180
+          ],
+          "comment": "Clockwise"
+        },
+        {
+          "type": "Rotation",
+          "dmxRange": [
+            181,
+            255
+          ],
+          "comment": "Counterclockwise"
+        }
+      ]
+    },
+    "Programs": {
+      "capabilities": [
+        {
+          "type": "Generic",
+          "dmxRange": [
+            0,
+            10
+          ],
+          "comment": "Undocumented"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            11,
+            200
+          ],
+          "effectName": "Auto"
+        },
+        {
+          "type": "Effect",
+          "dmxRange": [
+            201,
+            255
+          ],
+          "effectName": "Sound",
+          "soundControlled": true
+        }
+      ]
+    }
+  },
+  "modes": [
+    {
+      "name": "8-channel",
+      "shortName": "8ch",
+      "channels": [
+        "Red",
+        "Green",
+        "Blue",
+        "Amber",
+        "White",
+        "Strobe",
+        "Rotation",
+        "Programs"
+      ]
+    }
+  ]
+}

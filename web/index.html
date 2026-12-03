@@ -709,6 +709,130 @@
         border: 1px solid var(--accent);
         white-space: pre-wrap;
       }
+
+      .preview-trigger,
+      .picker-option {
+        display: flex;
+        align-items: center;
+        gap: 0.7rem;
+        text-align: left;
+        min-height: 44px;
+        width: 100%;
+      }
+      .preview-trigger > span:last-child,
+      .picker-option > span:last-child {
+        overflow-wrap: anywhere;
+        min-width: 0;
+      }
+      html.picker-open,
+      body.picker-open {
+        overflow: hidden;
+        overscroll-behavior: none;
+      }
+      body.picker-open {
+        position: fixed;
+        width: 100%;
+      }
+      .picker-popup {
+        position: fixed;
+        margin: 0;
+        padding: 1rem;
+        width: min(420px, calc(100vw - 24px));
+        max-height: min(620px, calc(100dvh - 24px));
+        box-sizing: border-box;
+        overflow: hidden;
+        border: 1px solid var(--muted);
+        border-radius: 14px;
+        background: #171d29;
+        color: #f4f6fb;
+      }
+      .picker-popup[open] {
+        display: flex;
+        flex-direction: column;
+      }
+      .picker-popup::backdrop {
+        background: #0005;
+      }
+      .picker-header {
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+      }
+      .picker-popup input {
+        flex-shrink: 0;
+        width: 100%;
+        box-sizing: border-box;
+        margin: 0.5rem 0;
+      }
+      .picker-list {
+        overscroll-behavior: contain;
+        touch-action: pan-y;
+        overflow: auto;
+        min-height: 0;
+        display: grid;
+        gap: 0.4rem;
+      }
+      .picker-option[aria-selected="true"] {
+        box-shadow: inset 0 0 0 2px #6ee7db;
+      }
+      .picker-option:focus-visible {
+        outline: 3px solid #fff;
+        outline-offset: -6px;
+      }
+      .picker-option[aria-selected="true"]::after {
+        content: "";
+        width: 8px;
+        height: 8px;
+        flex-shrink: 0;
+        border-radius: 50%;
+        background: #6ee7db;
+        margin-left: auto;
+      }
+      .picker-sample {
+        display: inline-flex;
+        flex: 0 0 80px;
+        max-width: 110px;
+        min-height: 32px;
+        align-items: center;
+        gap: 2px;
+        overflow: hidden;
+      }
+      .picker-swatch {
+        flex: 1;
+        height: 26px;
+        border: 1px solid #ffffff40;
+      }
+      .picker-image {
+        width: 64px;
+        height: 40px;
+        object-fit: contain;
+      }
+      .picker-screen {
+        width: 60px;
+        height: 34px;
+        border: 1px solid #a5afbe;
+        position: relative;
+        flex: 0 0 60px;
+      }
+      .picker-screen i {
+        position: absolute;
+        width: 12px;
+        height: 7px;
+        background: #6ee7db;
+      }
+      .picker-font {
+        font-size: 18px;
+      }
+      @media (max-width: 600px) {
+        .picker-popup {
+          inset: auto 0 0 !important;
+          width: 100%;
+          max-height: 80dvh;
+          border-radius: 18px 18px 0 0;
+        }
+      }
     </style>
   </head>
   <body>
@@ -1119,6 +1243,19 @@
           }
           return null;
         }
+        function matchesAuthored(value, authored) {
+          const current = at(value, authored.path);
+          if (same(current, authored.value)) return true;
+          if (!authored.field || !at(current, authored.field.slice(0, -1)))
+            return false;
+          // A picker may replace its chosen field, but no other row content.
+          return same(
+            updateAt(current, authored.field, () =>
+              at(authored.value, authored.field),
+            ),
+            authored.value,
+          );
+        }
         let saveTail = Promise.resolve(),
           saveFailed = false;
         const at = (value, path) => path.reduce((v, key) => v?.[key], value);
@@ -1288,7 +1425,7 @@
               throw Error("Scene or connection changed. Review and try again.");
           };
           guard?.(state);
-          if (authored && !same(at(state, authored.path), authored.value)) {
+          if (authored && !matchesAuthored(state, authored)) {
             saveFailed = true;
             project();
             queueMicrotask(render);
@@ -1330,7 +1467,7 @@
               guard?.(latest);
               if (
                 job.authored &&
-                !same(at(latest, job.authored.path), job.authored.value)
+                !matchesAuthored(latest, job.authored)
               )
                 throw Error(
                   "The array changed before this edit could save. Review the rows and try again.",
@@ -1528,6 +1665,7 @@
             for (const attr of [...node.attributes])
               if (current.getAttribute(attr.name) !== attr.value)
                 current.setAttribute(attr.name, attr.value);
+            current.pickerConfig = node.pickerConfig;
             current.onclick = node.onclick;
             current.onchange = node.onchange;
             current.oninput = node.oninput;
@@ -1680,6 +1818,414 @@
           );
           return asset ? asset.display_name || asset.name : String(value);
         }
+
+        const bundledFonts = {
+          shrikhand: "Shrikhand-Regular.ttf",
+          monoton: "Monoton-Regular.ttf",
+          bebasneue: "BebasNeue-Regular.ttf",
+          rubikmonoone: "RubikMonoOne-Regular.ttf",
+          poppins: "Poppins-Regular.ttf",
+          anton: "Anton-Regular.ttf",
+          spacegrotesk: "SpaceGrotesk[wght].ttf",
+          pressstart2p: "PressStart2P-Regular.ttf",
+          bungeeshade: "BungeeShade-Regular.ttf",
+          spacemono: "SpaceMono-Regular.ttf",
+          bungee: "Bungee-Regular.ttf",
+          silkscreen: "Silkscreen-Regular.ttf",
+          archivoblack: "ArchivoBlack-Regular.ttf",
+          righteous: "Righteous-Regular.ttf",
+          pixelifysans: "PixelifySans[wght].ttf",
+          vt323: "VT323-Regular.ttf",
+          inter: "Inter[opsz,wght].ttf",
+        };
+        const loadedPickerFonts = new Map();
+        let picker = null;
+        function styledChoice(path) {
+          return (
+            ["palette", "font", "font_asset", "asset", "source_asset"].includes(
+              path.at(-1),
+            ) ||
+            (path.includes("texts") && path.at(-1) === "position") ||
+            (path.includes("logo") && path.at(-1) === "corner")
+          );
+        }
+        function pickerPreview(path, value, loadFont = true) {
+          const preview = el("span", undefined, "picker-sample");
+          preview.setAttribute("aria-hidden", "true");
+          const key = path.at(-1);
+          if (value == null) return preview;
+          if (key === "palette") {
+            for (const colour of state.settings.palettes[value] || []) {
+              const swatch = el("span", undefined, "picker-swatch");
+              swatch.style.backgroundColor = colour;
+              preview.append(swatch);
+            }
+          } else if (key === "font" || key === "font_asset") {
+            preview.classList.add("picker-font");
+            const folder = String(value)
+              .toLowerCase()
+              .replace(/[^a-z0-9]/g, "");
+            const url =
+              key === "font_asset"
+                ? "/" + value.split("/").map(encodeURIComponent).join("/")
+                : bundledFonts[folder]
+                  ? "/fonts/" +
+                    folder +
+                    "/" +
+                    encodeURIComponent(bundledFonts[folder])
+                  : null;
+            if (url) {
+              if (loadFont && !loadedPickerFonts.has(url)) {
+                const family = "PickerFont" + loadedPickerFonts.size;
+                const face = new FontFace(family, `url("${url}")`);
+                const entry = { family, loaded: false };
+                loadedPickerFonts.set(url, entry);
+                face
+                  .load()
+                  .then((font) => {
+                    document.fonts.add(font);
+                    entry.loaded = true;
+                    for (const node of document.querySelectorAll(
+                      "[data-picker-font]",
+                    ))
+                      if (node.dataset.pickerFont === url) {
+                        node.style.fontFamily = family;
+                        node.title = value;
+                        if (node.classList.contains("picker-font"))
+                          node.textContent = "Visualz 123";
+                      }
+                  })
+                  .catch(() => {
+                    entry.failed = true;
+                    for (const node of document.querySelectorAll(
+                      "[data-picker-font]",
+                    ))
+                      if (node.dataset.pickerFont === url) {
+                        node.title = "System fallback (font unavailable)";
+                        if (node.classList.contains("picker-font"))
+                          node.textContent = "Font unavailable";
+                      }
+                  });
+              }
+              const entry = loadedPickerFonts.get(url);
+              preview.dataset.pickerFont = url;
+              if (entry?.loaded) preview.style.fontFamily = entry.family;
+              preview.textContent = entry?.loaded
+                ? "Visualz 123"
+                : entry?.failed
+                  ? "Font unavailable"
+                  : "Loading font…";
+              preview.title = entry?.loaded
+                ? value
+                : "System fallback (font loading or unavailable)";
+            } else preview.textContent = "Font unavailable";
+          } else if (key === "position" || key === "corner") {
+            preview.className = "picker-screen";
+            const mark = el("i");
+            mark.style.left = value.includes("right")
+              ? "75%"
+              : value.includes("left")
+                ? "5%"
+                : "40%";
+            mark.style.top = value.includes("top")
+              ? "10%"
+              : value === "centre"
+                ? "40%"
+                : "70%";
+            if (value === "lower-third") {
+              mark.style.width = "80%";
+              mark.style.left = "10%";
+            }
+            preview.append(mark);
+          } else {
+            const asset = Object.values(state.assets).find(
+              (a) => a.path === value,
+            );
+            if (
+              asset &&
+              (asset.kind === "image" || asset.kind === "logo") &&
+              /\.(png|jpe?g|webp)$/i.test(asset.path)
+            ) {
+              if (missingThumbnails.has(asset.path))
+                preview.textContent = "No preview";
+              else {
+                const image = el("img", undefined, "picker-image");
+                image.loading = "lazy";
+                image.alt = "";
+                image.dataset.thumbnail = asset.path;
+                image.src =
+                  "/" + asset.path.split("/").map(encodeURIComponent).join("/");
+                preview.append(image);
+              }
+            } else preview.textContent = asset?.kind || "—";
+          }
+          return preview;
+        }
+        function loadPickerTriggers(parent) {
+          for (const trigger of parent.querySelectorAll(".preview-trigger")) {
+            const path = trigger.pickerConfig.path;
+            if (["font", "font_asset"].includes(path.at(-1)))
+              trigger.firstChild.replaceWith(
+                pickerPreview(path, at(state, path)),
+              );
+          }
+        }
+        function pickerLabel(path, value) {
+          return value === null ? "None / automatic" : choiceLabel(path, value);
+        }
+        function closePicker(restore = true) {
+          if (!picker) return;
+          const { popup, trigger, parent, observer, scroll } = picker;
+          picker = null;
+          observer.disconnect();
+          document.documentElement.classList.remove("picker-open");
+          document.body.classList.remove("picker-open");
+          document.body.style.top = scroll.top;
+          document.body.style.left = scroll.left;
+          window.scrollTo(scroll.x, scroll.y);
+          if (parent) parent.style.overflow = scroll.parentOverflow;
+          popup.close();
+          popup.remove();
+          trigger.setAttribute("aria-expanded", "false");
+          if (restore) {
+            if (
+              trigger.isConnected && !trigger.disabled && (!parent || parent.open)
+            )
+              trigger.focus();
+            else focusPickerFallback(parent);
+          }
+        }
+        function focusPickerFallback(parent) {
+          const targets =
+            parent?.isConnected && parent.open
+              ? [...parent.querySelectorAll("button:not(:disabled)")]
+              : [
+                  $("nav").querySelector('button[aria-pressed="true"]'),
+                  $("more").querySelector("summary"),
+                  ...$("nav").querySelectorAll("button:not(:disabled)"),
+                ];
+          for (const target of targets) {
+            target?.focus();
+            if (target && document.activeElement === target) return;
+          }
+        }
+        function clampPicker() {
+          if (!picker?.popup.open) return;
+          const { popup, trigger } = picker;
+          const rect = trigger.getBoundingClientRect();
+          const bounds = popup.getBoundingClientRect();
+          popup.style.left =
+            Math.max(12, Math.min(rect.left, innerWidth - bounds.width - 12)) +
+            "px";
+          popup.style.top =
+            Math.max(12, Math.min(rect.bottom + 4, innerHeight - bounds.height - 12)) +
+            "px";
+        }
+        window.addEventListener("resize", clampPicker);
+        window.visualViewport?.addEventListener("resize", clampPicker);
+        function refreshPicker() {
+          if (!picker) return;
+          const { trigger, list, filter } = picker;
+          if (
+            !trigger.isConnected || trigger.disabled ||
+            (picker.parent && !picker.parent.open) ||
+            !documentExists(state, trigger.pickerConfig.path)
+          ) {
+            closePicker();
+            return;
+          }
+          if (
+            picker.authored.array && !matchesAuthored(state, picker.authored.array)
+          ) {
+            const parent = picker.parent;
+            closePicker(false);
+            focusPickerFallback(parent);
+            return;
+          }
+          const focusedKey = list.contains(document.activeElement)
+            ? document.activeElement.closest('[role="option"]')?.dataset.key
+            : undefined;
+          const config = trigger.pickerConfig;
+          const current = at(state, config.path);
+          const availableValues = config.options();
+          if (availableValues.length > 8) filter.hidden = false;
+          const options = [...availableValues];
+          if (!options.includes(current)) options.push(current);
+          const fresh = el("div");
+          for (const value of options) {
+            const available = availableValues.includes(value);
+            const name =
+              pickerLabel(config.path, value) +
+              (available ? "" : " (unavailable)");
+            if (!name.toLowerCase().includes(filter.value.toLowerCase()))
+              continue;
+            const option = el("button", undefined, "picker-option");
+            option.type = "button";
+            option.dataset.key = JSON.stringify(value);
+            option.setAttribute("role", "option");
+            option.setAttribute("aria-label", name);
+            option.setAttribute("aria-selected", String(value === current));
+            option.disabled = !available;
+            option.tabIndex = value === current ? 0 : -1;
+            const preview = pickerPreview(config.path, value);
+            const caption = el("span", name);
+            if (
+              ["font", "font_asset"].includes(config.path.at(-1)) &&
+              preview.dataset.pickerFont
+            ) {
+              caption.dataset.pickerFont = preview.dataset.pickerFont;
+              caption.style.fontFamily = preview.style.fontFamily;
+            }
+            option.append(preview, caption);
+            option.onclick = run(() => {
+              const authored = picker.authored;
+              closePicker();
+              drafts.set(trigger, authored);
+              return config.save(value, trigger);
+            });
+            fresh.append(option);
+          }
+          if (!fresh.children.length)
+            fresh.append(el("p", "No matching options"));
+          reconcile(list, fresh);
+          const enabled = [
+            ...list.querySelectorAll('[role="option"]:not(:disabled)'),
+          ];
+          if (focusedKey !== undefined) {
+            const target =
+              enabled.find((node) => node.dataset.key === focusedKey) ||
+              enabled.find((node) => node.getAttribute("aria-selected") === "true") ||
+              enabled[0];
+            for (const node of enabled) node.tabIndex = node === target ? 0 : -1;
+            (
+              target ||
+              (filter.hidden ? picker.popup.querySelector("button") : filter)
+            ).focus();
+          } else if (!enabled.some((n) => n.tabIndex === 0) && enabled.length)
+            enabled[0].tabIndex = 0;
+          clampPicker();
+        }
+        function openPicker(trigger) {
+          closePicker(false);
+          const config = trigger.pickerConfig;
+          const popup = el("dialog", undefined, "picker-popup");
+          popup.setAttribute(
+            "aria-label",
+            label(config.path.at(-1)) + " choices",
+          );
+          const header = el("div", undefined, "picker-header");
+          header.append(
+            el("strong", label(config.path.at(-1))),
+            button("Close choices", () => closePicker()),
+          );
+          const filter = el("input");
+          filter.type = "search";
+          filter.placeholder = "Filter choices";
+          filter.setAttribute("aria-label", "Filter choices");
+          filter.hidden = config.options().length <= 8;
+          const list = el("div", undefined, "picker-list");
+          list.id = "preview-choice-list";
+          list.setAttribute("role", "listbox");
+          list.setAttribute(
+            "aria-label",
+            label(config.path.at(-1)) + " choices",
+          );
+          popup.append(header, filter, list);
+          const parent = trigger.closest("dialog");
+          const array = arrayContext(config.path);
+          if (array) array.field = config.path.slice(array.path.length);
+          const scroll = {
+            x: window.scrollX,
+            y: window.scrollY,
+            top: document.body.style.top,
+            left: document.body.style.left,
+            parentOverflow: parent?.style.overflow,
+          };
+          const observer = new ResizeObserver(clampPicker);
+          picker = {
+            trigger,
+            parent,
+            observer,
+            scroll,
+            popup,
+            list,
+            filter,
+            authored: {
+              path: [...config.path],
+              array,
+            },
+          };
+          document.documentElement.classList.add("picker-open");
+          document.body.classList.add("picker-open");
+          document.body.style.top = -scroll.y + "px";
+          document.body.style.left = -scroll.x + "px";
+          if (parent) parent.style.overflow = "hidden";
+          document.body.append(popup);
+          trigger.setAttribute("aria-expanded", "true");
+          filter.oninput = refreshPicker;
+          popup.oncancel = (event) => {
+            event.preventDefault();
+            closePicker();
+          };
+          popup.onclick = (event) => {
+            const rect = popup.getBoundingClientRect();
+            if (
+              event.target === popup &&
+              (event.clientX < rect.left ||
+                event.clientX > rect.right ||
+                event.clientY < rect.top ||
+                event.clientY > rect.bottom)
+            )
+              closePicker();
+          };
+          popup.addEventListener(
+            "keydown",
+            (event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                closePicker();
+              }
+            },
+            true,
+          );
+          popup.onkeydown = (event) => {
+            const options = [
+              ...list.querySelectorAll('[role="option"]:not(:disabled)'),
+            ];
+            if (
+              !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key) ||
+              !options.length
+            )
+              return;
+            if (event.target === filter && ["Home", "End"].includes(event.key))
+              return;
+            event.preventDefault();
+            const index = options.indexOf(document.activeElement);
+            const next =
+              event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? options.length - 1
+                  : (index +
+                      (event.key === "ArrowDown" ? 1 : -1) +
+                      options.length) %
+                    options.length;
+            options.forEach((node, i) => (node.tabIndex = i === next ? 0 : -1));
+            options[next].focus();
+          };
+          refreshPicker();
+          popup.showModal();
+          observer.observe(popup);
+          clampPicker();
+          const selected = list.querySelector('[aria-selected="true"]');
+          selected?.scrollIntoView({ block: "nearest" });
+          (filter.hidden
+            ? selected || list.querySelector("button:not(:disabled)")
+            : filter
+          )?.focus();
+        }
+
         function formSeed(schema, field) {
           const value = seed(schema);
           const fill = (value, s) => {
@@ -1939,7 +2485,41 @@
                   };
             return edit(authoredPath, () => value, false, authored, guard);
           };
-          if (audioChannel || opts?.length) {
+          if (
+            styledChoice(path) &&
+            (opts ||
+              ["asset", "source_asset", "font_asset"].includes(path.at(-1)))
+          ) {
+            input = el("button", undefined, "preview-trigger");
+            input.type = "button";
+            input.value = JSON.stringify(value);
+            input.pickerConfig = {
+              path,
+              options: () => [
+                ...(actual.enum || choices(path, at(state, path)) || []),
+              ],
+              save,
+            };
+            input.setAttribute("aria-haspopup", "listbox");
+            input.setAttribute(
+              "aria-expanded",
+              String(
+                picker?.trigger?.pickerConfig?.path.join("/") ===
+                  path.join("/"),
+              ),
+            );
+            input.setAttribute("aria-controls", "preview-choice-list");
+            input.setAttribute("aria-description", pickerLabel(path, value));
+            const available = input.pickerConfig.options().includes(value);
+            input.append(
+              pickerPreview(path, value, false),
+              el(
+                "span",
+                pickerLabel(path, value) + (available ? "" : " (unavailable)"),
+              ),
+            );
+            input.onclick = (event) => openPicker(event.currentTarget);
+          } else if (audioChannel || opts?.length) {
             input = el("select");
             const options = [...opts];
             if (!options.includes(value)) options.push(value);
@@ -2695,6 +3275,8 @@
           }
           reconcile($("main"), root);
           if (editing) syncEditor();
+          loadPickerTriggers($("main"));
+          refreshPicker();
         }
         function requireConnected() {
           if (!connected)
@@ -3441,8 +4023,11 @@
           const { collection, id } = editing,
             value = state[collection][id];
           if (!value) {
+            const childOpen = picker?.parent === $("editor");
+            if (childOpen) closePicker(false);
             $("editor").close();
             editing = null;
+            if (childOpen) focusPickerFallback();
             return;
           }
           const revision = JSON.stringify([
@@ -3467,6 +4052,7 @@
             inputField(schemas[names[collection]], value, [collection, id]),
           );
           reconcile(fields, freshFields);
+          loadPickerTriggers(fields);
           const tools = el("div");
           if (collection === "overlays") {
             const img = el("img", undefined, "preview");
@@ -3619,6 +4205,7 @@
           );
         $("close-editor").onclick = () => $("editor").close();
         $("editor").onclose = () => {
+          if (picker?.parent === $("editor")) closePicker();
           editing = null;
         };
         window.addEventListener("pagehide", () => {

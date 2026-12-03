@@ -83,7 +83,7 @@ Quantities and the exact DMX modes are recorded at patch time. The catalogue mus
 - [ ] AC10 — `ruff check . && pytest` pass. A hardware check on the 7040 with real fixtures is recorded.
 
 ## Decisions (human, 2026-12-02)
-1. **Interface:** a DMXking single-universe USB interface on a cable (confirmed DMXking brand, 2026-12-02). DMXking interfaces speak the Enttec DMX USB Pro protocol and make the timing on board, so **Pro is the expected backend**. Open DMX support stays as a detected fallback for other dongles. Isolation advice: use an inline opto-splitter for long runs unless the model is an isolated PRO.
+1. **Interface:** a DMXking single-universe USB interface on a cable (confirmed DMXking brand, 2026-12-02). DMXking interfaces speak the Enttec DMX USB Pro protocol and make the timing on board, so **Pro is the expected backend**. Open DMX support stays as a detected fallback for other dongles. Isolation advice: use an inline opto-splitter for long runs unless the model is an isolated PRO. *Model confirmed 2026-12-03: DMXking USB DMX micro (ultraDMX Micro class: Pro protocol, not isolated). Use an inline opto-splitter on long runs.*
 2. **Smoke machine:** controlled from Visualz with the Safety rules (hold-to-fire or timed bursts, 5 s max, 30 s cooldown by default, never from routes, looks, chases or palettes).
 3. **Strobe cap:** 3 Hz by default, raised only deliberately in Settings.
 

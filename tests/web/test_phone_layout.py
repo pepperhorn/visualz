@@ -103,7 +103,8 @@ async def test_look_exact_entry_scene_recall_and_sync(api, screen):
     await halftone.click()
     await expect(halftone).to_have_attribute("aria-pressed", "true")
     await page.get_by_role("button", name="Live", exact=True).click()
-    await page.get_by_label("Palette", exact=True).select_option('"sunset"')
+    await page.get_by_label("Palette", exact=True).click()
+    await page.get_by_role("option", name="sunset", exact=True).click()
     await expect(page.locator(".palette-preview span")).to_have_count(4)
     assert (
         await page.locator(".palette-preview span").nth(2).get_attribute("aria-label") == "#ff6a3d"
@@ -567,19 +568,22 @@ async def test_live_palette_selection_persistence_and_advanced_editor(api, scree
     palette = await page.locator(".live-palette").bounding_box()
     slides = await page.locator("#live-slides").bounding_box()
     assert modes["y"] < palette["y"] < slides["y"]
-    await expect(picker.locator("option")).to_have_count(15)
+    await picker.click()
+    await expect(page.locator(".picker-popup").get_by_role("option")).to_have_count(15)
+    await page.keyboard.press("Escape")
     assert (await picker.bounding_box())["height"] >= 44
     async with page.expect_response(
         lambda r: r.request.method == "PATCH" and r.url.endswith("/api/state")
     ) as response:
-        await picker.select_option('"Northern Lights"')
+        await picker.click()
+        await page.get_by_role("option", name="Northern Lights", exact=True).click()
     assert (await response.value).status == 200
     await expect(page.locator("#save-status")).to_have_text("Changes saved")
     assert api[1].get()["settings"]["look"]["palette"] == "Northern Lights"
     api[1].flush()
     await page.reload()
     await page.get_by_text("● Connected", exact=True).wait_for()
-    await expect(picker).to_have_value('"Northern Lights"')
+    await expect(picker).to_have_attribute("value", '"Northern Lights"')
     swatches = page.locator(".palette-preview span")
     await expect(swatches).to_have_count(4)
     assert [await s.get_attribute("aria-label") for s in await swatches.all()] == (
