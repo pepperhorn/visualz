@@ -567,6 +567,80 @@
         background: #080a10;
         border-radius: 6px;
       }
+      #scene-builder .scene-controls,
+      #scene-builder .scene-controls .card,
+      #scene-builder fieldset {
+        background: transparent;
+        border: 0;
+        border-radius: 0;
+        padding: 12px 0;
+        margin-bottom: 12px;
+      }
+      #scene-builder .scene-controls .card,
+      #scene-builder fieldset {
+        border-top: 1px solid var(--line);
+      }
+      #scene-builder .scene-main-fields,
+      #scene-builder .scene-object-fields > fieldset {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+      }
+      #scene-builder .scene-main-fields > .scene-object-fields,
+      #scene-builder .scene-object-fields > fieldset > .scene-object-fields,
+      #scene-builder .scene-object-fields > fieldset > .scene-array-fields {
+        grid-column: 1 / -1;
+      }
+      #scene-builder.sliders .fractional-control > label:nth-of-type(1),
+      #scene-builder.numbers .fractional-control > label:nth-of-type(2) {
+        display: none;
+      }
+      @media (min-width: 900px) {
+        #scene-builder .scene-main-fields,
+        #scene-builder .scene-object-fields > fieldset {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+      .scene-preview {
+        --scene-preview-cap: 55dvh;
+        position: sticky;
+        top: var(--control-top, 150px);
+        z-index: 1;
+        max-height: var(--scene-preview-cap);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px;
+      }
+      .scene-preview-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .scene-preview-heading h2 {
+        font-size: 16px;
+        margin: 0;
+      }
+      #scene-preview-body {
+        min-height: 0;
+        overflow: auto;
+      }
+      #scene-preview-body .row {
+        margin-bottom: 8px;
+      }
+      #scene-preview-body input {
+        width: 90px;
+      }
+      #scene-preview-body .preview {
+        display: block;
+        max-height: calc(var(--scene-preview-cap) - 140px);
+      }
+      @media (max-width: 600px) {
+        .scene-preview {
+          --scene-preview-cap: 40dvh;
+        }
+      }
       .slide button {
         width: 100%;
       }
@@ -1108,6 +1182,12 @@
           liveSceneDocument = null,
           liveSceneInvalid = false,
           liveSelectionSequence = 0;
+        let sceneNumberInputs = false;
+        let scenePreviewShown = true;
+        try {
+          scenePreviewShown =
+            localStorage.getItem("scene-preview-shown") !== "false";
+        } catch {}
         function dismissNotice() {
           clearTimeout(noticeTimer);
           noticeSource = undefined;
@@ -2314,6 +2394,8 @@
             ["left_channel", "right_channel"].includes(path[2]);
           const set = (value) => setField(path, value);
           if (type === "object" && actual.properties) {
+            if (path[0] === "scene_draft")
+              wrap.classList.add("scene-object-fields");
             const box = el("fieldset");
             box.append(el("legend", label(path.at(-1))));
             if (value === null)
@@ -2348,6 +2430,8 @@
             return wrap;
           }
           if (type === "array") {
+            if (path[0] === "scene_draft")
+              wrap.classList.add("scene-array-fields");
             const box = el("fieldset");
             box.append(el("legend", label(path.at(-1))));
             value.forEach((item, i) => {
@@ -2643,7 +2727,7 @@
             );
           if (
             input.type === "number" &&
-            type === "number" &&
+            (type === "number" || (path[0] === "scene_draft" && type === "integer")) &&
             Number.isFinite(actual.minimum) &&
             Number.isFinite(actual.maximum)
           ) {
@@ -2696,7 +2780,7 @@
             slider.max = gain ? 500 : actual.maximum;
             slider.setAttribute("aria-valuemin", String(actual.minimum));
             slider.setAttribute("aria-valuemax", String(actual.maximum));
-            slider.step = gain
+            slider.step = gain || type === "integer"
               ? 1
               : actual.maximum - actual.minimum <= 10
                 ? 0.01
@@ -2716,6 +2800,8 @@
               group.querySelector("output").textContent =
                 v + unit + (gain && v === 1 ? " (unity)" : "");
             };
+            if (path[0] === "scene_draft")
+              sliderLabel.append(el("span", label(key)));
             sliderLabel.append(output, slider);
             wrap.append(sliderLabel);
             display(input, value);
@@ -3512,10 +3598,12 @@
         function scheduleScenePreview() {
           scenePreviewDirty = true;
           clearTimeout(scenePreviewTimer);
-          scenePreviewTimer = setTimeout(pumpScenePreview, 350);
+          if (scenePreviewShown)
+            scenePreviewTimer = setTimeout(pumpScenePreview, 350);
         }
         async function pumpScenePreview() {
           if (
+            !scenePreviewShown ||
             scenePreviewRunning ||
             !scenePreviewDirty ||
             !sceneDraft ||
@@ -3562,7 +3650,7 @@
               notify("Scene preview: " + error.message, true);
           } finally {
             scenePreviewRunning = false;
-            if (scenePreviewDirty)
+            if (scenePreviewShown && scenePreviewDirty)
               scenePreviewTimer = setTimeout(pumpScenePreview, 700);
           }
         }
@@ -3669,8 +3757,13 @@
           if (layers.length) return setField(["scene_draft", "layers"], layers);
         }
         function sceneBuilder(root) {
-          const c = card("Scene draft", root);
-          c.id = "scene-builder";
+          const builder = el("section");
+          builder.id = "scene-builder";
+          builder.className = sceneNumberInputs ? "numbers" : "sliders";
+          root.append(builder);
+          scenePreview(builder);
+          const c = card("Scene draft", builder);
+          c.classList.add("scene-controls");
           c.append(
             el(
               "p",
@@ -3703,6 +3796,12 @@
             }),
           );
           row.firstChild.disabled = sceneSaving;
+          const inputMode = button(sceneNumberInputs ? "Use sliders" : "Use number inputs", () => {
+            sceneNumberInputs = !sceneNumberInputs;
+            render();
+          });
+          inputMode.setAttribute("aria-pressed", String(sceneNumberInputs));
+          row.append(inputMode);
           c.append(
             row,
             el(
@@ -3725,8 +3824,10 @@
               button("Reload saved scene", () => loadScene(sceneDraft.id)),
             );
           }
+          const fields = el("div", undefined, "scene-main-fields");
+          c.append(fields);
           for (const key of ["name", "mode", "look"])
-            c.append(
+            fields.append(
               inputField(schemas.scene.properties[key], sceneDraft[key], [
                 "scene_draft",
                 key,
@@ -3886,8 +3987,35 @@
             box.append(controls);
             stack.append(box);
           });
-          const preview = card("Composite preview", c),
-            elapsed = el("input");
+        }
+
+        function scenePreview(c) {
+          const preview = el("section", undefined, "card scene-preview"),
+            heading = el("div", undefined, "scene-preview-heading"),
+            body = el("div"),
+            controls = el("div", undefined, "row"),
+            elapsed = el("input"),
+            toggle = button(scenePreviewShown ? "Hide" : "Show", () => {
+              scenePreviewShown = !scenePreviewShown;
+              try {
+                localStorage.setItem(
+                  "scene-preview-shown",
+                  String(scenePreviewShown),
+                );
+              } catch {}
+              clearTimeout(scenePreviewTimer);
+              if (scenePreviewShown) scheduleScenePreview();
+              render();
+            });
+          preview.id = "scene-preview";
+          toggle.id = "scene-preview-toggle";
+          toggle.setAttribute("aria-expanded", String(scenePreviewShown));
+          toggle.setAttribute("aria-controls", "scene-preview-body");
+          heading.append(el("h2", "Composite preview"), toggle);
+          body.id = "scene-preview-body";
+          body.hidden = !scenePreviewShown;
+          preview.append(heading, body);
+          c.prepend(preview);
           elapsed.type = "number";
           elapsed.min = 0;
           elapsed.max = 86400;
@@ -3903,22 +4031,21 @@
             sceneRevision++;
             scheduleScenePreview();
           };
-          preview.append(
-            el(
-              "p",
-              "Preview the draft at a chosen time after recall. Audio and camera are excluded.",
-            ),
+          controls.title =
+            "Preview the draft at a chosen time after recall. Audio and camera are excluded.";
+          controls.append(
             elapsed,
             button("Refresh scene preview", () => {
               sceneRevision++;
               scheduleScenePreview();
             }),
           );
+          body.append(controls);
           if (scenePreviewURL) {
             const img = el("img", undefined, "preview");
             img.alt = "Unsaved scene composite preview";
             img.src = scenePreviewURL;
-            preview.append(img);
+            body.append(img);
           }
         }
 

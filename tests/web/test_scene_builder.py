@@ -53,6 +53,7 @@ async def test_draft_layers_templates_preview_save_and_recall(api, scene_pages):
     first, second = scene_pages
     library = deepcopy(store.get()["overlays"])
     c = await new_draft(first)
+    await c.get_by_role("button", name="Use number inputs", exact=True).click()
     assert not store.get()["scenes"]
     await c.get_by_label("Scene background", exact=True).select_option("solid")
     await c.get_by_label("Colour", exact=True).fill("#135724")

@@ -48,3 +48,6 @@ git diff --stat main...HEAD
 
 ## Receiver ack
 I will move the composite preview before the scene controls, keep it sticky with capped phone/desktop sizing, and add an accessible Show/Hide button with local device persistence. Hidden previews will stop scheduling requests; showing refreshes once. I own only Scene builder CSS/layout and its preview visibility gates in web/index.html, tests/web/test_scene_sticky_preview.py, and these 0033 handoffs. I will preserve the existing request/revision/object URL behavior and stay out of PR #41's Live area. No open questions.
+
+## Scope update from the human (2026-12-03)
+The human also requested consolidating stacked cards, showing either sliders or numerical entries (sliders by default), and two columns on desktop. This authorizes Scene-specific field presentation changes in the existing owned web/index.html and browser test. Generic form behavior outside Scenes stays unchanged. The existing Scene integration test also needs to select number mode before its numeric entry checks (`tests/web/test_scene_builder.py`).
