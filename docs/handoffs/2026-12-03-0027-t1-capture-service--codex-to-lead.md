@@ -1,0 +1,69 @@
+# Handoff: 0027-t1 — Capture service (codex → lead)
+
+- **Date:** 2026-12-03
+- **Type:** return
+- **Ledger:** 0027 · **Spec:** [0027](../specs/0027-tiny-live-feed.md) · **Plan:** [T1](../plans/0027-tiny-live-feed.md)
+- **Branch:** orch/0027-t1-capture-service
+- **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-ec8bf0ed-6f752ce955a5f121
+- **PR:** pending creation
+- **Base commit:** 406c626
+- **Port:** 5471 (unused)
+- **Status:** closed
+
+## Goal
+Deliver T1's single-owner UVC capture, snapshots, guarded stream-copy recording and supervision. Dispatch and receiver acknowledgement: [lead-to-codex](2026-12-03-0027-t1-capture-service--lead-to-codex.md).
+
+## Context you need
+- [ADR 0002](../decisions/0002-native-renderer.md) governs subprocess and dependency choices.
+- [0025 storage contract](../plans/0025-x86-show-host.md) specifies the ext4 VZREC mount and UUID pinning. Recorder internal storage support is still pending; capture implements its guard locally without modifying recorder files.
+- GBrain pages consulted: **Visualz x86 setup guide merged (OptiPlex 7040)** and **Visualz recorder installer merged**.
+
+## Scope
+- **In / files owned:** `visualz/capture/**`, `visualz/camera/__init__.py`, `tests/capture/**`, own 0027-t1 handoffs. Only these files changed.
+- **Out:** server, main wiring, schema, UI, PTZ, renderer and recorder changes. Existing camera tests were unchanged.
+
+## Acceptance criteria
+- [x] One supervised camera-owner ffmpeg supplies RGB live frames and encoded video/reference audio.
+- [x] Latest-frame replacement and bounded recording queues prevent consumer backpressure from blocking capture. Queue overflow stops recording with an error.
+- [x] H.264 stream copy to fragmented MP4; MJPEG stream copy to Matroska; Tiny microphone defaults to ALSA `hw:CARD=Tiny,DEV=0`, encoded AAC in the video file. Set `microphone=None` for cameras without a mic, or supply their ALSA device.
+- [x] VAAPI decode attempted for H.264; software fallback and process restart covered with fake ffmpeg.
+- [x] Worker uses shared service snapshots when configured, retaining mirror/rotation/brightness, retention, save and delete behavior; old still-only path remains the default.
+- [x] Mount/UUID/label/ext4 checks, descriptor validation, exclusive file creation and configurable disk reserve tested. Low-space recording shutdown tested.
+- [x] Real ffmpeg with synthetic input confirms H.264/AAC and MJPEG/AAC recordings still probe and decode after killing the recording muxer. No camera or real recording drive used.
+- [x] Verification and orch-deslop completed (output below).
+
+## Verify with
+```bash
+.venv/bin/ruff check . && .venv/bin/pytest
+git diff --stat main...HEAD
+```
+
+## Known gotchas / decisions made
+- `Service.start()` / `close()` manage ownership. T3 injects it via `Worker(store, capture_service=service)`; the worker does not start or close the injected service.
+- `latest_frame()` returns an owned RGB PIL image or `None`; it never waits for a frame. `snapshot()` returns a copy and rejects missing/stale frames. Consumers can modify returned images safely.
+- `start_recording(take_id=None, *, take_timestamp=None)` accepts a recorder UUID and an optional exact `YYYY-MM-DD_HH-MM-SS` timestamp. Pass both from T3 for shared names. Standalone names use UTC plus a generated ID. Existing files are never overwritten.
+- The capture process continuously emits bounded Matroska clusters and raw RGB on separate pipes. A recording muxer receives cached track headers and subsequent complete clusters; it never opens the camera. H.264 is never re-encoded. Default reserve: 256 MiB, minimum allowed: 16 MiB.
+- Status includes streaming/decoder, frame and overwritten-frame counts, restarts, recording state, elapsed time, filename, size, available bytes and errors. Dropped-frame counts describe unconsumed live frames, not recording loss.
+- Recording joins at the next cluster/keyframe. T1 does not qualify the AC5 100 ms audio/video alignment requirement; T3/T6 must measure this on the Tiny and address its GOP/probing latency if needed.
+- Storage intentionally accepts only UUID-pinned ext4 VZREC at `/srv/visualz-recordings`. No directories or mounts are created. This meets T1's explicit VZREC guard; optional USB selection remains future integration.
+
+## Open questions
+None for T1. Hardware CPU/fps, VAAPI support, Tiny/Zoom format behavior and 30-minute recordings remain T6 qualification.
+
+## Return
+- **Outcome:** done
+- **PR:** pending creation
+- **Commits:** receiver acknowledgement 5b9e0eb; implementation and this return on the task branch.
+- **Verification output:**
+  ```text
+  $ .venv/bin/ruff check . && .venv/bin/pytest
+  All checks passed!
+  ====================== 683 passed, 251 skipped in 58.04s =======================
+  $ .venv/bin/pytest tests/capture -q
+  21 passed in 9.62s
+  ```
+  The skipped tests require optional browser/GL/display or media capabilities. The capture tests all ran, including real ffmpeg/ffprobe kill recovery for both formats.
+- **orch-deslop:** reviewed committed/staged changes and prose; no redundant comments or abstractions to remove. Re-ran full verification.
+- **Out-of-scope issues found:** recorder guard currently supports USB only; 0025 T2 still owns that change.
+- **Follow-ups:** T3 configures service, UUID, microphone and linked-take timestamp; T6 measures startup alignment and performance on videopc.
+- **For GBrain (lead to promote):** stream-copy recording can start without reopening UVC by forwarding complete Matroska clusters with cached track headers. Synthetic H.264 and MJPEG kill tests validate recoverable output containers; hardware qualification remains separate.

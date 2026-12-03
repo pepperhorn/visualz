@@ -41,8 +41,9 @@ def image_key(set_id):
 
 
 class Worker:
-    def __init__(self, store):
+    def __init__(self, store, capture_service=None):
         self.store, self.runtime = store, store.runtime
+        self.capture_service = capture_service
         self._photos = {}
         self._devices = []
         self._jobs = Queue(32)
@@ -83,39 +84,44 @@ class Worker:
         return list(self._devices)
 
     def _capture(self, config):
-        device = config["device"] or (self._devices[0]["id"] if self._devices else None)
-        if device is None:
-            raise ValueError("No UVC camera available")
-        command = [
-            "ffmpeg",
-            "-nostdin",
-            "-v",
-            "error",
-            "-threads",
-            "1",
-            "-f",
-            "v4l2",
-            "-input_format",
-            "mjpeg",
-            "-video_size",
-            "640x360",
-            "-i",
-            device,
-            "-frames:v",
-            "1",
-            "-threads",
-            "1",
-            "-f",
-            "image2pipe",
-            "-vcodec",
-            "mjpeg",
-            "pipe:1",
-        ]
-        result = self._grab(command)
-        if result.returncode:
-            raise ValueError(result.stderr.decode(errors="replace")[-300:])
-        with Image.open(BytesIO(result.stdout)) as source:
-            image = source.convert("RGB")
+        if self.capture_service is not None:
+            if config["device"] and config["device"] != self.capture_service.device:
+                raise ValueError("Picture set camera differs from the capture service")
+            image = self.capture_service.snapshot()
+        else:
+            device = config["device"] or (self._devices[0]["id"] if self._devices else None)
+            if device is None:
+                raise ValueError("No UVC camera available")
+            command = [
+                "ffmpeg",
+                "-nostdin",
+                "-v",
+                "error",
+                "-threads",
+                "1",
+                "-f",
+                "v4l2",
+                "-input_format",
+                "mjpeg",
+                "-video_size",
+                "640x360",
+                "-i",
+                device,
+                "-frames:v",
+                "1",
+                "-threads",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "pipe:1",
+            ]
+            result = self._grab(command)
+            if result.returncode:
+                raise ValueError(result.stderr.decode(errors="replace")[-300:])
+            with Image.open(BytesIO(result.stdout)) as source:
+                image = source.convert("RGB")
         if config["mirror"]:
             image = ImageOps.mirror(image)
         image = image.rotate(-config["rotation"], expand=True)
