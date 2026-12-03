@@ -23,6 +23,7 @@ Next ID: 0018
 | 0026 | DMX lighting: fixture catalogue, generated controls, audio and palette links | changes-requested | child 0026-t3-fix-review-5 | implement: codex/gpt-6.1-sol | orch/0026-t3-dmx-engine | T1 #34 · T2 #35 merged · T3 #37 | — | 0026-t3-review-r1 | [spec](../specs/0026-dmx-lighting.md) | [plan](../plans/0026-dmx-lighting.md) | [T3](../handoffs/2026-12-03-0026-t3-dmx-engine--lead-to-codex.md) | 2026-12-02 |
 | 0027 | Tiny live feed: PTZ, live input for effects, and H.264 recording to VZREC (OBSBOT Tiny v1) | specced | human: approve spec 0027 and answer its 2 open questions (positions count, camera mic) | — | — | — | — | — | [spec](../specs/0027-tiny-live-feed.md) | — | — | 2026-12-02 |
 | 0028 | Split the control UI (`web/index.html`) into ES modules, no build step | blocked | #31 (0014) merged 345dcdc; waits for #36 (0024-T3) to merge or close; then plan and dispatch | — | — | — | — | — | [spec](../specs/0028-split-control-ui.md) | — | — | 2026-12-02 |
+| 0029 | [quick] Control UI port 5211 → 3502 everywhere | proposed | lead: dispatch | — | orch/0029-control-port-3502 | — | — | — | — | — | [quick](../handoffs/2026-12-03-0029-control-port-3502--lead-to-codex.md) | 2026-12-03 |
 
 ## Done / closed
 

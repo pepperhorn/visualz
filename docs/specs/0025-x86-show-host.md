@@ -31,7 +31,7 @@ x86 already has a secondary install path: `deploy/install.sh` accepts Ubuntu Ser
 - Changes to mixer profiles (0002, 0004).
 
 ## User-visible behaviour
-- After power-on, including when mains power returns after a cut, the stage is on the projector within about 60 s with the last-used settings. The control UI is at `http://<hostname>.local:5211/control`, as on the Pi.
+- After power-on, including when mains power returns after a cut, the stage is on the projector within about 60 s with the last-used settings. The control UI is at `http://<hostname>.local:3502/control` (port changed from 5211 by 0029, 2026-12-03), as on the Pi.
 - The Live status line shows the `high` profile, as it already does (`web/index.html:1409`). The GL renderer string is checked through `tools/smoke.py` and the journal, so no UI change is needed.
 - The recorder phone UI works unchanged. Takes go to an internal recordings partition by default, or to a USB drive the operator chooses. The same mount and UUID pinning safety applies to both.
 - With two cameras connected, the camera source picker lists both by name. Switching between them doesn't restart the stage.
