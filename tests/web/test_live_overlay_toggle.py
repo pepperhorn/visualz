@@ -533,3 +533,63 @@ async def test_lifecycle_discards_held_selection_read_and_recovers(api, operator
         assert store.get()["active_overlay"] == "lower-third"
     finally:
         release.set()
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+async def test_live_tile_green_over_opaque_preview(api, operators, width):
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+    from playwright.async_api import expect
+
+    page = operators[0]
+    await page.set_viewport_size({"width": width, "height": 844})
+    preview = Image.new("RGB", (160, 90), "red")
+    ImageDraw.Draw(preview).rectangle((60, 30, 100, 60), fill="white")
+    png = BytesIO()
+    preview.save(png, "PNG")
+    await page.route(
+        "**/api/overlays/*/preview?*",
+        lambda route: route.fulfill(content_type="image/png", body=png.getvalue()),
+    )
+    await page.reload()
+    await page.get_by_text("● Connected", exact=True).wait_for()
+    title = page.get_by_role("button", name="Title card", exact=True)
+    lower = page.get_by_role("button", name="Lower third", exact=True)
+
+    async def pixels():
+        image = title.locator("img")
+        await expect(image).to_be_visible()
+        await expect(image).to_have_js_property("naturalWidth", 160)
+        shot = Image.open(BytesIO(await image.screenshot())).convert("RGB")
+        return shot.getpixel((shot.width // 4, shot.height // 4)), shot.getpixel(
+            (shot.width // 2, shot.height // 2)
+        )
+
+    neutral, detail = await pixels()
+    assert neutral == (255, 0, 0) and detail == (255, 255, 255)
+    await title.hover()
+    await title.focus()
+    assert (await pixels())[0] == neutral
+    await title.press("Enter")
+    await expect(title).to_have_attribute("aria-pressed", "true")
+    await expect(title).to_have_text("Title card · On")
+    dark, light = await pixels()
+    assert dark[1] > max(dark[0], dark[2]) + 25
+    assert min(light) > max(dark)  # Preview detail survives the green tint.
+    await expect(title).to_have_css("background-color", "rgb(25, 115, 59)")
+    await expect(title).to_have_css("color", "rgb(255, 255, 255)")
+    await title.focus()
+    await expect(title).to_have_css("outline-color", "rgb(255, 255, 255)")
+    await expect(title).to_have_css("outline-width", "3px")
+    await title.press("Space")
+    await expect(title).to_have_attribute("aria-pressed", "false")
+    assert (await pixels())[0] == neutral
+    await title.click()
+    await expect(title).to_have_attribute("aria-pressed", "true")
+    await lower.click()
+    await expect(lower).to_have_attribute("aria-pressed", "true")
+    await expect(title).to_have_attribute("aria-pressed", "false")
+    await expect(title).to_have_text("Title card · Off")
+    assert (await pixels())[0] == neutral
+    await expect(lower).to_have_css("background-color", "rgb(25, 115, 59)")

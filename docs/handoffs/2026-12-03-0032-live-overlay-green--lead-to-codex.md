@@ -22,3 +22,5 @@ Live overlay styles/markup in web/index.html, targeted browser coverage in tests
 Ruff, git diff --check, and targeted Chromium browser coverage for On/Off, including the opaque preview area and focus. Run the full suite if practical. Run orch-deslop before pushing.
 
 ## Receiver ack
+
+I will style Live tiles from `aria-pressed` so the full On tile stays green over opaque preview pixels. I will preserve labels, keyboard focus, toggle and pending behavior, add targeted Chromium coverage, and return a draft PR without deployment or merge. No open questions.
