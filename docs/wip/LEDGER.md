@@ -29,7 +29,7 @@ Next ID: 0018
 | 0033 | [quick] Scenes: sticky composite preview at top, controls below, Show/Hide toggle | in-review | review 0033-review-r2 | implement: codex/gpt-6.1-sol | orch/0033-scenes-sticky-preview | https://github.com/pepperhorn/visualz/pull/45 | — | 0033-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0033-scenes-sticky-preview--lead-to-codex.md) | 2026-12-03 |
 | 0034 | Live stage mirror in the control UI (S26) | changes-requested | child 0034-t1-fix-review-2; T2 UI waits for 0033 | implement: codex/gpt-6.1-sol | orch/0034-t1-stage-mirror | https://github.com/pepperhorn/visualz/pull/44 | — | 0034-t1-impl-r1 | — | — | [T1](../handoffs/2026-12-03-0034-t1-stage-mirror--lead-to-codex.md) | 2026-12-03 |
 | 0035 | [quick] Stage fps sampler off-by-one (S24) | closed | — | implement: codex/gpt-6.1-sol | orch/0035-fps-sampler | https://github.com/pepperhorn/visualz/pull/46 | — | 0035-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0035-fps-sampler--lead-to-codex.md) | 2026-12-03 |
-| 0036 | [quick] Friendly Audio input picker | dispatched | lead: delegate | codex/gpt-6.1-sol | orch/0036-audio-input-picker | — | — | — | — | — | [quick](../handoffs/2026-12-03-0036-audio-input-picker--lead-to-codex.md) | 2026-12-03 |
+| 0036 | [quick] Friendly Audio input picker | dispatched | child 0036-impl-r1 | codex/gpt-6.1-sol | orch/0036-audio-input-picker | — | — | 0036-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0036-audio-input-picker--lead-to-codex.md) | 2026-12-03 |
 
 ## Done / closed
 
@@ -92,6 +92,8 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+
+2026-12-03 0036 dispatched — physical capture inputs first with friendly names, raw ALSA aliases under Advanced; preserve exact settings and channels. Codex/gpt-6.1-sol node:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0036-impl-r1; thread:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0036-impl-r1.
 
 2026-12-03 0032 ready — [R2 approved](https://github.com/pepperhorn/visualz/pull/41#pullrequestreview-6163145268) at af8dc7d. Real logo checked on phone and desktop, 896 tests plus Ruff and diff checks passed. No hosted checks. PR exceeds 50-line auto-merge limit with its regression tests. Await merge approval.
 
