@@ -26,6 +26,15 @@ def qualify_test_rig(engine):
             engine.safety.qualify_channel(fixture_id, channel, (0, 255))
 
 
+    joint = {
+        'f3': {'XY speed': (0, 255), 'Jump speed': (0, 255), 'Macro': (0, 7), 'Programs': (0, 7)},
+        'f6': {'Program speed': (0, 255), 'Programs': (0, 9)},
+    }
+    for fixture_id, intervals in joint.items():
+        if fixture_id in engine.patches and set(intervals) <= {ch.key for ch in engine.patches[fixture_id].mode.channels}:
+            engine.safety.qualify_joint(fixture_id, engine.patches[fixture_id].mode, intervals)
+
+
 def test_patch_validation_and_startup(profiles):
     patch = fixture(profiles, 6)
     assert Engine([patch]).tick(0) == bytes(512)

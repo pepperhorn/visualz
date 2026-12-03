@@ -18,6 +18,10 @@ def engine():
                                  'f6': ('Program speed',)}.items():
         for channel in channels:
             engine.safety.qualify_channel(fixture_id, channel, (0, 255))
+    engine.safety.qualify_joint('f3', engine.patches['f3'].mode, {
+        'XY speed': (0, 255), 'Jump speed': (0, 255), 'Macro': (0, 7), 'Programs': (0, 7)})
+    engine.safety.qualify_joint('f6', engine.patches['f6'].mode, {
+        'Program speed': (0, 255), 'Programs': (0, 9)})
     return engine
 
 
@@ -328,7 +332,7 @@ def test_companion_program_speed_prevents_partial_qualification(engine):
     engine.set_control('f6', 'program', 3)
     assert engine.tick(0)[88:90] == bytes([0, 0])
     engine.add_route(Route('f6', 'level', kind='raw', channel='Program speed'))
-    assert engine.tick(1, {'level': 1})[88:90] == bytes([0, 255])
+    assert engine.tick(1, {'level': 1})[88:90] == bytes([0, 0])
     engine.looks['fast'] = Look('fast', {'f6': {'Programs': 40, 'Program speed': 255}})
     engine.recall('fast', now=2)
     assert engine.tick(2)[88] == 0
@@ -388,8 +392,10 @@ def test_f3_colour_jump_companion_speed_cannot_be_partially_qualified(engine):
     engine.set_control('f3', 'intensity', 1)
     assert engine.tick(0)[30:32] == bytes([0, 0])
     engine.add_route(Route('f3', 'level', kind='raw', channel='Jump speed'))
-    assert engine.tick(1, {'level': 1})[30:32] == bytes([0, 255])
-    # Its static colour preset remains available at any speed value.
+    assert engine.tick(1, {'level': 1})[30:32] == bytes([0, 0])
+    # With mode-wide coupling, enabling that preset needs a whole-set measurement.
+    engine.safety.qualify_joint('f3', engine.patches['f3'].mode, {
+        'XY speed': (0, 255), 'Jump speed': (0, 255), 'Macro': (8, 231), 'Programs': (0, 7)})
     engine.set_control('f3', 'macro', 0, channel='Macro')
     assert engine.tick(2, {'level': 1})[30:32] == bytes([8, 255])
 
@@ -409,7 +415,7 @@ def test_imported_companion_pair_comes_from_channel_metadata(type_):
     engine.safety.unlock_programs('animation', 'Mode', (10, 255))
     engine.set_control('animation', 'raw', 10, channel='Mode')
     engine.add_route(Route('animation', 'level', kind='raw', channel='Cycle rate'))
-    assert engine.tick(0, {'level': 1})[:2] == bytes([0, 255])
+    assert engine.tick(0, {'level': 1})[:2] == bytes([0, 0])
 
 
 def test_f5_lit_look_requires_strobe_qualification_even_at_zero():
@@ -448,7 +454,7 @@ def test_numbered_and_unresolved_rate_metadata_cannot_unlock_program(type_, refe
     engine.set_control('animation', 'raw', 10, channel='Mode')
     engine.add_route(Route('animation', 'level', kind='raw', channel='Speed'))
     assert engine.tick(1, {'level': 0})[:2] == bytes([0, 0])
-    assert engine.tick(2, {'level': 1})[:2] == bytes([0, 255])
+    assert engine.tick(2, {'level': 1})[:2] == bytes([0, 0])
 
 
 @pytest.mark.parametrize('action', ['control', 'look', 'route'])
@@ -475,9 +481,9 @@ def test_startup_gate_before_static_fallback(action):
 
 
 @pytest.mark.parametrize('type_', ['Effect', 'ColorPreset'])
-@pytest.mark.parametrize('reference,second', [('Controls channel 1.', 10), ('Unresolved companion.', 0),
-                                           ('Controls channels 1 and 2.', 0)])
-def test_rate_resolution_is_specific_or_blocks_every_program(type_, reference, second):
+@pytest.mark.parametrize('reference', ['Controls channel 1.', 'Unresolved companion.',
+                                       'Controls channels 1 and 2.'])
+def test_rate_metadata_never_narrows_coupling(type_, reference):
     from visualz.dmx.profiles import load_profile
 
     mode = {'capabilities': [{'type': 'NoFunction', 'dmxRange': [0, 9]},
@@ -490,7 +496,7 @@ def test_rate_resolution_is_specific_or_blocks_every_program(type_, reference, s
     for channel in ('First', 'Second', 'Speed'):
         engine.safety.qualify_channel('multi', channel, (10, 255) if channel != 'Speed' else (0, 255))
         engine.set_control('multi', 'raw', 10 if channel != 'Speed' else 255, channel=channel)
-    assert engine.tick(0)[:3] == bytes([0, second, 255])
+    assert engine.tick(0) == bytes(512)
 
 
 def test_standalone_speed_without_declared_static_range_keeps_fixture_dark():
@@ -509,7 +515,8 @@ def test_standalone_speed_without_declared_static_range_keeps_fixture_dark():
     assert engine.tick(2) == bytes(512)
 
 
-def test_guard_checks_the_final_value_after_grand_master_scaling():
+@pytest.mark.parametrize('qualified', [False, True])
+def test_grand_master_zero_bypasses_static_and_qualified_ranges(qualified):
     from visualz.dmx.profiles import load_profile
 
     profile = load_profile({'name': 'Mixed intensity', 'availableChannels': {
@@ -519,6 +526,84 @@ def test_guard_checks_the_final_value_after_grand_master_scaling():
         'modes': [{'name': '1ch', 'channels': ['Mode']}]})
     engine = Engine([Patch('mixed', profile, '1ch', 1)])
     engine.set_control('mixed', 'intensity', 1)
+    if qualified:
+        engine.safety.unlock_programs('mixed', 'Mode', (2, 7))
+    assert engine.tick(0)[0] == 255
     engine.safety.grand_master = 0
-    # Zero selects Auto here, so the final guard must use static intensity 8.
-    assert engine.tick(0)[0] == 8
+    assert engine.tick(1) == bytes(512)
+
+
+@pytest.mark.parametrize('comment', ['Controls channel 1 or 2.', 'Animation speed. Dimmer must be on.'])
+@pytest.mark.parametrize('type_', ['Effect', 'ColorPreset'])
+def test_incidental_text_cannot_enable_partial_qualification(comment, type_):
+    from visualz.dmx.profiles import load_profile
+
+    mode = {'capabilities': [{'type': 'NoFunction', 'dmxRange': [0, 9]},
+                            {'type': type_, 'dmxRange': [10, 255]}]}
+    profile = load_profile({'name': 'Ambiguous reference', 'availableChannels': {
+        'First': mode, 'Second': mode, 'Dimmer': {'capability': {'type': 'Intensity'}},
+        'Speed': {'capability': {'type': 'EffectSpeed', 'comment': comment}}},
+        'modes': [{'name': '4ch', 'channels': ['First', 'Second', 'Dimmer', 'Speed']}]})
+    engine = Engine([Patch('multi', profile, '4ch', 1)])
+    engine.safety.qualify_channel('multi', 'Second', (10, 255))
+    engine.safety.qualify_channel('multi', 'Speed', (0, 255))
+    engine.set_control('multi', 'raw', 10, channel='Second')
+    engine.set_control('multi', 'intensity', 1)
+    engine.add_route(Route('multi', 'level', kind='raw', channel='Speed'))
+    assert engine.tick(0, {'level': 0}) == bytes(512)
+    assert engine.tick(1, {'level': 1}) == bytes(512)
+    measured = {'First': (0, 9), 'Second': (10, 255), 'Speed': (0, 255)}
+    with pytest.raises(ValueError, match='whole coupled set'):
+        engine.safety.qualify_joint('multi', engine.patches['multi'].mode, {'Second': (10, 255)})
+    engine.safety.qualify_joint('multi', engine.patches['multi'].mode, measured)
+    assert engine.tick(2, {'level': 1})[:4] == bytes([0, 10, 255, 255])
+    # Every member must remain in the same measured combination.
+    engine.set_control('multi', 'raw', 10, channel='First')
+    assert engine.tick(3, {'level': 1}) == bytes(512)
+    engine.set_control('multi', 'raw', 0, channel='First')
+    engine.safety.qualify_channel('multi', 'Second', None)
+    assert engine.tick(4, {'level': 1}) == bytes(512)
+    engine.safety.qualify_joint('multi', engine.patches['multi'].mode, measured)
+    assert engine.tick(4, {'level': 1})[:4] == bytes([0, 10, 255, 255])
+    engine.safety.qualify_joint('multi', engine.patches['multi'].mode, None)
+    assert engine.tick(4, {'level': 1}) == bytes(512)
+
+
+def test_coarse_only_16bit_ranges_exclude_ambiguous_static_byte():
+    from visualz.dmx.profiles import load_profile
+
+    profile = load_profile({'name': 'Projected mode', 'availableChannels': {
+        'Dimmer': {'capability': {'type': 'Intensity'}},
+        'Mode': {'dmxValueResolution': '16bit', 'fineChannelAliases': ['Mode fine'],
+                 'capabilities': [
+                     {'type': 'Effect', 'effectName': 'Auto', 'dmxRange': [0, 254]},
+                     {'type': 'ColorPreset', 'dmxRange': [255, 65535]}]}},
+        'modes': [{'name': 'coarse', 'channels': ['Dimmer', 'Mode']},
+                  {'name': 'fine', 'channels': ['Dimmer', 'Mode', 'Mode fine']}]})
+    engine = Engine([Patch('coarse', profile, 'coarse', 1)])
+    engine.set_control('coarse', 'intensity', 1)
+    assert engine.tick(0)[:2] == bytes([255, 1])
+    engine.set_control('coarse', 'macro', 0, channel='Mode')
+    assert engine.tick(1)[:2] == bytes([255, 1])
+    # A static projection cannot qualify the overlapping autonomous byte.
+    engine.safety.qualify_channel('coarse', 'Mode', (0, 255))
+    assert engine.tick(2)[:2] == bytes([255, 1])
+    engine.safety.qualify_channel('coarse', 'Mode', (0, 0))
+    assert engine.tick(3)[:2] == bytes([255, 0])
+    fine = Engine([Patch('fine', profile, 'fine', 1)])
+    fine.set_control('fine', 'intensity', 1)
+    assert fine.tick(0)[:3] == bytes([255, 0, 255])
+
+
+@pytest.mark.parametrize('qualified', [False, True])
+def test_master_zero_clears_complete_footprint_including_fog(engine, qualified):
+    engine.set_control('f3', 'pan', 0.5)
+    engine.set_colour('f6', (255, 128, 64))
+    engine.fire('f2', now=0, client='phone')
+    if qualified:
+        engine.safety.unlock_strobe('f6', 'Strobe', (13, 40))
+        engine.set_control('f6', 'strobe', 1)
+    assert any(engine.tick(0))
+    engine.safety.grand_master = 0
+    assert engine.tick(1) == bytes(512)
+    assert engine.frame_expires_at is None

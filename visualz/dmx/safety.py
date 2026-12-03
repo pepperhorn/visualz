@@ -4,9 +4,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import re
-from typing import Iterable, Protocol
+from typing import Iterable, Mapping, Protocol
 
-from .profiles import Capability, Channel, Mode, Profile
+from .profiles import Capability, Channel, Mode
 
 
 def bounded(value: float, low: float, high: float) -> float:
@@ -48,7 +48,6 @@ class PatchedFixture(Protocol):
     fixture_id: str
     start_address: int
     mode: Mode
-    profile: Profile
 
 
 @dataclass(frozen=True)
@@ -75,9 +74,10 @@ class _Fire:
 @dataclass(frozen=True)
 class _ModePolicy:
     mode: Mode
-    companions: set[tuple[str, tuple[int, int]]]
+    coupled: set[str]
     guarded: set[str]
-    static: dict[str, tuple[Capability, ...]]
+    static: dict[str, tuple[tuple[int, int], ...]]
+    dynamic: dict[str, tuple[Capability, ...]]
     fallback: dict[str, int | None]
 
 
@@ -95,6 +95,7 @@ class Safety:
         self.grand_master = 1.0
         self.blackout = False
         self._qualified_ranges: dict[tuple[str, str], tuple[int, int]] = {}
+        self._joint_ranges: dict[str, tuple[Mode, dict[str, tuple[int, int]]]] = {}
         self.output_enabled = False
         self._policies: dict[int, _ModePolicy] = {}
         self._awaiting_off: set[str] = set()
@@ -133,6 +134,29 @@ class Safety:
                         safe_range: tuple[int, int] | None) -> None:
         """Settings-only measured interval, including standalone speed channels."""
         self._qualify(self._qualified_ranges, fixture_id, channel, safe_range)
+        joint = self._joint_ranges.get(fixture_id)
+        if joint is not None and channel in joint[1]:
+            del self._joint_ranges[fixture_id]
+
+    def qualify_joint(self, fixture_id: str, mode: Mode,
+                      safe_ranges: Mapping[str, tuple[int, int]] | None) -> None:
+        """Settings measurement of the whole speed/program set as one combination.
+
+        All emitted values must remain inside this measured combination. Separate
+        qualify_channel calls never assemble a joint qualification and invalidate
+        an existing joint measurement when they change one of its members.
+        """
+        if safe_ranges is None:
+            self._joint_ranges.pop(fixture_id, None)
+            return
+        if not self._policy(mode).coupled or set(safe_ranges) != self._policy(mode).coupled:
+            raise ValueError('joint qualification must cover the whole coupled set')
+        checked = {}
+        for channel, interval in safe_ranges.items():
+            if interval is None:
+                raise ValueError('every joint member needs a measured interval')
+            self._qualify(checked, fixture_id, channel, interval)
+        self._joint_ranges[fixture_id] = (mode, {key[1]: value for key, value in checked.items()})
 
     def _check_time(self, now: float) -> None:
         bounded(now, 0, float('inf'))
@@ -210,51 +234,21 @@ class Safety:
                        or cap.parameters.get('soundControlled') for cap in channel.capabilities))
 
     @classmethod
-    def _companions(cls, mode: Mode) -> set[tuple[str, tuple[int, int]]]:
-        """Resolve name/one-based-number references; deny unresolved dependencies.
-
-        A named effect can resolve a range within a mixed macro channel. A
-        channel-name or numbered reference links every program/macro range there.
-        """
-        programs = {(ch.key, cap.dmx_range) for ch in mode.channels for cap in ch.capabilities
-                    if cap.kind in {'program', 'macro'} or ('Effect' in cap.type and 'Speed' not in cap.type)}
-        linked = set()
-        for rate_channel in mode.channels:
-            for rate in rate_channel.capabilities:
-                if 'Speed' not in rate.type and not cls._words(rate_channel.key) & {'speed', 'rate'}:
-                    continue
-                comment = str(rate.parameters.get('comment', ''))
-                numbers = [int(n) for n in re.findall(r'channels?\s+(\d+)', comment, re.I)]
-                if numbers:
-                    channels = {ch.key for ch in mode.channels for n in numbers
-                                if n - 1 in (ch.offset, *ch.fine_offsets)}
-                    resolved = all(any(n - 1 in (ch.offset, *ch.fine_offsets)
-                                       for ch in mode.channels) for n in numbers)
-                    # Lists/ranges without repeated 'channel' labels remain
-                    # unresolved, so no referenced owner can escape the lock.
-                    if re.search(r'channels?\s+\d+\s*(?:,|and|&|to|-)\s*\d+', comment, re.I):
-                        resolved = False
-                    targets = {pair for pair in programs if pair[0] in channels}
-                else:
-                    words = (cls._words(rate_channel.key + ' ' + rate.type + ' ' + comment)
-                             - {'speed', 'rate', 'effect', 'control', 'channel'})
-                    channels = {ch.key for ch in mode.channels if ch.key != rate_channel.key
-                                and words & cls._words(ch.key)}
-                    effects = {(ch.key, cap.dmx_range) for ch in mode.channels if ch.key != rate_channel.key
-                               for cap in ch.capabilities if words & cls._words(
-                                   str(cap.parameters.get('effectName', '')))}
-                    resolved = bool(channels or effects)
-                    targets = {pair for pair in programs if pair[0] in channels or pair in effects}
-                linked.update(targets if resolved else programs)
-        return linked
+    def _coupled(cls, mode: Mode) -> set[str]:
+        rates = {ch.key for ch in mode.channels if cls._words(ch.key) & {'speed', 'rate'}
+                 or any('Speed' in cap.type for cap in ch.capabilities)}
+        programs = {ch.key for ch in mode.channels if ch.key not in rates and (
+            cls._words(ch.key) & {'program', 'macro', 'effect'} or any(
+                cap.kind in {'program', 'macro'} or 'Effect' in cap.type for cap in ch.capabilities))}
+        return rates | programs if rates and programs else set()
 
     @classmethod
-    def _static(cls, channel: Channel, cap: Capability, companions: set[tuple[str, tuple[int, int]]]) -> bool:
+    def _static(cls, channel: Channel, cap: Capability, coupled: set[str]) -> bool:
         if cap.parameters.get('soundControlled'):
             return False
         if cap.type == 'NoFunction' or cap.parameters.get('shutterEffect') in {'Open', 'Closed'}:
             return True
-        if cap.kind in {'program', 'macro'} and (channel.key, cap.dmx_range) in companions:
+        if cap.kind in {'program', 'macro'} and channel.key in coupled:
             return False
         if cap.kind in {'intensity', 'colour', 'wheel', 'macro', 'pan', 'tilt'}:
             return True
@@ -264,20 +258,30 @@ class Safety:
                 and bool(labels) and labels <= {'all', 'uv', 'white', 'derby'}
                 and not any(key in cap.parameters for key in ('speedStart', 'speedEnd')))
 
+    @staticmethod
+    def _subtract(ranges, denied):
+        for lo, hi in denied:
+            ranges = [(a, b) for start, end in ranges for a, b in
+                      ((start, min(end, lo - 1)), (max(start, hi + 1), end)) if a <= b]
+        return tuple(ranges)
+
     def _policy(self, mode: Mode) -> _ModePolicy:
-        """Compile metadata once; loaded profiles are immutable engine inputs."""
+        """Compile proof at emitted resolution; ambiguous values are autonomous."""
         if id(mode) not in self._policies:
-            companions = self._companions(mode)
-            static = {ch.key: tuple(cap for cap in ch.capabilities
-                                   if self._static(ch, cap, companions)) for ch in mode.channels}
-            fallback = {}
+            coupled = self._coupled(mode)
+            static, dynamic, fallback = {}, {}, {}
             for ch in mode.channels:
-                off = next((cap for cap in static[ch.key] if cap.type == 'NoFunction'
-                            or cap.parameters.get('shutterEffect') == 'Closed'), None)
-                cap = off or next(iter(static[ch.key]), None)
-                fallback[ch.key] = capability_range(ch, cap.dmx_range)[0] if cap is not None else None
-            self._policies[id(mode)] = _ModePolicy(mode, companions,
-                {ch.key for ch in mode.channels if self._guarded(ch)}, static, fallback)
+                safe = [cap for cap in ch.capabilities if self._static(ch, cap, coupled)]
+                dynamic[ch.key] = tuple(cap for cap in ch.capabilities if cap not in safe)
+                denied = [capability_range(ch, cap.dmx_range) for cap in dynamic[ch.key]]
+                static[ch.key] = self._subtract([capability_range(ch, cap.dmx_range) for cap in safe], denied)
+                # Prefer off, but only where its emitted range is unambiguous.
+                ordered = sorted(safe, key=lambda cap: not (cap.type == 'NoFunction'
+                                 or cap.parameters.get('shutterEffect') == 'Closed'))
+                choices = self._subtract([capability_range(ch, cap.dmx_range) for cap in ordered], denied)
+                fallback[ch.key] = choices[0][0] if choices else None
+            self._policies[id(mode)] = _ModePolicy(mode, coupled,
+                {ch.key for ch in mode.channels if self._guarded(ch)}, static, dynamic, fallback)
         return self._policies[id(mode)]
 
     @staticmethod
@@ -290,44 +294,73 @@ class Safety:
         lo, hi = capability_range(channel, cap.dmx_range)
         return max(low, min(value, high)) if lo <= low <= high <= hi else None
 
+    def _joint_values(self, patch: PatchedFixture, policy: _ModePolicy, frame: bytearray) -> dict[str, int]:
+        qualification = self._joint_ranges.get(patch.fixture_id)
+        if qualification is None or qualification[0] is not patch.mode:
+            return {}
+        ranges = qualification[1]
+        values = {}
+        for channel in patch.mode.channels:
+            if channel.key not in policy.coupled:
+                continue
+            value = read_value(frame, patch.start_address - 1, channel)
+            shift = 8 * len(channel.fine_offsets)
+            low, high = ranges[channel.key]
+            emitted_low, emitted_high = low << shift, ((high + 1) << shift) - 1
+            if not emitted_low <= value <= emitted_high:
+                return {}
+            candidates = (channel.capabilities if any(lo <= value <= hi for lo, hi
+                          in policy.static[channel.key]) else policy.dynamic[channel.key])
+            if not any(self._qualified(channel, cap, ranges[channel.key], value) == value
+                       for cap in candidates):
+                return {}
+            values[channel.key] = value
+        return values
+
     def _safe_value(self, fixture_id: str, channel: Channel, value: int,
-                    policy: _ModePolicy) -> int | None:
-        """One deny-by-default rule for every guarded channel and every byte."""
-        selected = next((cap for cap in channel.capabilities
-                         if capability_range(channel, cap.dmx_range)[0] <= value
-                         <= capability_range(channel, cap.dmx_range)[1]), None)
-        if selected is not None and selected in policy.static[channel.key]:
+                    policy: _ModePolicy, joint: dict[str, int]) -> int | None:
+        if any(lo <= value <= hi for lo, hi in policy.static[channel.key]):
             return value
-        if selected is not None and (channel.key, selected.dmx_range) not in policy.companions:
-            qualified = self._qualified(channel, selected,
-                                        self._qualified_ranges.get((fixture_id, channel.key)), value)
-            if qualified is not None:
-                return qualified
+        if channel.key in policy.coupled:
+            return joint.get(channel.key, policy.fallback[channel.key])
+        interval = self._qualified_ranges.get((fixture_id, channel.key))
+        for cap in policy.dynamic[channel.key]:
+            lo, hi = capability_range(channel, cap.dmx_range)
+            if lo <= value <= hi:
+                qualified = self._qualified(channel, cap, interval, value)
+                if qualified is not None:
+                    return qualified
         return policy.fallback[channel.key]
 
     def apply(self, frame: bytearray, patches: Iterable[PatchedFixture], now: float) -> bytes:
         self.prepare(now)
         if self.blackout or not self.output_enabled:
             return self.zero_frame()
-        patches = tuple(patches)
         master = bounded(self.grand_master, 0, 1)
+        if master == 0:
+            return self.zero_frame()
+        patches = tuple(patches)
         for patch in patches:
             base = patch.start_address - 1
             policy = self._policy(patch.mode)
+            # Scale before checking the entire measured combination.
+            for channel in patch.mode.channels:
+                value = read_value(frame, base, channel)
+                for cap in channel.capabilities:
+                    lo, hi = capability_range(channel, cap.dmx_range)
+                    if lo <= value <= hi:
+                        if cap.kind == 'intensity':
+                            write_value(frame, base, channel, round(lo + (value - lo) * master))
+                        break
+            joint = self._joint_values(patch, policy, frame)
             for channel in patch.mode.channels:
                 value = read_value(frame, base, channel)
                 if channel.hazard == 'fog':
                     fire = self._fires.get(patch.fixture_id)
                     value = 0 if fire is None else round(fire.value / 255 * maximum(channel))
                 else:
-                    for cap in channel.capabilities:
-                        lo, hi = capability_range(channel, cap.dmx_range)
-                        if lo <= value <= hi:
-                            if cap.kind == 'intensity':
-                                value = 0 if master == 0 else round(lo + (value - lo) * master)
-                            break
                     if channel.key in policy.guarded:
-                        value = self._safe_value(patch.fixture_id, channel, value, policy)
+                        value = self._safe_value(patch.fixture_id, channel, value, policy, joint)
                         if value is None:
                             frame[base:base + patch.mode.channel_count] = bytes(patch.mode.channel_count)
                             break

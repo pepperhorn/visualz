@@ -11,7 +11,7 @@
 - **Status:** closed
 
 ## Goal
-Deliver a deterministic 512-byte engine with fixture controls, groups, looks, fades, audio routes, palette follow and a final safety pass. Implementation is complete; hardware qualification remains T6. The human-approved r4 deny-by-default contract below supersedes earlier fallback and calibration descriptions.
+Deliver a deterministic 512-byte engine with fixture controls, groups, looks, fades, audio routes, palette follow and a final safety pass. Implementation is complete; hardware qualification remains T6. The human-approved final r5 contract below supersedes earlier companion-pair inference, emitted-range and master-zero descriptions. R4 deny-by-default remains in force.
 
 ## Context you need
 Read the [dispatch handoff](2026-12-03-0026-t3-dmx-engine--lead-to-codex.md), [spec](../specs/0026-dmx-lighting.md), [plan](../plans/0026-dmx-lighting.md) and [ADR 0002](../decisions/0002-native-renderer.md).
@@ -27,8 +27,8 @@ Read the [dispatch handoff](2026-12-03-0026-t3-dmx-engine--lead-to-codex.md), [s
 - [x] Groups, continuous fades, slot snapping, smoothing, palette follow and beat sequence deduplication work.
 - [x] Fog remains zero through raw, group, look, route, chase and palette paths. Fire, maximum duration, cooldown, release, disconnect and restart are tested.
 - [x] Built-in strobes default to locked; qualified safe intervals and raw attempts on mixed dimmer/strobe ranges are tested.
-- [x] Generated flash timing, blackout and intensity-only grand master are tested.
-- [x] Six fixtures with four routes average 367.2 μs per tick on this host (2,000 ticks).
+- [x] Generated flash timing, blackout and grand master are tested. Above zero the master scales intensity; at zero it clears every byte.
+- [x] Six fixtures with four routes average 349.3 μs per tick on this host (2,000 ticks).
 - [x] Exact verification passes after cleanup.
 
 ## Verify with
@@ -54,14 +54,14 @@ Lead acknowledges through the ledger.
 ## Return
 - **Outcome:** done
 - **PR:** https://github.com/pepperhorn/visualz/pull/37
-- **Commits:** bd5b1e4 acknowledges dispatch; 939d896 contains the initial implementation; fe97deb contains r1 fixes. 7d331bc contains r2 fixes. d2b5f2e contains r3 fixes. Review r4 follows that commit on this branch.
+- **Commits:** bd5b1e4 acknowledges dispatch; 939d896 contains the initial implementation; fe97deb contains r1 fixes. 7d331bc contains r2 fixes. d2b5f2e contains r3 fixes. e5ddf81 contains r4. The final r5 fixes follow it on this branch.
 - **What changed:** Added Engine, Patch, Route and Look models and the final Safety layer. Added engine and safety tests, the pyserial dependency, and a sender-side stale-frame watchdog.
 - **Verification output:**
   ```text
   All checks passed!
-  ====================== 614 passed, 191 skipped in 43.18s =======================
-  6 fixtures / 4 routes: 367.2 us per tick
-  1 passed in 0.81s
+  ====================== 622 passed, 191 skipped in 35.68s =======================
+  6 fixtures / 4 routes: 349.3 us per tick
+  1 passed in 0.76s
   ```
   This is the full command after deslop; the PR body includes the same output.
 - **Decisions made:**
@@ -149,3 +149,25 @@ Read [review r4](https://github.com/pepperhorn/visualz/pull/37#pullrequestreview
 - **T6:** Validate physical darkness and flash rates, fog shutoff latency, and dongle behavior during disconnect and process failure. The tests use fake calibration and transports; no hardware was driven.
 
 Review r4 is addressed. A fresh exact-head review remains required.
+
+## Final review r5 decision and resolution
+
+Read [review r5](https://github.com/pepperhorn/visualz/pull/37#pullrequestreview-6162019549) in full and the human-approved final decision at main commit 12135bd. File scope remains unchanged; main was neither merged nor rebased.
+
+### Decisions made: final safety contract
+
+- Deleted comment parsing, numbered-reference parsing, name matching and named-range pairing for companion dependencies. A mode with any speed/companion channel links all such channels to every program, macro and effect channel in that mode. Metadata text cannot narrow this set. Channel names/types still identify channel roles and declared static selectors; they do not pair dependencies.
+- Added `Safety.qualify_joint(fixture_id, mode, safe_ranges)` for a Settings measurement of that entire set. safe_ranges must contain exactly every linked channel, with a measured coarse-DMX interval for each. Passing None revokes the joint measurement. Partial mappings are rejected. Independent qualify_channel/unlock calls cannot assemble a joint qualification; changing or relocking a joint member invalidates the previous joint measurement.
+- Each tick checks the complete combination after intensity scaling. Every linked emitted value must lie inside its measured interval, and that interval must fit the selected emitted capability range. An out-of-range member invalidates the whole combination. Only declared unambiguous static/off states remain eligible without a joint measurement; a required channel without one keeps the fixture dark. Independent channels retain their measured interval API.
+- Removed range-narrowing assumptions in tests. Fake F3/F6 live rigs now use explicit whole-set measurements with program/macro channels held in their off ranges. Enabling a static F3 preset in a speed-bearing mode requires the corresponding whole-set measurement. F1 has no such companion set, so its static selector and measured standalone Sound program retain their previous behavior.
+- Projected static ranges are now reduced by every projected autonomous range. An emitted byte that could select both is autonomous, never a static fallback. Qualifications for such a byte must fit an autonomous projected capability. The coarse-only 16-bit regression returns static byte 1, rejects byte 0 as an unqualified fallback, and also verifies the full-resolution mode.
+- Grand master zero returns an all-zero frame before any policy fallback or qualified interval can run. It clears complete fixture footprints, including pan/tilt, colour, programs and fog, cancels active fog and clears frame expiry. Above zero it continues to scale intensity only. Both qualified and unqualified mixed-range cases are tested.
+- Added both reviewer reproductions (`Controls channel 1 or 2.` and `Animation speed. Dimmer must be on.`), for Effect and ColorPreset variants. Tests prove individual qualification cannot enable them, a whole-set measurement can, an out-of-range member darkens output, and relock/revocation invalidate the measurement.
+- Orch-deslop removed stale profile typing from the safety protocol and clarified emitted qualification bounds. Full verification was rerun after cleanup; latest output is above and in the PR body.
+
+### T5/T6 follow-ups
+
+- **T5:** Publish each frame with its matching frame_expires_at sequentially on the engine owner thread, share time.monotonic seconds and release owned holds on disconnect. Persist and apply a joint measurement as one Settings object for the whole mode set; do not construct it from separate channel qualifications. Pass the patched Mode to qualify_joint.
+- **T6:** Measure the full allowed joint combination, flash rates, physical darkness, fog shutoff latency and dongle behavior under disconnect/process failure. Tests use fake calibration and transport; no hardware was driven.
+
+This completes the human-approved final fix round. The lead owns the fresh exact-head review and merge decision; unusual-import-only follow-ups follow the human's final-round policy.
