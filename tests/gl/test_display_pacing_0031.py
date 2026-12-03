@@ -7,12 +7,10 @@ import pytest
 from visualz import gl
 
 
-@pytest.mark.parametrize("refused", [False, True])
-def test_vsync_request_and_fallback(monkeypatch, refused):
+@pytest.fixture
+def pygame_display(monkeypatch):
     monkeypatch.setattr(gl.os, "environ", gl.os.environ.copy())
     display = Mock()
-    if refused:
-        display.set_mode.side_effect = [RuntimeError("no vsync"), None]
     pygame = SimpleNamespace(
         display=display,
         mouse=Mock(),
@@ -29,11 +27,37 @@ def test_vsync_request_and_fallback(monkeypatch, refused):
     monkeypatch.setitem(sys.modules, "pygame", pygame)
     monkeypatch.setattr(gl, "api", Mock())
     monkeypatch.setattr(gl, "display_refresh", lambda _: 50)
+    return display
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_vsync_request_and_fallback(monkeypatch, pygame_display, refused):
+    monkeypatch.setattr(gl, "host_profile", lambda: "high")
+    display = pygame_display
+    if refused:
+        display.set_mode.side_effect = [RuntimeError("no vsync"), None]
     context = gl.Context((1920, 1080))
     assert display.set_mode.call_args_list[0].kwargs == {"vsync": 1}
     assert context.frame_period == 1 / 50
     if refused:
         assert display.set_mode.call_args_list[1].kwargs == {"vsync": 0}
+    context.close()
+
+
+@pytest.mark.parametrize("machine", ["armv7l", "aarch64"])
+def test_pi_keeps_default_swap_interval_and_flip_only(monkeypatch, pygame_display, machine):
+    monkeypatch.setattr("visualz.schema.profiles.platform.machine", lambda: machine)
+    refresh, clock, sleep = Mock(), Mock(), Mock()
+    monkeypatch.setattr(gl, "display_refresh", refresh)
+    monkeypatch.setattr(gl.time, "monotonic", clock)
+    monkeypatch.setattr(gl.time, "sleep", sleep)
+    context = gl.Context((1280, 720))
+    pygame_display.set_mode.assert_called_once_with((1280, 720), 8 | 16 | 32)
+    context.swap()
+    pygame_display.flip.assert_called_once_with()
+    refresh.assert_not_called()
+    clock.assert_not_called()
+    sleep.assert_not_called()
     context.close()
 
 

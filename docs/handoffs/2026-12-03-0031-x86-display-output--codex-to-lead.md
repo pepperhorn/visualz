@@ -19,7 +19,8 @@ Resolve default x86 output before GL startup, request vsync, pace actual frames,
 
 ## Acceptance criteria
 - [x] Pre-GL x86 auto defaults use high output; a single connector's largest progressive mode name within 1920×1080 wins. Pi/ARM auto and explicit low remain 1280×720. Explicit dimensions win independently. Missing/ambiguous connector data uses the profile default.
-- [x] `set_mode(..., vsync=1)` requests swap interval 1; an error retries without vsync. Software pacing also covers drivers which only warn or ignore the request, at min(60, SDL current refresh). Render and flip time count toward the interval; status still measures completed frames without fabricating an fps cap.
+- [x] On the pre-GL x86/high host profile, `set_mode(..., vsync=1)` requests swap interval 1; an error retries without vsync. Software pacing also covers drivers which only warn or ignore the request, at min(60, SDL current refresh). Render and flip time count toward the interval; status still measures completed frames without fabricating an fps cap. Pi/ARM keeps the original default-interval set-mode and flip-only swap behavior.
+- [ ] Reported-fps cap remains pending the lead sampler follow-up after PR #40 merges.
 - [x] Fake tests cover sizing, profile choice, mode-name preference, explicit settings, connector failures, vsync fallback, refresh lookup and timing.
 - [ ] Same-size interlaced/progressive scanout selection needs the host fix below; SDL cannot expose this choice safely. No live host changes made.
 - [x] Full verification passes after cleanup.
@@ -51,8 +52,26 @@ The existing profile contract test now fakes absent connector modes; the host ha
 
 Orch-deslop: reviewed the full code diff, tests, return document and PR prose. Kept the SDL fallback because the external driver may refuse vsync; kept sysfs error handling because connectors can disappear. Formatted only owned files. Final verification follows the cleanup.
 
-## Open questions and follow-ups
+## Follow-ups
 - Lead: validate on videopc after merge, including `curl http://localhost:<port>/api/stage/status` and `sudo grep -m1 'mode:' /sys/kernel/debug/dri/1/state`; rerun 0025 mode fps qualification.
-- `visualz/__main__.py` timestamps fps before drawing/swapping; its first reporting interval can include one extra startup frame. Actual swaps are paced, but strict first-sample accuracy requires moving fps sampling after `context.swap()` once 0029 releases that file. I did not edit it because the dispatch explicitly prohibits that change.
+- `visualz/__main__.py` timestamps fps before drawing/swapping; its first reporting interval can include one extra startup frame. Actual swaps are paced, but strict first-sample accuracy requires moving fps sampling after `context.swap()` after 0030 (PR #40) merges, as a lead-owned quick follow-up. I did not edit it because the dispatch explicitly prohibits that change.
 - Lead: sequence the connector-specific EDID override if SDL still selects interlaced output. Progressive scanout remains unqualified until then.
 - For GBrain: SDL2's public mode identity omits interlace; same-size/refresh scanout fixes belong in a corrected host EDID rather than private SDL structure manipulation.
+
+
+## Review round 1
+Review on `c4daa93` found that the swap interval request and software pacing changed Pi presentation. Both are now gated by the existing pre-GL `host_profile() == "high"` check, which identifies x86. Other hosts call `set_mode(size, flags)` without a vsync argument and `swap()` only calls `flip()`; they do not query refresh, sample the pacing clock or sleep. New mocked ARMv7 and AArch64 tests assert those calls, alongside the existing x86 vsync/fallback tests.
+
+The fps sampler finding remains a follow-up in `visualz/__main__.py`, owned by 0030 / PR #40. The lead will fix matching sample/count boundaries after #40 merges. This round leaves that file untouched and does not claim the reported-fps acceptance criterion is complete.
+
+Round 1 validation:
+```text
+$ .venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+================= 670 passed, 94 skipped in 311.89s (0:05:11) ==================
+
+$ xvfb-run -a sh -c '.venv/bin/ruff check . && .venv/bin/pytest'
+All checks passed!
+================= 764 passed, 93 warnings in 342.37s (0:05:42) =================
+```
+The second run followed orch-deslop and covered the GL tests skipped without a display. The 27 targeted schema/GL tests also passed. `git diff --check` passed; only the owned GL module, GL tests and this return handoff changed during round 1. Orch-deslop reviewed the full branch diff and prose; no further cleanup was needed.

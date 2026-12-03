@@ -9,6 +9,8 @@ import logging
 import os
 import time
 
+from visualz.schema.profiles import host_profile
+
 VERTEX = """attribute vec2 position;
 attribute vec2 texcoord;
 varying vec2 uv;
@@ -61,6 +63,7 @@ class Context:
         import pygame
 
         self.pygame = pygame
+        self.frame_period = None
         try:
             pygame.display.init()
             pygame.display.gl_set_attribute(
@@ -72,13 +75,18 @@ class Context:
             flags = pygame.OPENGL | pygame.DOUBLEBUF
             if not window:
                 flags |= pygame.FULLSCREEN
-            try:
-                pygame.display.set_mode(size, flags, vsync=1)
-            except pygame.error:
-                logging.getLogger(__name__).warning("Vsync refused; using software frame pacing")
-                pygame.display.set_mode(size, flags, vsync=0)
-            self.frame_period = 1 / min(60, display_refresh(pygame))
-            self.last_swap = time.monotonic()
+            if host_profile() == "high":
+                try:
+                    pygame.display.set_mode(size, flags, vsync=1)
+                except pygame.error:
+                    logging.getLogger(__name__).warning(
+                        "Vsync refused; using software frame pacing"
+                    )
+                    pygame.display.set_mode(size, flags, vsync=0)
+                self.frame_period = 1 / min(60, display_refresh(pygame))
+                self.last_swap = time.monotonic()
+            else:
+                pygame.display.set_mode(size, flags)
             pygame.mouse.set_visible(window)
             self.size = size
             gl = api()
@@ -96,6 +104,8 @@ class Context:
 
     def swap(self):
         self.pygame.display.flip()
+        if self.frame_period is None:
+            return
         remaining = self.frame_period - (time.monotonic() - self.last_swap)
         if remaining > 0:
             time.sleep(remaining)
