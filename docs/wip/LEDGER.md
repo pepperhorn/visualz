@@ -25,6 +25,7 @@ Next ID: 0018
 | 0029 | [quick] Control UI port 5211 → 3502 everywhere | closed | — | review: codex/gpt-6.2-sol | orch/0029-control-port-3502 | https://github.com/pepperhorn/visualz/pull/38 | — | — | — | — | [quick](../handoffs/2026-12-03-0029-control-port-3502--lead-to-codex.md) | 2026-12-03 |
 | 0030 | HTTPS control UI on 443 with a Let's Encrypt cert (Cloudflare DNS-01) | in-review | review 0030-t1-review-r2 | review: codex/gpt-6.2-sol | orch/0030-t1-https-control | https://github.com/pepperhorn/visualz/pull/40 | — | 0030-t1-impl-r1 | [spec](../specs/0030-https-control.md) | [plan](../plans/0030-https-control.md) | [T1](../handoffs/2026-12-03-0030-t1-https-control--lead-to-codex.md) | 2026-12-03 |
 | 0031 | [quick] x86 display output: native 1080p, vsync, progressive mode (S21–S23) | in-review | review 0031-review-r2 | review: codex/gpt-6.2-sol | orch/0031-x86-display-output | https://github.com/pepperhorn/visualz/pull/39 | — | 0031-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0031-x86-display-output--lead-to-codex.md) | 2026-12-03 |
+| 0032 | [quick] Green On state for Live overlay tiles | dispatched | lead: delegate | codex/gpt-6.1-sol | orch/0032-live-overlay-green | — | — | — | — | — | [quick](../handoffs/2026-12-03-0032-live-overlay-green--lead-to-codex.md) | 2026-12-03 |
 
 ## Done / closed
 
