@@ -12,7 +12,7 @@ Spec 0025 AC8. Run by the lead over SSH on 2026-12-03, with the human attaching 
 | Boot disk | 128 GB M.2 2230 NVMe, LVM root |
 | Recordings | TOSHIBA DT01ACA050 500 GB 7200 rpm, ext4 `VZREC` at `/srv/visualz-recordings` |
 | Hostname | `videopc` (mDNS `videopc.local` answers on the LAN); IP from DHCP |
-| Visualz | main @ 378ab7d (with 0029 port 3502 and 0031 display fixes) |
+| Visualz | main @ 6f29e30 (with 0029 port 3502, 0030 HTTPS, 0031 display fixes, 0035 fps sampler) |
 
 ## Display
 | Item | Result |
@@ -21,7 +21,7 @@ Spec 0025 AC8. Run by the lead over SSH on 2026-12-03, with the human attaching 
 | Detected profile | `high` |
 | Connector | HDMI-A-1 to an "M40" screen |
 | Output mode | **1920×1080 progressive @ 60 Hz** (crtc `1920x1080` 148.5 MHz) |
-| Vsync | on (0031): about 59 fps reported; the sampler's off-by-one is S24 |
+| Vsync | on (0031): 58.9–59.0 fps reported, also after the 0035 sampler fix, so about one vblank a second is missed (S27) |
 
 **EDID override (host-specific).** This screen's EDID lists 1920×1080i as its preferred mode. KMS and SDL pick that mode even with `video=HDMI-A-1:1920x1080@60`, and SDL has no control over interlacing. The fix on this host:
 - `/lib/firmware/edid/videopc-hdmi.bin` is the screen's own EDID with base DTD 0 replaced by the CEA 1080p60 timing (`02 3a 80 18 71 38 2d 40 58 2c 45 00`) and the checksum fixed.
@@ -54,6 +54,13 @@ Every mode holds at least 55 fps, so **AC3 passes**. The Visualz process used ab
 - The control server is listening 7.6 s after kernel start.
 - The stage starts on boot with no keyboard attached.
 - **Pending:** the human confirms the BIOS setting AC Recovery = Power On, then a mains pull-and-restore test.
+
+## HTTPS (0030)
+- `https://videopc.creativeranges.org/control` serves on 443 with a Let's Encrypt certificate (DNS-01 through Cloudflare); `stage.tls.active` is true.
+- The service runs as `visualz` with only `AmbientCapabilities=cap_net_bind_service` added.
+- `visualz-certbot-renew --dry-run --run-deploy-hooks` succeeded on 2026-12-03 (AC3). It waits a random delay of up to about 8 minutes when run without a terminal.
+- HTTP on 3502 stays up alongside it.
+- **Pending:** AC1, a phone test from iPhone and Android; AC2, HTTP with the internet unplugged.
 
 ## Devices
 | Device | Result |
