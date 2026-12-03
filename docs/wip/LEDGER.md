@@ -29,12 +29,12 @@ Next ID: 0018
 | 0033 | [quick] Scenes: sticky composite preview at top, controls below, Show/Hide toggle | in-review | review 0033-review-r3 | implement: codex/gpt-6.1-sol | orch/0033-scenes-sticky-preview | https://github.com/pepperhorn/visualz/pull/45 | — | 0033-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0033-scenes-sticky-preview--lead-to-codex.md) | 2026-12-03 |
 | 0034 | Live stage mirror in the control UI (S26) | in-review | review 0034-t1-review-r4; T2 UI waits for 0033 | implement: codex/gpt-6.1-sol | orch/0034-t1-stage-mirror | https://github.com/pepperhorn/visualz/pull/44 | — | 0034-t1-impl-r1 | — | — | [T1](../handoffs/2026-12-03-0034-t1-stage-mirror--lead-to-codex.md) | 2026-12-03 |
 | 0035 | [quick] Stage fps sampler off-by-one (S24) | closed | — | implement: codex/gpt-6.1-sol | orch/0035-fps-sampler | https://github.com/pepperhorn/visualz/pull/46 | — | 0035-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0035-fps-sampler--lead-to-codex.md) | 2026-12-03 |
-| 0036 | [quick] Friendly Audio input picker | ready | human: approve #47 merge; diff exceeds auto-merge limit | codex/gpt-6.1-sol | orch/0036-audio-input-picker | https://github.com/pepperhorn/visualz/pull/47 | /home/t3box/.t3/worktrees/visualz/t3-7ac003fc-4f201b2bac543597 | 0036-impl-r1 · 0036-review-r1 | — | — | [quick](../handoffs/2026-12-03-0036-audio-input-picker--lead-to-codex.md) | 2026-12-03 |
 
 ## Done / closed
 
 | K | Title | PR | Merged | Notes |
 |---|---|---|---|---|
+| 0036 | Friendly Audio input picker | https://github.com/pepperhorn/visualz/pull/47 | 2026-12-03 | Squash 1a1917b. Ruff and 17 targeted Chromium tests passed after merge. No deployment. |
 | 0024 | Scene builder and composable overlay layers | https://github.com/pepperhorn/visualz/pull/36 | 2026-12-03 | Squash c4c866c from approved 241ee8a, 789 app and 86 deployment tests. Deployed on videopc:3502 after snapshotting code and data to /var/backups/visualz-before-c4c866c.DcnRkK. Running stage 1920×1080, live service unsaved PNG preview and isolated guarded Recall passed; no test cue sent to the real stage. Pi unchanged. |
 | 0014 | Preview picker for styled choices (palette, font, assets, position) | https://github.com/pepperhorn/visualz/pull/31 | 2026-12-03 | Squash 345dcdc from approved head 0739d43 after 4 review rounds (4th approved by the human). Ruff and 745 tests (Chromium/Xvfb) on merged main. Adds read-only /fonts route: deploy needs a Visualz restart. Not deployed. |
 | 0019 | Live palette picker and twelve new presets | https://github.com/pepperhorn/visualz/pull/25 | 2026-12-02 | 5721263; deployed in videopi build ac834b5. |
@@ -92,6 +92,8 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+
+2026-12-03 0036 closed — user approved merge only. PR #47 squash 1a1917b; GitHub required a branch update, which changed only documentation relative to reviewed 77b5722. Merged runtime and tests equal updated head 5e5d99b. Ruff and 17 targeted Chromium tests passed on main. GBrain projects/visualz-friendly-audio-input-pr-47. No host changes.
 
 2026-12-03 0036 ready — R1 approved 77b5722 at https://github.com/pepperhorn/visualz/pull/47. Ruff, diff and 17 targeted Chromium tests passed. Separate 320px verification preserved saved aliases and mono device-only writes. No hardware test or hosted checks. Await merge approval due to size.
 
