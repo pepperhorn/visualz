@@ -4,7 +4,7 @@
 - Ledger: 0032 · Branch: orch/0032-live-overlay-green
 - Worktree: /home/t3box/.t3/worktrees/visualz/t3-9212f175-06f953ffc1689c29
 - Base commit: 50f785f · Port: 5520 (no persistent server)
-- PR: to be recorded in the lead ledger; draft title `Fill active Live overlay tiles green`
+- PR: https://github.com/pepperhorn/visualz/pull/41 (draft)
 
 ## Goal and context
 
