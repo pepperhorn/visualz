@@ -2970,6 +2970,13 @@
           true,
         );
         $("main").addEventListener("focusin", (event) => {
+          if (event.target.closest(".scene-controls"))
+            requestAnimationFrame(() => {
+              if (event.target !== document.activeElement) return;
+              event.target.style.scrollMarginTop =
+                `${$("scene-preview").offsetHeight + 12}px`;
+              event.target.scrollIntoView({ block: "nearest" });
+            });
           if (event.target.closest(".compact-look"))
             requestAnimationFrame(() => {
               if (event.target === document.activeElement)

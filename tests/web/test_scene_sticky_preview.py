@@ -188,3 +188,41 @@ async def test_scene_controls_use_one_input_and_desktop_columns(api, preview_pag
     await expect(number).to_be_hidden()
     assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     assert api[1].get()["scenes"]["sticky"]["look"]["brightness"] == 1
+
+
+@pytest.mark.parametrize("width,height", [(375, 667), (1280, 900)])
+async def test_tabbed_scene_controls_clear_sticky_preview(api, preview_page, width, height):
+    from playwright.async_api import expect
+
+    page = preview_page
+    await page.set_viewport_size({"width": width, "height": height})
+    await page.route("**/api/scenes/*/preview?*", lambda route: route.fulfill(
+        content_type="image/png", body=preview_png()))
+    c = await edit_scene(api, page)
+    await expect(c.get_by_alt_text("Unsaved scene composite preview")).to_be_visible()
+    toggle = page.locator("#scene-preview-toggle")
+    for index, shown in enumerate((True, False, True)):
+        if shown:
+            await c.get_by_role("button", name="Refresh scene preview", exact=True).focus()
+        else:
+            await toggle.focus()
+        await page.keyboard.press("Tab")
+        await expect(c.get_by_role("button", name="Update scene", exact=True)).to_be_focused()
+        for _ in range(12):
+            # Allow the focus handler and browser scrolling to finish before measuring.
+            await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+            position = await page.evaluate("""() => {
+                const focused = document.activeElement;
+                const rect = focused.getBoundingClientRect();
+                const preview = document.querySelector('#scene-preview').getBoundingClientRect();
+                const footer = document.querySelector('footer').getBoundingClientRect();
+                return {inControls: !!focused.closest('.scene-controls'),
+                    top: rect.top, bottom: rect.bottom,
+                    previewBottom: preview.bottom, footerTop: footer.top};
+            }""")
+            assert position["inControls"]
+            assert position["top"] >= position["previewBottom"] + 6
+            assert position["bottom"] <= position["footerTop"]
+            await page.keyboard.press("Tab")
+        if index < 2:
+            await toggle.click()

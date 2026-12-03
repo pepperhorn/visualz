@@ -61,3 +61,23 @@ None. Lead must arrange independent review and any required merge approval. No d
 - **Out-of-scope issues found:** None.
 - **Follow-ups:** PR #41 and #40 landed during verification. `git merge-tree --write-tree HEAD origin/main` returned clean against bd72054; no conflict resolution needed. Tests run on this branch, without those later main changes. Lead should review this head and perform its normal merged-main verification.
 - **For GBrain (lead to promote):** The Scenes preview now remembers visibility per device and hidden drafts do not generate preview requests.
+
+## Fix round 1 — keyboard focus below the sticky preview
+- **Review:** r1 on 33a7a24 requested changes because Tab from Refresh focused Update scene behind the sticky preview on phone and desktop.
+- **Root cause:** Focus scrolling cleared navigation and notices, but did not reserve space for the preview.
+- **Fix:** The Scene controls' focus handler measures the current preview height, assigns that height plus 12 px as the focused element's scroll margin, and scrolls it into view on the next animation frame. Existing root scroll padding continues to clear navigation, notices and the footer. Measuring on each focus accounts for shown, hidden and resized previews.
+- **Regression:** Chromium at 375×667 and 1280×900 tabs from Refresh (or the collapsed toggle) through twelve draft controls and checks each focused rectangle clears both the preview and footer. Repeat for shown → hidden → shown. The test fails on the reviewed head with Update covered and passes after the fix.
+- **Scope:** Only web/index.html, tests/web/test_scene_sticky_preview.py and this handoff changed in this round.
+- **orch-deslop:** Reviewed the seven-line handler and test diff; no cleanup needed.
+- **Focused verification:** Ruff passed; `8 passed in 31.43s` for the sticky preview browser tests.
+- **Full verification:** Passed after orch-deslop. Software EGL and headless Chromium avoid shared Xvfb failures; isolated pytest data avoids the shared /tmp quota. The warning is pygame's existing pkg_resources deprecation.
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+SDL_VIDEODRIVER=offscreen PYOPENGL_PLATFORM=egl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 .venv/bin/pytest -x -q --basetemp=/dev/shm/visualz-0033-r1-verify
+921 passed, 1 warning in 462.18s (0:07:42)
+git diff --check
+(no output)
+```
+- **Next:** Lead arranges independent re-review of the pushed head. No deployment.
