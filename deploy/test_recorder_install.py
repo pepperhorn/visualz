@@ -88,7 +88,7 @@ def test_native_profiles(tmp_path, monkeypatch, channels, rate, hardware):
         dict(rate=0),
         dict(hardware="plughw:XUSB,0"),
         dict(hardware='hw:X"USB,0'),
-        dict(port=5211),
+        dict(port=3502),
         dict(port=80),
         dict(port=65536),
         dict(record_dir="relative"),

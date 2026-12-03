@@ -41,7 +41,7 @@ from visualz.schema.profiles import media_options, archive_limit, resolve_profil
 from visualz.state import COLLECTIONS, merge
 from visualz.state.runtime import CommandQueueFull
 
-
+DEFAULT_PORT = 3502
 MAX_COMMAND_BODY = 64 * 1024
 
 
@@ -600,7 +600,7 @@ def create_app(store, telemetry=None, web_dir=None):
 class Server:
     """Server thread lifecycle. start() reports bind failures; close() joins cleanly."""
 
-    def __init__(self, store, port=5211, telemetry=None):
+    def __init__(self, store, port=DEFAULT_PORT, telemetry=None):
         self.store, self.port, self.telemetry = store, port, telemetry
         self.loop = None
         self.error = None

@@ -22,8 +22,6 @@ def test_main_loop_commands_status_and_restart(tmp_path):
             "-m",
             "visualz",
             "--window",
-            "--port",
-            "5211",
             "--size",
             "320x180",
             "--data-dir",
@@ -52,11 +50,11 @@ def test_main_loop_commands_status_and_restart(tmp_path):
         assert "Control:" in "".join(output), "".join(output)
 
         def get(path):
-            return json.load(urlopen("http://127.0.0.1:5211" + path, timeout=3))
+            return json.load(urlopen("http://127.0.0.1:3502" + path, timeout=3))
 
         def command(target, name, args):
             request = Request(
-                "http://127.0.0.1:5211/api/stage/command",
+                "http://127.0.0.1:3502/api/stage/command",
                 data=json.dumps(dict(target=target, name=name, args=args)).encode(),
                 headers={"Content-Type": "application/json"},
             )
@@ -66,8 +64,8 @@ def test_main_loop_commands_status_and_restart(tmp_path):
         assert status["stage"]["gl_renderer"]
         assert status["stage"]["resolution"] == [320, 180]
         assert status["stage"]["hostname"]
-        assert status["stage"]["control_port"] == 5211
-        assert status["stage"]["control_urls"][0].endswith(".local:5211/control")
+        assert status["stage"]["control_port"] == 3502
+        assert status["stage"]["control_urls"][0].endswith(".local:3502/control")
         assert len(status["stage"]["control_urls"]) == len(status["stage"]["ip_addresses"]) + 1
         assert isinstance(status["stage"]["ip_addresses"], list)
         assert status["camera"]["present"] is False

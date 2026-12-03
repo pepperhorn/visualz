@@ -102,5 +102,5 @@ install_service
 if [[ -n $wifi_ssid ]]; then
     nmcli --ask device wifi connect "$wifi_ssid"
 fi
-printf 'Installed. Reboot when ready. Control: http://%s.local:5211/control\n' "$(hostname)"
+printf 'Installed. Reboot when ready. Control: http://%s.local:3502/control\n' "$(hostname)"
 echo 'The stage owns tty1 after reboot. Keep SSH or tty2 available for maintenance.'
