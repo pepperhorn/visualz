@@ -160,3 +160,30 @@ owned files only
 Orch-deslop and the final verification rerun are complete. Ruff, shell syntax and whitespace checks pass. `/tmp` hit a per-user quota before one verification launch; completed task-owned pytest directories were removed, reusable pip cache was cleared, and subsequent tests use `TMPDIR=/home/t3box/.cache/visualz-0030-tests` with logs there. Source imports still come from this checkout under Python 3.11. No production credentials or live app were accessed.
 
 Lead follow-ups remain AC1–AC3 on videopc and G4 web ownership. The dedicated config directory/timer supersedes the earlier handoff sections describing the vendor timer override.
+
+
+## Fix round 4 — review on 6893da2
+
+Review: round 4 on `6893da2`, available in the [PR reviews](https://github.com/pepperhorn/visualz/pull/40).
+
+Only the rollback failure path changed. `commit_tls_unit` saves the original daemon-reload status, restores the previous TLS configuration, runs daemon-reload again, then invokes `systemctl restart visualz.service` on the restored configuration. It reports the original error and returns that original nonzero status. Recovery reload or restart failures each produce an explicit error message; neither hides the original error.
+
+The complete-install regression uses the production issuance/service-install functions with temporary paths and a stateful systemctl stub. It begins with a running HTTP-only service, records the installer's stop, fails the final TLS reload, verifies the TLS drop-in is removed before restart, and asserts the service is running again on the HTTP-only unit. A second case fails recovery restart and checks the clear recovery error while preserving exit 42. The existing drop-in restoration test now also checks explicit reporting when both recovery commands fail.
+
+Verification before orch-deslop: focused checks `164 passed in 29.38s`; full suite `681 passed, 94 skipped in 348.99s`. Ruff, shell syntax and whitespace checks pass. Orch-deslop reviewed the diff and prose and found no additional cleanup necessary; the required final verification rerun passed.
+
+```text
+export TMPDIR=/home/t3box/.cache/visualz-0030-tests
+.venv/bin/ruff check .
+All checks passed!
+.venv/bin/pytest
+681 passed, 94 skipped in 378.85s (0:06:18)
+.venv/bin/pytest tests/server/test_https_0030.py deploy -q
+164 passed in 32.66s
+bash -n deploy/install.sh deploy/tls/visualz-deploy deploy/tls/visualz-certbot-renew
+exit 0
+git diff --stat main...HEAD
+owned files only
+```
+
+Orch-deslop and its verification rerun are complete. No guide, credential, lineage, timer, listener or successful-install behavior changed. Existing on-device and G4 follow-ups remain with the lead.

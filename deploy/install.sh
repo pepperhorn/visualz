@@ -184,17 +184,25 @@ TLS_UNIT
         had_tls=true
     fi
     mv -f "$unit_stage" /etc/systemd/system/visualz.service.d/tls.conf
-    if ! systemctl daemon-reload; then
+    if systemctl daemon-reload; then
+        rm -f "$old_unit"
+    else
+        tls_reload_status=$?
         if [[ $had_tls == true ]]; then
             mv -f "$old_unit" /etc/systemd/system/visualz.service.d/tls.conf
         else
             rm -f /etc/systemd/system/visualz.service.d/tls.conf
         fi
         rm -f "$old_unit"
-        systemctl daemon-reload || true
-        return 1
+        if ! systemctl daemon-reload; then
+            echo 'visualz install: recovery daemon-reload failed after TLS rollback' >&2
+        fi
+        if ! systemctl restart visualz.service; then
+            echo 'visualz install: recovery restart of visualz.service failed after TLS rollback' >&2
+        fi
+        echo "visualz install: TLS daemon-reload failed (exit $tls_reload_status); restored previous TLS configuration" >&2
+        return "$tls_reload_status"
     fi
-    rm -f "$old_unit"
 }
 
 install_packages() {

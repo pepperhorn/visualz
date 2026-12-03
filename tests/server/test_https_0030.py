@@ -614,5 +614,68 @@ def test_tls_unit_reload_failure_restores_previous_dropin(tmp_path, tls_sandbox)
     result = subprocess.run(['bash', '-euc', functions + prefix
                              + '\nsystemctl() { return 42; }\ncommit_tls_unit',
                              'fixture', str(tmp_path)], capture_output=True, text=True)
-    assert result.returncode == 1, result.stderr
+    assert result.returncode == 42, result.stderr
+    assert 'recovery daemon-reload failed' in result.stderr
+    assert 'recovery restart of visualz.service failed' in result.stderr
+    assert 'TLS daemon-reload failed (exit 42)' in result.stderr
     assert target.read_text() == '[Service]\nExecStart=old command\n'
+
+
+@pytest.mark.parametrize('recovery_fails', [False, True])
+def test_complete_install_restarts_restored_unit_after_final_reload_failure(
+    tmp_path, tls_sandbox, recovery_fails,
+):
+    functions, prefix = tls_sandbox
+    script = (DEPLOY / 'install.sh').read_text()
+    service = script[script.index('install_service()'):script.index('# Run read-only preflights')]
+    service = service.replace('/etc/', f'{tmp_path}/etc/').replace(
+        '/opt/', f'{tmp_path}/opt/').replace('/var/', f'{tmp_path}/var/')
+    unit_text = '[Service]\nExecStart=/usr/bin/python3 -m visualz --port 3502\n'
+    unit = tmp_path / 'etc/systemd/system/visualz.service'
+    unit.parent.mkdir(parents=True)
+    unit.write_text(unit_text)
+    source = tmp_path / 'source'
+    (source / 'deploy/visualz.service').write_text(unit_text)
+    (source / 'deploy/udev').mkdir()
+    (source / 'deploy/udev/99-visualz-dmx.rules').write_text('test rule')
+    (tmp_path / 'running').touch()
+    stubs = r'''
+        check_install_paths() { :; }
+        getent() { return 0; }
+        id() { return 0; }
+        usermod() { :; }
+        udevadm() { :; }
+        rsync() { :; }
+        systemctl() {
+            echo "$*" >> "$test_root/actions"
+            case "$*" in
+                'stop visualz.service') rm "$test_root/running" ;;
+                daemon-reload)
+                    if [[ -e $test_root/etc/systemd/system/visualz.service.d/tls.conf ]]; then
+                        touch "$test_root/final-reload-failed"
+                        return 42
+                    fi ;;
+                'restart visualz.service')
+                    test -e "$test_root/final-reload-failed" || return 44
+                    test ! -e "$test_root/etc/systemd/system/visualz.service.d/tls.conf" || return 44
+                    grep -q -- '--port 3502' "$test_root/etc/systemd/system/visualz.service" || return 44
+                    if [[ $recovery_fails == true ]]; then return 43; fi
+                    touch "$test_root/running" ;;
+            esac
+            return 0
+        }
+    '''
+    stubs += '\nrecovery_fails=' + str(recovery_fails).lower() + '\n'
+    result = subprocess.run(['bash', '-euc', functions + service + prefix + stubs
+                             + '\nprepare_tls\ninstall_service', 'fixture', str(tmp_path)],
+                            capture_output=True, text=True)
+    assert result.returncode == 42, result.stderr
+    assert 'TLS daemon-reload failed (exit 42)' in result.stderr
+    assert unit.read_text() == unit_text
+    assert (tmp_path / 'running').exists() is not recovery_fails
+    actions = (tmp_path / 'actions').read_text().splitlines()
+    assert actions[-3:] == ['daemon-reload', 'daemon-reload', 'restart visualz.service']
+    if recovery_fails:
+        assert 'recovery restart of visualz.service failed' in result.stderr
+    else:
+        assert 'recovery restart of visualz.service failed' not in result.stderr
