@@ -45,3 +45,6 @@ Open PR #41 (0032, Live overlay tiles) also edits `web/index.html`, in the Live 
 .venv/bin/ruff check . && .venv/bin/pytest
 git diff --stat main...HEAD
 ```
+
+## Receiver ack
+I will move the composite preview before the scene controls, keep it sticky with capped phone/desktop sizing, and add an accessible Show/Hide button with local device persistence. Hidden previews will stop scheduling requests; showing refreshes once. I own only Scene builder CSS/layout and its preview visibility gates in web/index.html, tests/web/test_scene_sticky_preview.py, and these 0033 handoffs. I will preserve the existing request/revision/object URL behavior and stay out of PR #41's Live area. No open questions.
