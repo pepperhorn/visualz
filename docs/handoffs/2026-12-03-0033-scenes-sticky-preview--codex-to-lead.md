@@ -19,8 +19,8 @@ Keep the composite preview visible above scene controls and let the operator hid
 - **Out / do not touch:** Live overlay styling (PR #41), saving, Recall, server and renderer behavior, dependencies, ledger and other docs.
 
 ## Acceptance criteria
-- [x] Composite image, elapsed input and Refresh are before the draft controls, sticky below the existing navigation and notices.
-- [x] Preview height capped at 40dvh on phones and 55dvh on desktop; image scales to fit.
+- [x] Composite image, elapsed input and Refresh are before draft controls. The preview is sticky on tall screens without a notice, and scrolls normally on screens up to 500 px tall or while a notice is visible.
+- [x] Sticky preview height capped at 40dvh on phones and 55dvh on desktop. Short screens use a normal block with a 90–160 px image frame. Notices do not shrink the preview.
 - [x] Native Show/Hide button has aria-expanded and aria-controls; hidden body leaves a slim sticky header.
 - [x] Hidden previews stop debounce/retry scheduling and request dispatch. Showing schedules one fresh request through the existing coalescing pipeline.
 - [x] Device choice uses localStorage with guarded reads/writes, shown by default.
@@ -35,7 +35,7 @@ git diff --check
 git diff --stat main...HEAD
 ```
 
-Final post-deslop command and output:
+Initial implementation verification (later fix rounds below):
 ```text
 .venv/bin/ruff check .
 All checks passed!
@@ -96,6 +96,26 @@ git diff --check
 All checks passed!
 SDL_VIDEODRIVER=offscreen PYOPENGL_PLATFORM=egl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 .venv/bin/pytest -x -q --basetemp=/dev/shm/visualz-0033-r2-verify
 925 passed, 1 warning in 477.16s (0:07:57)
+git diff --check
+(no output)
+```
+- **Next:** Lead arranges independent re-review. No deployment.
+
+
+## Fix round 3 — usable preview with notices, no unwanted scroll restoration
+- **Review:** r3 on 1cc9531 found a zero-height preview body on short/narrow screens, clipping after the normal Scene saved notice, and deliberate scrolling undone by an unchanged preview response.
+- **Fix:** Use normal page flow for all viewports at most 500 px tall and whenever a notice is shown. Short screens reserve a 90–160 px image frame; remove the notice-dependent height formula and compact row that could clip controls. Taller screens without notices retain the sticky preview.
+- **Observer / focus:** Keep the observer attached to the same reconciled node. Establish its baseline height on attachment and ignore unchanged heights. Focus scrolling checks the actual visible bounds before scrolling, and reserves preview clearance only when it is sticky. Preview inputs also use the header/footer clearance in normal flow.
+- **Regression:** Five notice cases cover 600×375, 667×375, 568×320, 375×667 and 1280×900, including shown/hidden/reshown controls and image height. Three delayed-response cases wheel 700 px into the draft while leaving Update focused, then assert the image leaves scrollY, focus and preview height unchanged. Existing focus/resize regressions remain.
+- **Scope / orch-deslop:** Reviewed only the owned HTML, preview tests and handoff diff. Removed the narrow-screen special row and unnecessary observer reconnections; kept one bounds-aware focus helper.
+- **Focused verification:** Ruff passed; `20 passed in 58.03s` before a formatting-only cleanup.
+- **Full verification:** Passed after orch-deslop with software EGL and headless Chromium. Test data is isolated in /dev/shm; the warning is pygame's existing pkg_resources deprecation.
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+SDL_VIDEODRIVER=offscreen PYOPENGL_PLATFORM=egl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 .venv/bin/pytest -x -q --basetemp=/dev/shm/visualz-0033-r3-verify
+933 passed, 1 warning in 491.71s (0:08:11)
 git diff --check
 (no output)
 ```
