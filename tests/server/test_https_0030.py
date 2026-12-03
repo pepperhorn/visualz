@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import shlex
 import ssl
 import subprocess
 import sys
@@ -193,11 +194,17 @@ def tls_sandbox(tmp_path, certificate):
     script = (DEPLOY / 'install.sh').read_text()
     functions = script[script.index('check_tls_options()'):script.index('install_packages()')]
     hook = (DEPLOY / 'tls/visualz-deploy').read_text()
-    functions = functions.replace('/etc/', f'{tmp_path}/etc/')
+    functions = functions.replace('/etc/', f'{tmp_path}/etc/').replace(
+        '/usr/local/', f'{tmp_path}/usr/local/')
     hook = hook.replace('/etc/', f'{tmp_path}/etc/')
     source = tmp_path / 'source/deploy/tls'
     source.mkdir(parents=True)
     (source / 'visualz-deploy').write_text(hook)
+    (source / 'check-credentials.py').write_text((DEPLOY / 'tls/check-credentials.py').read_text())
+    wrapper = (DEPLOY / 'tls/visualz-certbot-renew').read_text().replace(
+        '/etc/', f'{tmp_path}/etc/').replace('/usr/local/', f'{tmp_path}/usr/local/').replace(
+        '/usr/bin/certbot', str(tmp_path / 'fake-certbot'))
+    (source / 'visualz-certbot-renew').write_text(wrapper)
     prefix = r'''
         test_root=$1
         source_dir=$test_root/source
@@ -434,3 +441,99 @@ def test_overlapping_hooks_publish_their_own_pairs(tmp_path, tls_sandbox):
             if child and child.poll() is None:
                 child.kill()
                 child.communicate()
+
+
+@pytest.mark.parametrize('invocation', ['manual', 'scheduled'])
+def test_renewal_validates_replaced_credentials(tmp_path, tls_sandbox, invocation):
+    functions, prefix = tls_sandbox
+    credentials = tmp_path / 'cloudflare.ini'
+    credentials.write_text('dns_cloudflare_api_token = synthetic_valid_value\n')
+    setup = subprocess.run(['bash', '-euc', functions + prefix + '\nprepare_tls\ninstall_tls',
+                            'fixture', str(tmp_path)], capture_output=True, text=True)
+    assert setup.returncode == 0, setup.stderr
+    fake = tmp_path / 'fake-certbot'
+    fake.write_text(f"""#!/bin/bash
+printf '%s\\n' "$*" > "{tmp_path / 'certbot-called'}"
+""")
+    fake.chmod(0o755)
+    wrapper = str(tmp_path / 'usr/local/sbin/visualz-certbot-renew')
+    unit = (tmp_path / 'etc/systemd/system/certbot.service.d/visualz.conf').read_text()
+    if invocation == 'scheduled':
+        command = shlex.split(next(line.removeprefix('ExecStart=') for line in unit.splitlines()
+                                   if line.startswith('ExecStart=') and line != 'ExecStart='))
+        assert command == [wrapper, '-q']
+    else:
+        command = [wrapper, '--dry-run', '--run-deploy-hooks']
+    valid = subprocess.run(command, capture_output=True, text=True)
+    assert valid.returncode == 0, valid.stderr
+    assert (tmp_path / 'certbot-called').read_text().strip() == 'renew ' + ' '.join(command[1:])
+    (tmp_path / 'certbot-called').unlink()
+    credentials.write_text('SYNTHETIC_ROTATED_TOKEN_NEVER_PRINT\n')
+    invalid = subprocess.run(command, capture_output=True, text=True)
+    assert invalid.returncode != 0
+    assert not (tmp_path / 'certbot-called').exists()
+    assert 'SYNTHETIC_ROTATED_TOKEN_NEVER_PRINT' not in invalid.stdout + invalid.stderr
+    assert invalid.stderr.strip() == 'visualz install: invalid Cloudflare credentials format'
+
+
+@pytest.mark.parametrize('failure', ['hook', 'timer'])
+def test_tls_deployment_failure_keeps_existing_service_running(tmp_path, tls_sandbox, failure):
+    functions, prefix = tls_sandbox
+    script = (DEPLOY / 'install.sh').read_text()
+    service = script[script.index('install_service()'):script.index('# Run read-only preflights')]
+    service = service.replace('/etc/', f'{tmp_path}/etc/').replace(
+        '/opt/', f'{tmp_path}/opt/').replace('/var/', f'{tmp_path}/var/')
+    unit = tmp_path / 'etc/systemd/system/visualz.service'
+    unit.parent.mkdir(parents=True)
+    unit.write_text('existing service')
+    udev = tmp_path / 'source/deploy/udev'
+    udev.mkdir()
+    (udev / '99-visualz-dmx.rules').write_text('test rule')
+    stubs = '''
+        check_install_paths() { :; }
+        getent() { return 0; }
+        id() { return 0; }
+        usermod() { :; }
+        udevadm() { :; }
+        systemctl() {
+            printf '%s\\n' "$*" >> "$test_root/service-actions"
+            if [[ "$*" == 'stop visualz.service' ]]; then touch "$test_root/stopped"; fi
+    '''
+    if failure == 'timer':
+        stubs += "        if [[ \"$*\" == 'enable --now certbot.timer' ]]; then return 42; fi\n"
+    stubs += '        return 0\n    }\n'
+    if failure == 'hook':
+        (tmp_path / 'source/deploy/tls/visualz-deploy').write_text('#!/bin/bash\nexit 42\n')
+    result = subprocess.run(['bash', '-euc', functions + service + prefix + stubs
+                             + '\nprepare_tls\ninstall_service', 'fixture', str(tmp_path)],
+                            capture_output=True, text=True)
+    assert result.returncode == 42, result.stderr
+    assert unit.read_text() == 'existing service'
+    assert not (tmp_path / 'stopped').exists()
+    if (tmp_path / 'service-actions').exists():
+        assert 'stop visualz.service' not in (tmp_path / 'service-actions').read_text()
+
+
+def test_symlink_loop_reports_error_and_recovers_on_python311(tmp_path, certificate, running):
+    cert, key = certificate('loop-recovery')
+    generation = tmp_path / 'generation'
+    generation.mkdir()
+    (generation / 'fullchain.pem').write_bytes(cert.read_bytes())
+    (generation / 'privkey.pem').write_bytes(key.read_bytes())
+    current = tmp_path / 'current'
+    current.symlink_to(generation, target_is_directory=True)
+    server, store = running(tls_cert=current / 'fullchain.pem',
+                            tls_key=current / 'privkey.pem', tls_port=free_port())
+    wait_for(lambda: store.runtime.status()['stage'].get('tls', {}).get('active'))
+    current.unlink()
+    current.symlink_to(current)
+    if sys.version_info[:2] == (3, 11):
+        with pytest.raises(RuntimeError):
+            current.resolve(strict=True)
+    wait_for(lambda: store.runtime.status()['stage']['tls'].get('error'))
+    assert 'Cannot resolve TLS paths' in http_status(server)['tls']['error']
+    assert http_status(server)['tls']['active'] is False
+    current.unlink()
+    current.symlink_to(generation, target_is_directory=True)
+    wait_for(lambda: store.runtime.status()['stage']['tls']['active'])
+    assert http_status(server)['tls']['error'] is None

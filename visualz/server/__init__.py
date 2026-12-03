@@ -653,11 +653,15 @@ class Server:
     def _tls_paths(self):
         if not self.tls_cert or not self.tls_key:
             raise ValueError("TLS needs both a certificate and a key")
-        cert, key = Path(self.tls_cert), Path(self.tls_key)
-        if cert.parent == key.parent:
-            generation = cert.parent.resolve(strict=True)
-            return generation / cert.name, generation / key.name
-        return cert.resolve(strict=True), key.resolve(strict=True)
+        try:
+            cert, key = Path(self.tls_cert), Path(self.tls_key)
+            if cert.parent == key.parent:
+                generation = cert.parent.resolve(strict=True)
+                return generation / cert.name, generation / key.name
+            return cert.resolve(strict=True), key.resolve(strict=True)
+        except Exception as exc:
+            # Path.resolve raises RuntimeError for symlink loops on Python 3.11.
+            raise ValueError(f"Cannot resolve TLS paths ({type(exc).__name__})") from None
 
     def _tls_context(self, cert_path, key_path):
         if not 1 <= self.tls_port <= 65535:

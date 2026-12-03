@@ -1,0 +1,5 @@
+#!/bin/bash
+set -euo pipefail
+read -r credentials < /etc/visualz/tls-credentials
+/usr/bin/python3 /usr/local/lib/visualz/check-credentials.py "$credentials"
+exec /usr/bin/certbot renew "$@"

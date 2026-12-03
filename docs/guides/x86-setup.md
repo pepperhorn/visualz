@@ -423,7 +423,9 @@ expiry notices. The installer validates that the credentials file contains exact
 `dns_cloudflare_api_token = <value>` line (plus optional `#` comments or blank lines)
 before invoking certbot. It obtains and validates the certificate before stopping
 or replacing Visualz, and reuses a current certificate. It installs the
-renewal hook, enables `certbot.timer`, and adds a systemd drop-in granting only
+renewal hook, routes `certbot.service` through the same credentials validator
+using `/usr/local/sbin/visualz-certbot-renew`, enables `certbot.timer`, and adds
+a systemd drop-in granting only
 `CAP_NET_BIND_SERVICE`. Without TLS options a fresh install stays HTTP-only;
 an upgrade without these options preserves an existing TLS drop-in.
 
@@ -439,8 +441,14 @@ live meters, and a working control change. Browser developer tools should show
 curl http://localhost:3502/api/stage/status
 sudo systemctl show visualz -p User -p AmbientCapabilities
 sudo systemctl status certbot.timer
-sudo certbot renew --dry-run --run-deploy-hooks
+sudo /usr/local/sbin/visualz-certbot-renew --dry-run --run-deploy-hooks
 ```
+
+Use the wrapper for every manual renewal, including after rotating the token.
+It rejects malformed replacements before certbot runs, without printing input.
+The timer uses this same wrapper; do not call `certbot renew` directly.
+TLS publication and timer setup finish before the installer stops Visualz, so
+a failure in those steps leaves the running stage and HTTP available.
 
 The last command tests DNS renewal and the deploy hook; [Certbot dry-run hooks](https://eff-certbot.readthedocs.io/en/stable/man/certbot.html) use the
 active certificate, not the staging certificate. The hook publishes a complete

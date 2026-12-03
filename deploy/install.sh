@@ -152,6 +152,16 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 ExecStart=
 ExecStart=/usr/bin/python3 -m visualz --data-dir /var/lib/visualz/data --port 3502 --tls-cert /etc/visualz/tls/current/fullchain.pem --tls-key /etc/visualz/tls/current/privkey.pem --tls-port 443
 TLS_UNIT
+    install -d -m 0755 /usr/local/lib/visualz /usr/local/sbin /etc/systemd/system/certbot.service.d
+    install -m 0644 "$source_dir/deploy/tls/check-credentials.py" /usr/local/lib/visualz/check-credentials.py
+    install -m 0755 "$source_dir/deploy/tls/visualz-certbot-renew" /usr/local/sbin/visualz-certbot-renew
+    printf '%s\n' "$tls_credentials" > /etc/visualz/tls-credentials
+    chmod 0600 /etc/visualz/tls-credentials
+    cat > /etc/systemd/system/certbot.service.d/visualz.conf <<'RENEW_UNIT'
+[Service]
+ExecStart=
+ExecStart=/usr/local/sbin/visualz-certbot-renew -q
+RENEW_UNIT
     systemctl daemon-reload
     systemctl enable --now certbot.timer
 }
@@ -182,6 +192,7 @@ install_service() {
     udevadm control --reload-rules
     udevadm trigger --subsystem-match=tty
     # Stop before replacing code; leave persistent state untouched.
+    install_tls
     systemctl stop visualz.service 2>/dev/null || true
     install -d -m 0755 /opt/visualz
     for directory in visualz web tools; do
@@ -204,7 +215,6 @@ install_packages
 prepare_tls
 [[ $platform != pi ]] || configure_pi
 install_service
-install_tls
 if [[ -n $wifi_ssid ]]; then
     nmcli --ask device wifi connect "$wifi_ssid"
 fi

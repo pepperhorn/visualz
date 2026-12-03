@@ -14,7 +14,7 @@
 Add optional HTTPS alongside HTTP, with certificate renewal and TLS failures isolated from the stage. See the [dispatch](2026-12-03-0030-t1-https-control--lead-to-codex.md) for acceptance criteria and deployment scope.
 
 ## Scope
-- **In / files owned:** `visualz/server/__init__.py`, `visualz/__main__.py`, `deploy/install.sh`, new `deploy/tls/visualz-deploy`, `tests/server/test_https_0030.py`, `docs/guides/x86-setup.md`, own handoffs.
+- **In / files owned:** `visualz/server/__init__.py`, `visualz/__main__.py`, `deploy/install.sh`, `deploy/tls/` (deploy hook, renewal wrapper and credentials validator), `tests/server/test_https_0030.py`, `docs/guides/x86-setup.md`, own handoffs.
 - **Out:** live deployment, real certbot/network calls in tests, credentials retrieval, authentication, redirects, Pi TLS, `web/**`, renderer, DMX, ledger.
 - The base service file is unchanged; TLS configuration is installed as a conditional drop-in.
 
@@ -29,7 +29,7 @@ Add optional HTTPS alongside HTTP, with certificate renewal and TLS failures iso
 ```bash
 .venv/bin/ruff check . && .venv/bin/pytest
 .venv/bin/pytest tests/server/test_https_0030.py deploy -q
-bash -n deploy/install.sh deploy/tls/visualz-deploy
+bash -n deploy/install.sh deploy/tls/visualz-deploy deploy/tls/visualz-certbot-renew
 git diff --stat main...HEAD
 ```
 
@@ -97,3 +97,31 @@ owned files only
 Orch-deslop and the required verification rerun are complete. The fix-round commit on this branch contains these results and all five fixes.
 
 No new scope decisions or deployment. The existing G4 web-page ownership gap remains with the lead.
+
+
+## Fix round 2 — review on 620f62a
+
+All r1 fixes remain. Three additional gaps are fixed within T1 ownership:
+
+1. Installed `/usr/local/sbin/visualz-certbot-renew` validates the configured INI with the installed copy of the same validator before executing certbot. A `certbot.service` drop-in routes the vendor timer through this wrapper; the guide uses it for manual dry runs too. A pre-hook alone was rejected because a failing certbot hook is not an abort gate. Tests replace previously valid credentials with a malformed synthetic token and assert both scheduled and manual invocations fail without calling certbot or exposing input.
+2. `install_service` prepares the service account, then completes TLS publication, renewal-wrapper setup and timer enablement before stopping or replacing Visualz. A failed deploy hook or masked timer leaves the prior service running. Regression tests execute the production service function after successful fake issuance and assert hook/timer failures cause no stop and no base-unit replacement.
+3. `_tls_paths` converts all normal path-resolution exceptions into a retryable TLS error at the path boundary, including Python 3.11's `RuntimeError` for symlink loops. The watcher reports inactive TLS and continues polling. A test creates a real self-referential link, checks the 3.11 exception behavior and HTTP status, then restores the generation and verifies recovery.
+
+Fetched main at `378ab7d` merges cleanly with this branch (`git merge-tree --write-tree HEAD origin/main` passed). Per the lead's instruction, no merge or rebase was performed.
+
+Focused verification: `160 passed in 25.09s`; ruff, shell syntax (including the renewal wrapper) and whitespace checks pass. Full verification before cleanup passed (`677 passed, 94 skipped in 328.12s`). Orch-deslop removed a redundant test comment and wrapped a guide line; focused checks passed again (`160 passed in 25.09s`). Final full verification passed (`677 passed, 94 skipped in 322.06s`).
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+.venv/bin/pytest
+677 passed, 94 skipped in 322.06s (0:05:22)
+.venv/bin/pytest tests/server/test_https_0030.py deploy -q
+160 passed in 25.09s
+bash -n deploy/install.sh deploy/tls/visualz-deploy deploy/tls/visualz-certbot-renew
+exit 0
+git diff --stat main...HEAD
+owned files only
+```
+
+Orch-deslop and its verification rerun are complete. On-device AC1–AC3 and the G4 web-page ownership gap remain with the lead. No real credentials or live installation were accessed.
