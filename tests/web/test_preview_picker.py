@@ -498,30 +498,31 @@ async def test_row_deletion_restores_focus_inside_surviving_editor(api, picker_p
     await expect(editor).not_to_be_visible()
 
 
-async def test_deleted_scene_with_collapsed_mobile_navigation_restores_visible_focus(
-    api, picker_page
-):
+async def test_deleted_saved_scene_keeps_inline_draft_and_picker_focus(api, picker_page):
     from playwright.async_api import expect
 
     page, store = picker_page, api[1]
     await page.get_by_role("button", name="Scenes", exact=True).click()
     page.once("dialog", lambda dialog: dialog.accept("Focus scene"))
-    await page.get_by_role("button", name="Save current scene", exact=True).click()
-    editor = page.locator("#editor")
-    await expect(editor).to_be_visible()
-    await editor.get_by_role("button", name="Close", exact=True).click()
+    await page.get_by_role("button", name="New scene from live", exact=True).click()
+    builder = page.locator("#scene-builder")
+    await builder.get_by_role("button", name="Save scene", exact=True).click()
+    await builder.get_by_role("button", name="Update scene", exact=True).wait_for()
     await page.locator("#more > summary").click()
     await expect(page.get_by_role("button", name="Scenes", exact=True)).not_to_be_visible()
-    await page.get_by_role("button", name="Edit", exact=True).click()
-    await editor.get_by_label("Palette", exact=True).click()
+    trigger = builder.get_by_label("Palette", exact=True)
+    await trigger.click()
     scene_id = next(iter(store.get()["scenes"]))
     response = await api[0].delete("/api/scenes/" + scene_id)
     assert response.status == 200
-    await expect(page.locator(".picker-popup")).to_have_count(0)
-    await expect(editor).not_to_be_visible()
-    await expect(page.locator("#more > summary")).to_be_focused()
-    await page.keyboard.press("Enter")
-    await expect(page.get_by_role("button", name="Scenes", exact=True)).to_be_visible()
+    await expect(page.locator("main > .list .card")).to_have_count(0)
+    # A saved preset's removal does not discard its independent local draft.
+    await expect(builder).to_be_visible()
+    await expect(builder.get_by_label("Name", exact=True)).to_have_value("Focus scene")
+    await expect(page.locator(".picker-popup")).to_be_visible()
+    await page.keyboard.press("Escape")
+    await expect(trigger).to_be_focused()
+    assert not store.get()["scenes"]
 
 
 async def test_selected_option_shows_separate_keyboard_focus_cue(picker_page):

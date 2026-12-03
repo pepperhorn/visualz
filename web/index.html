@@ -1091,6 +1091,7 @@
           sceneBaseRevision = null,
           sceneConflict = false,
           sceneInputRevision = 0,
+          sceneDraftInstance = 0,
           sceneTemplateSelection = "",
           sceneTemplateInvalid = "",
           sceneTemplateDocument = null,
@@ -1255,6 +1256,16 @@
             ),
             authored.value,
           );
+        }
+        function fieldIntent(path) {
+          return {
+            path: [...path],
+            array: arrayContext(path),
+            sceneGeneration: state.live_scene.generation,
+            connectionEpoch,
+            sceneDraftInstance:
+              path[0] === "scene_draft" ? sceneDraftInstance : null,
+          };
         }
         let saveTail = Promise.resolve(),
           saveFailed = false;
@@ -1465,10 +1476,7 @@
                 throw Error("Stage disconnected. Changes were not sent.");
               checkScene(latest);
               guard?.(latest);
-              if (
-                job.authored &&
-                !matchesAuthored(latest, job.authored)
-              )
+              if (job.authored && !matchesAuthored(latest, job.authored))
                 throw Error(
                   "The array changed before this edit could save. Review the rows and try again.",
                 );
@@ -1989,7 +1997,9 @@
           trigger.setAttribute("aria-expanded", "false");
           if (restore) {
             if (
-              trigger.isConnected && !trigger.disabled && (!parent || parent.open)
+              trigger.isConnected &&
+              !trigger.disabled &&
+              (!parent || parent.open)
             )
               trigger.focus();
             else focusPickerFallback(parent);
@@ -2018,8 +2028,10 @@
             Math.max(12, Math.min(rect.left, innerWidth - bounds.width - 12)) +
             "px";
           popup.style.top =
-            Math.max(12, Math.min(rect.bottom + 4, innerHeight - bounds.height - 12)) +
-            "px";
+            Math.max(
+              12,
+              Math.min(rect.bottom + 4, innerHeight - bounds.height - 12),
+            ) + "px";
         }
         window.addEventListener("resize", clampPicker);
         window.visualViewport?.addEventListener("resize", clampPicker);
@@ -2027,7 +2039,8 @@
           if (!picker) return;
           const { trigger, list, filter } = picker;
           if (
-            !trigger.isConnected || trigger.disabled ||
+            !trigger.isConnected ||
+            trigger.disabled ||
             (picker.parent && !picker.parent.open) ||
             !documentExists(state, trigger.pickerConfig.path)
           ) {
@@ -2035,7 +2048,10 @@
             return;
           }
           if (
-            picker.authored.array && !matchesAuthored(state, picker.authored.array)
+            (picker.authored.sceneDraftInstance !== null &&
+              picker.authored.sceneDraftInstance !== sceneDraftInstance) ||
+            (picker.authored.array &&
+              !matchesAuthored(state, picker.authored.array))
           ) {
             const parent = picker.parent;
             closePicker(false);
@@ -2094,9 +2110,12 @@
           if (focusedKey !== undefined) {
             const target =
               enabled.find((node) => node.dataset.key === focusedKey) ||
-              enabled.find((node) => node.getAttribute("aria-selected") === "true") ||
+              enabled.find(
+                (node) => node.getAttribute("aria-selected") === "true",
+              ) ||
               enabled[0];
-            for (const node of enabled) node.tabIndex = node === target ? 0 : -1;
+            for (const node of enabled)
+              node.tabIndex = node === target ? 0 : -1;
             (
               target ||
               (filter.hidden ? picker.popup.querySelector("button") : filter)
@@ -2132,8 +2151,11 @@
           );
           popup.append(header, filter, list);
           const parent = trigger.closest("dialog");
-          const array = arrayContext(config.path);
-          if (array) array.field = config.path.slice(array.path.length);
+          const authored = fieldIntent(config.path);
+          if (authored.array)
+            authored.array.field = config.path.slice(
+              authored.array.path.length,
+            );
           const scroll = {
             x: window.scrollX,
             y: window.scrollY,
@@ -2150,10 +2172,7 @@
             popup,
             list,
             filter,
-            authored: {
-              path: [...config.path],
-              array,
-            },
+            authored,
           };
           document.documentElement.classList.add("picker-open");
           document.body.classList.add("picker-open");
@@ -2447,6 +2466,11 @@
               authoredPath = draft?.path || path,
               authored = draft?.array || arrayContext(authoredPath);
             if (
+              draft?.sceneDraftInstance != null &&
+              draft.sceneDraftInstance !== sceneDraftInstance
+            )
+              throw Error("Scene draft changed. Open its choices again.");
+            if (
               authoredPath.includes("items") &&
               authoredPath.at(-1) === "asset"
             )
@@ -2595,11 +2619,8 @@
             const node = event.currentTarget;
             if (!drafts.has(node))
               drafts.set(node, {
-                path: [...path],
-                array: arrayContext(path),
+                ...fieldIntent(path),
                 trigger: intervalTrigger,
-                sceneGeneration: state.live_scene.generation,
-                connectionEpoch,
               });
           };
           input.onblur = (event) => {
@@ -3471,6 +3492,7 @@
           )
             return;
           sceneLoadSequence++;
+          sceneDraftInstance++;
           releaseScenePreview();
           sceneDraft = copy(value);
           sceneOriginal = copy(value);
@@ -3666,6 +3688,7 @@
               )
                 return;
               sceneDraft = null;
+              sceneDraftInstance++;
               sceneLoadSequence++;
               sceneRevision++;
               releaseScenePreview();

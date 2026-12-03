@@ -780,3 +780,223 @@ async def test_latest_edit_request_wins_in_either_response_order(api, scene_page
     await expect(c.get_by_label("Name", exact=True)).to_have_value("Remote")
     await expect(c.get_by_label("Mode", exact=True)).to_have_value('"liquid"')
     await expect(first.locator("#notice")).not_to_contain_text("Draft changed while loading")
+
+
+async def picker_images(api):
+    from io import BytesIO
+
+    from aiohttp import FormData
+    from PIL import Image
+
+    assets = []
+    for name, colour in (("picker-first.png", "red"), ("picker-second.png", "blue")):
+        image = BytesIO()
+        Image.new("RGB", (32, 24), colour).save(image, "PNG")
+        form = FormData()
+        form.add_field("file", image.getvalue(), filename=name, content_type="image/png")
+        response = await api[0].post("/api/assets?kind=image", data=form)
+        assert response.status == 201
+        assets.append(await response.json())
+    return assets
+
+
+@pytest.mark.parametrize("field", ["palette", "source_asset"])
+@pytest.mark.parametrize("transition", ["none", "cue", "reconnect"])
+async def test_live_picker_intent_is_bound_at_open(api, scene_pages, field, transition):
+    from playwright.async_api import expect
+
+    client, store = api
+    first, second = scene_pages
+    images = await picker_images(api)
+    scene = dict(id="picker-cue", name="Picker cue", mode="liquid", modes={},
+                 look=defaults()["settings"]["look"], source_asset=images[1]["path"])
+    assert (await client.post("/api/scenes", json=scene)).status == 201
+    await expect(second.get_by_label("Live scene").locator('option[value="picker-cue"]')).to_have_count(1)
+    if field == "source_asset":
+        await first.get_by_role("button", name="Look", exact=True).click()
+        await first.locator('details[data-key="look-modes"] > summary').click()
+    label = "Palette" if field == "palette" else "Source asset"
+    trigger = first.get_by_label(label, exact=True)
+    await trigger.click()
+    if transition == "cue":
+        await take(second, "picker-cue")
+        await expect(second.get_by_text("On air: Picker cue", exact=True)).to_be_visible()
+        # The initiating tab must observe that cue before the held choice is made.
+        if field == "palette":
+            await expect(first.get_by_text("On air: Picker cue", exact=True)).to_be_visible()
+        else:
+            await expect(trigger).to_have_accessible_description(images[1]["name"])
+    elif transition == "reconnect":
+        await first.evaluate("sockets.at(-1).close()")
+        await first.get_by_text("○ Reconnecting…", exact=True).wait_for()
+        await first.get_by_text("● Connected", exact=True).wait_for()
+    before = store.get()["settings"]
+    patches = []
+    first.on("request", lambda request: patches.append(request) if request.method == "PATCH" else None)
+    option_name = "sunset" if field == "palette" else images[0]["name"]
+    selected_value = "sunset" if field == "palette" else images[0]["path"]
+    if transition == "none":
+        async with first.expect_response(lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH") as selected:
+            await first.locator(".picker-popup").get_by_role("option", name=option_name, exact=True).click()
+        assert (await selected.value).status == 200
+        assert (await selected.value).request.headers["if-scene-generation"] == "0"
+    else:
+        await first.locator(".picker-popup").get_by_role("option", name=option_name, exact=True).click()
+        await expect(first.locator("#notice")).to_contain_text("Scene or connection changed while editing")
+        assert not patches
+        assert store.get()["settings"] == before
+        # A fresh picker is a new intent and can still save after the rejected choice.
+        await trigger.click()
+        async with first.expect_response(lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH") as selected:
+            await first.locator(".picker-popup").get_by_role("option", name=option_name, exact=True).click()
+        assert (await selected.value).status == 200
+    settings = store.get()["settings"]
+    assert (settings["look"]["palette"] if field == "palette" else settings["source_asset"]) == selected_value
+    await expect(trigger).to_be_focused()
+
+
+async def test_live_palette_picker_retains_atomic_cue_fence(api, scene_pages):
+    from playwright.async_api import expect
+
+    first, second = scene_pages
+    await seed_cues(api, scene_pages)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_write(route):
+        if route.request.method != "PATCH":
+            await route.continue_()
+            return
+        assert route.request.headers["if-scene-generation"] == "0"
+        entered.set()
+        await asyncio.wait_for(release.wait(), 30)
+        await route.continue_()
+
+    await first.route("**/api/state", hold_write)
+    await first.get_by_label("Palette", exact=True).click()
+    await first.get_by_role("option", name="sunset", exact=True).click()
+    await asyncio.wait_for(entered.wait(), 10)
+    await take(second, "remote")
+    await expect(second.get_by_text("On air: Remote", exact=True)).to_be_visible()
+    async with first.expect_response(lambda r: r.url.endswith("/api/state") and r.request.method == "PATCH") as stale:
+        release.set()
+    assert (await stale.value).status == 400
+    assert api[1].get()["settings"]["look"]["palette"] == "neon"
+    await expect(first.get_by_text("Saved scene recalled", exact=True)).to_be_visible()
+    await expect(first.locator("footer").get_by_role("button", name="Blackout", exact=True)).to_be_enabled()
+
+
+async def two_picker_scenes(api, page):
+    from playwright.async_api import expect
+
+    images = await picker_images(api)
+    for identity, name, image in zip(("picker-a", "picker-b"), ("Picker A", "Picker B"), images):
+        scene = dict(id=identity, name=name, mode="plasma", modes={}, look=defaults()["settings"]["look"],
+                     background={"type": "image", "asset": image["path"]})
+        assert (await api[0].post("/api/scenes", json=scene)).status == 201
+        assert (await api[0].post(f"/api/scenes/{identity}/layers/from-template", json={"template_id": "title-card"})).status == 200
+    await page.get_by_role("button", name="Scenes", exact=True).click()
+    await expect(page.get_by_role("heading", name="Picker A", exact=True)).to_be_visible()
+    await page.locator("main > .list .card").filter(has=page.get_by_role("heading", name="Picker A", exact=True)).get_by_role("button", name="Edit", exact=True).click()
+    await expect(page.locator("#scene-builder").get_by_label("Name", exact=True)).to_have_value("Picker A")
+    return images
+
+
+@pytest.mark.parametrize("field", ["Asset", "Font"])
+@pytest.mark.parametrize("reload", [False, True])
+async def test_scene_picker_cannot_cross_an_edit_or_reload_instance(api, scene_pages, field, reload):
+    from playwright.async_api import expect
+
+    client, store = api
+    first = scene_pages[0]
+    images = await two_picker_scenes(api, first)
+    c = first.locator("#scene-builder")
+    target = "picker-a" if reload else "picker-b"
+    if reload:
+        assert (await client.patch("/api/scenes/picker-a", json={"background": {"type": "image", "asset": images[1]["path"]}})).status == 200
+        async with first.expect_response(lambda r: r.url.endswith("/api/scenes/picker-a") and r.request.method == "PUT") as conflict:
+            await c.get_by_role("button", name="Update scene", exact=True).click()
+        assert (await conflict.value).status == 409
+    before = store.get()["scenes"]
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_edit(route):
+        response = await route.fetch()
+        assert response.status == 200
+        entered.set()
+        await asyncio.wait_for(release.wait(), 30)
+        await route.fulfill(response=response)
+
+    await first.route(f"**/api/scenes/{target}", hold_edit)
+    if reload:
+        await c.get_by_role("button", name="Reload saved scene", exact=True).click()
+    else:
+        await first.locator("main > .list .card").filter(has=first.get_by_role("heading", name="Picker B", exact=True)).get_by_role("button", name="Edit", exact=True).click()
+    await asyncio.wait_for(entered.wait(), 10)
+    trigger = c.get_by_label(field, exact=True)
+    await trigger.click()
+    await expect(first.locator(".picker-popup")).to_be_visible()
+    async with first.expect_response(f"**/api/scenes/{target}") as loaded:
+        release.set()
+    await (await loaded.value).finished()
+    await expect(c.get_by_label("Name", exact=True)).to_have_value("Picker A" if reload else "Picker B")
+    await expect(first.locator(".picker-popup")).to_have_count(0)
+    await expect(first.get_by_role("button", name="Scenes", exact=True)).to_be_focused()
+    await expect(c.get_by_label("Asset", exact=True)).to_have_accessible_description(images[1]["name"])
+    assert store.get()["scenes"] == before
+    await first.unroute(f"**/api/scenes/{target}")
+    # A new choice belongs to the replacement draft, previews it, and waits for Update.
+    await c.get_by_label(field, exact=True).click()
+    chosen = images[0]["name"] if field == "Asset" else "VT323"
+
+    def changed_preview(response):
+        if response.status != 200 or not response.url.split("?")[0].endswith(f"/api/scenes/{target}/preview"):
+            return False
+        scene = response.request.post_data_json["scene"]
+        return scene["background"]["asset"] == images[0]["path"] if field == "Asset" else scene["layers"][0]["texts"][0]["font"] == "VT323"
+
+    async with first.expect_response(changed_preview, timeout=30000) as preview:
+        await first.locator(".picker-popup").get_by_role("option", name=chosen, exact=True).click()
+    assert (await preview.value).headers["content-type"].startswith("image/png")
+    await expect(c.get_by_alt_text("Unsaved scene composite preview")).to_be_visible()
+    assert store.get()["scenes"] == before
+    async with first.expect_response(lambda r: r.url.endswith(f"/api/scenes/{target}") and r.request.method == "PUT") as updated:
+        await c.get_by_role("button", name="Update scene", exact=True).click()
+    assert (await updated.value).status == 200
+    saved = store.get()["scenes"][target]
+    if field == "Asset":
+        assert saved["background"]["asset"] == images[0]["path"]
+    else:
+        assert saved["layers"][0]["texts"][0]["font"] == "VT323"
+    other = "picker-b" if reload else "picker-a"
+    assert store.get()["scenes"][other] == before[other]
+    assert store.get()["live_scene"]["generation"] == 0
+
+
+async def test_inline_picker_trigger_disappears_with_collapsed_navigation(api, scene_pages):
+    from playwright.async_api import expect
+
+    first = scene_pages[0]
+    await two_picker_scenes(api, first)
+    assert (await api[0].patch("/api/scenes/picker-b", json={"background": {"type": "generator"}})).status == 200
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_edit(route):
+        response = await route.fetch()
+        entered.set()
+        await asyncio.wait_for(release.wait(), 30)
+        await route.fulfill(response=response)
+
+    await first.route("**/api/scenes/picker-b", hold_edit)
+    await first.locator("main > .list .card").filter(has=first.get_by_role("heading", name="Picker B", exact=True)).get_by_role("button", name="Edit", exact=True).click()
+    await asyncio.wait_for(entered.wait(), 10)
+    await first.locator("#more > summary").click()
+    await first.locator("#scene-builder").get_by_label("Asset", exact=True).click()
+    async with first.expect_response("**/api/scenes/picker-b") as loaded:
+        release.set()
+    await (await loaded.value).finished()
+    await expect(first.locator("#scene-builder").get_by_label("Name", exact=True)).to_have_value("Picker B")
+    await expect(first.locator("#scene-builder").get_by_label("Asset", exact=True)).to_have_count(0)
+    await expect(first.locator(".picker-popup")).to_have_count(0)
+    await expect(first.locator("#more > summary")).to_be_focused()
+    await first.keyboard.press("Enter")
+    await expect(first.get_by_role("button", name="Scenes", exact=True)).to_be_visible()
