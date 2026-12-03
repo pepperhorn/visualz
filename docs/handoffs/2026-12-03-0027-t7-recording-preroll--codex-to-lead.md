@@ -66,3 +66,20 @@ All 64 capture tests ran. The remaining skips are environment-dependent tests; n
 - **Out-of-scope issues found:** none.
 - **Follow-ups:** T3 consumes the metadata and fallback state; T6 measures clock-mapping error on videopc.
 - **For GBrain (lead to promote):** retain the requested GOP during slow recording setup; selecting only the latest GOP at commit can lose take coverage across a keyframe boundary.
+
+## Fix round 1
+- **Reviewed head:** c5ef60f3bec5bb99d08eae1559faf42c2f7ffaed; review r1 requested changes because a keyframe after a delta frame inside a cluster was ignored.
+- **Root cause:** keyframe detection inspected only the first video block. The real H.264/AAC fixture puts later GOP boundaries mid-cluster, so history could expire despite a usable preceding keyframe; pending takes also missed that boundary.
+- **Change:** scan all track-1 SimpleBlocks and BlockGroups. A SimpleBlock's keyframe flag or a BlockGroup with no ReferenceBlock identifies an independent video block. A cluster containing one resets pre-roll history and releases pending takes. First-frame metadata uses that keyframe's cluster-plus-block PTS.
+- **Boundary choice:** construct a trimmed leading cluster rather than depend on decoder recovery from missing references. Drop video blocks that precede the keyframe in decode order and drop audio blocks in that cluster whose PTS precedes the keyframe. Keep retained block payloads and relative timestamps unchanged, keep the original cluster timecode, regenerate its EBML size, and omit the now-invalid cluster checksum/position/previous-size elements. Retained audio stays on the same timeline. Already-active recordings and takes preparing from an earlier GOP receive the full original cluster so their continuity is preserved.
+- **Regressions:** SimpleBlock and BlockGroup tests cover a leading delta frame, a mid-cluster keyframe, signed relative timestamps and interleaved audio; they verify trimmed contents, keyframe-based offsets and pending-path delivery. The unchanged real four-second H.264/AAC source now runs across several GOPs: short takes start at frame counts 210, 330 and 450 after the original GOP would have expired, return without pending, and decode after a 200 ms take. Their first video packet hashes match the preceding relay keyframe, and AAC decodes too. A cap-forced pending take exercises the later keyframe path. The test also confirms multiple real mid-cluster keyframes were observed.
+- **orch-deslop:** reviewed the fix diff, regression tests, return notes and updated PR body. No redundant abstractions or comments needed removal. Full verification rerun passed after review.
+- **Verification:**
+
+```text
+All checks passed!
+================= 820 passed, 278 skipped in 156.55s (0:02:36) =================
+```
+
+All 67 capture tests ran, including existing lifecycle races. Implementation commit: `56217c4`.
+- **Decisions / follow-ups:** no hardware accuracy claim changed; T6 still qualifies the fixed per-generation clock mapping on videopc. Only previously owned capture code/tests and this return handoff changed.
