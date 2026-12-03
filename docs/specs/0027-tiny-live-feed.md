@@ -1,6 +1,6 @@
 # 0027 — OBSBOT Tiny live feed: PTZ, live effects input and recording
 
-- **Status:** draft
+- **Status:** approved (human, 2026-12-03: open questions answered; "dispatch all")
 - **Ledger:** 0027 · **Plan:** ../plans/0027-tiny-live-feed.md (after approval)
 - **Author:** lead · **Date:** 2026-12-03
 
@@ -73,5 +73,5 @@ A webcam can be opened by only one process at a time, so these three can't be se
 - 0028: the UI split; the PTZ and recording UI become a new `web/js/camera.js` module.
 
 ## Open questions
-1. **Positions:** how many saved camera positions do you want on the main screen? Default: 6.
+1. ~~**Positions:**~~ *Answered (human, 2026-12-03): 6 saved positions by default.*
 2. ~~**Camera microphone:**~~ *Answered (human, 2026-12-03): yes, as scratch audio inside the video recording.* The Tiny mic is recorded as a reference track in the same file as the H.264 stream (G5), not as a separate audio take.
