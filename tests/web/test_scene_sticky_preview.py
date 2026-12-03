@@ -190,7 +190,7 @@ async def test_scene_controls_use_one_input_and_desktop_columns(api, preview_pag
     assert api[1].get()["scenes"]["sticky"]["look"]["brightness"] == 1
 
 
-@pytest.mark.parametrize("width,height", [(375, 667), (1280, 900)])
+@pytest.mark.parametrize("width,height", [(375, 667), (1280, 900), (667, 375)])
 async def test_tabbed_scene_controls_clear_sticky_preview(api, preview_page, width, height):
     from playwright.async_api import expect
 
@@ -209,20 +209,65 @@ async def test_tabbed_scene_controls_clear_sticky_preview(api, preview_page, wid
         await page.keyboard.press("Tab")
         await expect(c.get_by_role("button", name="Update scene", exact=True)).to_be_focused()
         for _ in range(12):
-            # Allow the focus handler and browser scrolling to finish before measuring.
-            await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-            position = await page.evaluate("""() => {
-                const focused = document.activeElement;
-                const rect = focused.getBoundingClientRect();
-                const preview = document.querySelector('#scene-preview').getBoundingClientRect();
-                const footer = document.querySelector('footer').getBoundingClientRect();
-                return {inControls: !!focused.closest('.scene-controls'),
-                    top: rect.top, bottom: rect.bottom,
-                    previewBottom: preview.bottom, footerTop: footer.top};
-            }""")
-            assert position["inControls"]
-            assert position["top"] >= position["previewBottom"] + 6
-            assert position["bottom"] <= position["footerTop"]
+            await assert_scene_focus_visible(page)
             await page.keyboard.press("Tab")
         if index < 2:
             await toggle.click()
+
+
+async def assert_scene_focus_visible(page):
+    await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    position = await page.evaluate("""() => {
+        const focused = document.activeElement;
+        const rect = focused.getBoundingClientRect();
+        const preview = document.querySelector('#scene-preview').getBoundingClientRect();
+        const footer = document.querySelector('footer').getBoundingClientRect();
+        return {inControls: !!focused.closest('.scene-controls'),
+            top: rect.top, bottom: rect.bottom,
+            previewBottom: preview.bottom, footerTop: footer.top};
+    }""")
+    assert position["inControls"]
+    assert position["top"] >= position["previewBottom"] + 6
+    assert position["bottom"] <= position["footerTop"]
+
+
+@pytest.mark.parametrize("width,height", [(375, 667), (1280, 900), (667, 375)])
+async def test_late_preview_and_resize_preserve_focused_control(api, preview_page, width, height):
+    from playwright.async_api import expect
+
+    page = preview_page
+    await page.set_viewport_size({"width": width, "height": height})
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def preview(route):
+        entered.set()
+        await asyncio.wait_for(release.wait(), 20)
+        await route.fulfill(content_type="image/png", body=preview_png())
+
+    await page.route("**/api/scenes/*/preview?*", preview)
+    c = await edit_scene(api, page)
+    await asyncio.wait_for(entered.wait(), 10)
+    await c.get_by_role("button", name="Refresh scene preview", exact=True).focus()
+    await page.keyboard.press("Tab")
+    update = c.get_by_role("button", name="Update scene", exact=True)
+    await expect(update).to_be_focused()
+    await assert_scene_focus_visible(page)
+    before = await page.locator("#scene-preview").bounding_box()
+    release.set()
+    image = c.get_by_alt_text("Unsaved scene composite preview")
+    await expect(image).to_be_visible()
+    await image.evaluate("img => img.decode()")
+    await assert_scene_focus_visible(page)
+    after = await page.locator("#scene-preview").bounding_box()
+    assert abs(before["height"] - after["height"]) < 1
+    await expect(update).to_be_focused()
+    # Keep focus in the draft while its sticky obstruction changes size.
+    toggle = page.locator("#scene-preview-toggle")
+    for _ in range(2):
+        await toggle.evaluate("button => button.click()")
+        await expect(update).to_be_focused()
+        await assert_scene_focus_visible(page)
+    for viewport in ({"width": 667, "height": 375}, {"width": width, "height": height}):
+        await page.set_viewport_size(viewport)
+        await expect(update).to_be_focused()
+        await assert_scene_focus_visible(page)

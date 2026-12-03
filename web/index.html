@@ -602,7 +602,14 @@
         }
       }
       .scene-preview {
-        --scene-preview-cap: 55dvh;
+        --scene-preview-limit: 55dvh;
+        --scene-preview-cap: min(
+          var(--scene-preview-limit),
+          max(
+            74px,
+            calc(100dvh - var(--control-top, 150px) - var(--control-bottom, 100px) - 112px)
+          )
+        );
         position: sticky;
         top: var(--control-top, 150px);
         z-index: 1;
@@ -613,6 +620,7 @@
         padding: 10px;
       }
       .scene-preview-heading {
+        flex-shrink: 0;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -632,13 +640,45 @@
       #scene-preview-body input {
         width: 90px;
       }
-      #scene-preview-body .preview {
-        display: block;
-        max-height: calc(var(--scene-preview-cap) - 140px);
+      .scene-preview-image {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        max-height: max(0px, calc(var(--scene-preview-cap) - 140px));
+        background: #080a10;
+        border-radius: 6px;
+        overflow: hidden;
+      }
+      .scene-preview-image .preview {
+        position: absolute;
+        inset: 0;
+        height: 100%;
       }
       @media (max-width: 600px) {
         .scene-preview {
-          --scene-preview-cap: 40dvh;
+          --scene-preview-limit: 40dvh;
+        }
+      }
+      @media (max-height: 500px) and (min-width: 601px) {
+        .scene-preview {
+          --scene-preview-limit: 30dvh;
+          padding: 6px;
+          gap: 4px;
+        }
+        #scene-preview-body {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        #scene-preview-body .row {
+          flex-wrap: nowrap;
+          margin: 0;
+        }
+        .scene-preview-image {
+          flex-shrink: 0;
+          width: auto;
+          height: 44px;
+          max-height: none;
         }
       }
       .slide button {
@@ -2969,14 +3009,22 @@
           },
           true,
         );
+        function keepSceneFocusVisible() {
+          const focused = document.activeElement;
+          if (!focused.closest(".scene-controls")) return;
+          focused.style.scrollMarginTop =
+            `${$("scene-preview").offsetHeight + 12}px`;
+          focused.scrollIntoView({ block: "nearest" });
+        }
+        const scenePreviewResize = new ResizeObserver(() =>
+          requestAnimationFrame(keepSceneFocusVisible),
+        );
+        window.addEventListener("resize", () =>
+          requestAnimationFrame(keepSceneFocusVisible),
+        );
         $("main").addEventListener("focusin", (event) => {
           if (event.target.closest(".scene-controls"))
-            requestAnimationFrame(() => {
-              if (event.target !== document.activeElement) return;
-              event.target.style.scrollMarginTop =
-                `${$("scene-preview").offsetHeight + 12}px`;
-              event.target.scrollIntoView({ block: "nearest" });
-            });
+            requestAnimationFrame(keepSceneFocusVisible);
           if (event.target.closest(".compact-look"))
             requestAnimationFrame(() => {
               if (event.target === document.activeElement)
@@ -3388,6 +3436,8 @@
             );
           }
           reconcile($("main"), root);
+          scenePreviewResize.disconnect();
+          if ($("scene-preview")) scenePreviewResize.observe($("scene-preview"));
           if (editing) syncEditor();
           loadPickerTriggers($("main"));
           refreshPicker();
@@ -4001,6 +4051,7 @@
             heading = el("div", undefined, "scene-preview-heading"),
             body = el("div"),
             controls = el("div", undefined, "row"),
+            image = el("div", undefined, "scene-preview-image"),
             elapsed = el("input"),
             toggle = button(scenePreviewShown ? "Hide" : "Show", () => {
               scenePreviewShown = !scenePreviewShown;
@@ -4047,12 +4098,12 @@
               scheduleScenePreview();
             }),
           );
-          body.append(controls);
+          body.append(controls, image);
           if (scenePreviewURL) {
             const img = el("img", undefined, "preview");
             img.alt = "Unsaved scene composite preview";
             img.src = scenePreviewURL;
-            body.append(img);
+            image.append(img);
           }
         }
 
@@ -4341,6 +4392,7 @@
             "--control-bottom",
             `${document.querySelector("footer").offsetHeight + 12}px`,
           );
+          requestAnimationFrame(keepSceneFocusVisible);
         });
         for (const node of [
           $("nav"), secondary, $("notice"), document.querySelector("footer"),

@@ -81,3 +81,22 @@ git diff --check
 (no output)
 ```
 - **Next:** Lead arranges independent re-review of the pushed head. No deployment.
+
+## Fix round 2 — late preview arrival and landscape phones
+- **Review:** r2 on dd10bc9 found that the first image could cover or push the already-focused Update button offscreen, and the shown preview at 667×375 left only 38 px above the footer.
+- **Fix:** Reserve an aspect-ratio image frame before the request completes. The decoded image fills that frame without changing layout. Cap the preview using both a viewport limit and the available height after navigation, notices and footer, leaving 112 px for draft controls. Short landscape screens use a compact row with a 44 px thumbnail and preview controls, capped at 30dvh.
+- **Focus:** Reuse the measured focus clearance from round 1 on preview resize, viewport resize and header/footer/notice inset changes. Observe the reconciled preview and disconnect when it disappears. This also keeps a control already focused during Show/Hide or resizing visible.
+- **Regression:** Add 667×375 to the shown/hidden/reshown Tab sequence. Three delayed-response cases focus Update before releasing the first image, check stable preview height, then preserve that focus through Show/Hide and viewport resizing. Coverage includes 375×667, 1280×900 and 667×375.
+- **Scope / orch-deslop:** Only the owned HTML, preview browser tests and return handoff changed. Reviewed the diff and prose; kept one focus helper shared by the focus and resize handlers.
+- **Focused verification:** Ruff passed; `12 passed in 39.26s` before removing a redundant internal frame-size assertion. Full verification below covers that cleanup.
+- **Full verification:** Passed after orch-deslop; software EGL and headless Chromium, isolated test data in /dev/shm. The warning is pygame's existing pkg_resources deprecation.
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+SDL_VIDEODRIVER=offscreen PYOPENGL_PLATFORM=egl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 .venv/bin/pytest -x -q --basetemp=/dev/shm/visualz-0033-r2-verify
+925 passed, 1 warning in 477.16s (0:07:57)
+git diff --check
+(no output)
+```
+- **Next:** Lead arranges independent re-review. No deployment.
