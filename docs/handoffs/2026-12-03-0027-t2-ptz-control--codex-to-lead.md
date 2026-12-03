@@ -5,7 +5,7 @@
 - **Ledger:** 0027 · **Spec:** [0027](../specs/0027-tiny-live-feed.md) · **Plan:** [T2](../plans/0027-tiny-live-feed.md)
 - **Branch:** orch/0027-t2-ptz-control
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-8f28a564-cce2b1bbab0dd5d4
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/42
 - **Base commit:** 406c626
 - **Port:** 5472 (unused)
 - **Status:** closed
