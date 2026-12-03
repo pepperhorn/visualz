@@ -6,6 +6,7 @@ close() attempts a zero frame. After a crash the dongle may hold its last frame.
 This transport has no fixture knowledge: the engine must enforce fog/strobe safety.
 """
 
+import math
 import termios
 import threading
 import time
@@ -19,7 +20,7 @@ SERIAL_ERRORS = (OSError, ValueError, termios.error)
 
 
 class Backend(Protocol):
-    def send_frame(self, frame: bytes) -> None: ...
+    def send_frame(self, frame: bytes, expires_at: float | None = None) -> None: ...
     def close(self) -> None: ...
 
 
@@ -27,7 +28,9 @@ def _packet(label, payload):
     return b"\x7e" + bytes([label]) + len(payload).to_bytes(2, "little") + payload + b"\xe7"
 
 
-def _write(port, payload):
+def _write(port, payload, *, expires_at=None, zero_payload=None):
+    if expires_at is not None and time.monotonic() >= expires_at:
+        payload = zero_payload
     if port.write(payload) != len(payload):
         raise OSError("incomplete DMX serial write")
 
@@ -40,8 +43,9 @@ class ProBackend:
         port.baudrate = 57600
         port.bytesize, port.parity, port.stopbits = 8, "N", 1
 
-    def send_frame(self, frame: bytes) -> None:
-        _write(self.port, _packet(6, b"\x00" + frame))
+    def send_frame(self, frame: bytes, expires_at: float | None = None) -> None:
+        _write(self.port, _packet(6, b"\x00" + frame), expires_at=expires_at,
+               zero_payload=_packet(6, b"\x00" + ZERO_FRAME))
 
     def close(self) -> None:
         self.port.close()
@@ -63,7 +67,7 @@ class OpenDMXBackend:
                 raise OSError("DMX serial output did not drain")
             time.sleep(0.001)
 
-    def send_frame(self, frame: bytes) -> None:
+    def send_frame(self, frame: bytes, expires_at: float | None = None) -> None:
         self._drain()
         self.port.break_condition = True
         try:
@@ -71,7 +75,8 @@ class OpenDMXBackend:
         finally:
             self.port.break_condition = False
         time.sleep(0.000012)  # Mark after break, at least 8 microseconds.
-        _write(self.port, b"\x00" + frame)
+        _write(self.port, b"\x00" + frame, expires_at=expires_at,
+               zero_payload=b"\x00" + ZERO_FRAME)
         self._drain()
 
     def close(self) -> None:
@@ -119,6 +124,13 @@ class DMXOutput:
     status() returns connected, port,
     protocol (detected or None), fps (measured over the past second), frames,
     errors, and last_error. Reconnect retries the same stable device path.
+    A stale frame is replaced with zeros after stale_timeout seconds (default
+    0.5); the producer must keep calling set_frame even for an unchanged look.
+    expires_at is an optional hard deadline in the same time.monotonic clock;
+    the sender sends zeros at and after it until another frame is published.
+    Backends recheck that deadline immediately before starting a payload write,
+    after any queue drain, break, or wait. Reconnection discards cached frames
+    and requires a new set_frame call.
     All serial I/O belongs to the worker; callers only swap an immutable buffer.
     """
 
@@ -129,6 +141,7 @@ class DMXOutput:
         *,
         fps=35,
         reconnect_interval=1.0,
+        stale_timeout=0.5,
         serial_factory=None,
     ):
         if protocol not in {"auto", "pro", "open"}:
@@ -137,6 +150,12 @@ class DMXOutput:
             raise ValueError("fps must be between 30 and 40")
         if reconnect_interval <= 0:
             raise ValueError("reconnect_interval must be positive")
+        if not math.isfinite(stale_timeout) or stale_timeout <= 0:
+            raise ValueError("stale_timeout must be positive and finite")
+        self._stale_timeout = stale_timeout
+        self._updated = -math.inf
+        self._expires_at = None
+        self._has_connected = False
         self._port = port
         self._protocol = protocol
         self._interval = 1 / fps
@@ -152,11 +171,15 @@ class DMXOutput:
         self._thread = threading.Thread(target=self._run, name="visualz-dmx", daemon=True)
         self._thread.start()
 
-    def set_frame(self, frame: bytes) -> None:
+    def set_frame(self, frame: bytes, expires_at: float | None = None) -> None:
         if not isinstance(frame, bytes) or len(frame) != SLOTS:
             raise ValueError("DMX frame must be exactly 512 bytes, without start code")
+        if expires_at is not None and not math.isfinite(expires_at):
+            raise ValueError("expires_at must be a finite monotonic deadline")
         with self._lock:
+            self._expires_at = expires_at
             self._frame = frame
+            self._updated = time.monotonic()
 
     def status(self) -> dict:
         with self._lock:
@@ -195,6 +218,11 @@ class DMXOutput:
             port.close()
             raise
         with self._lock:
+            if self._has_connected:
+                self._frame = ZERO_FRAME
+                self._updated = -math.inf
+                self._expires_at = None
+            self._has_connected = True
             self._state.update(connected=True, protocol=protocol, last_error=None)
         return backend
 
@@ -215,8 +243,13 @@ class DMXOutput:
                         backend = self._connect()
                         deadline = time.monotonic()
                     with self._lock:
-                        frame = ZERO_FRAME if first_frame else self._frame
-                    backend.send_frame(frame)
+                        now = time.monotonic()
+                        stale = now - self._updated >= self._stale_timeout
+                        expired = self._expires_at is not None and now >= self._expires_at
+                        frame = ZERO_FRAME if first_frame or stale or expired else self._frame
+                        expires_at = min(self._updated + self._stale_timeout,
+                                         self._expires_at if self._expires_at is not None else math.inf)
+                    backend.send_frame(frame, expires_at=expires_at)
                     first_frame = False
                     now = time.monotonic()
                     with self._lock:

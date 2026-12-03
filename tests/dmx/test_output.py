@@ -139,7 +139,7 @@ def test_sender_rate_zero_start_update_and_close():
         status = output.status()
         assert 30 <= status["fps"] <= 40
         assert 19 <= status["frames"] <= 28
-        assert serial.writes[-1][1][5:-1] == frame
+        assert serial.writes[-1][1][5:-1] == bytes(512)
         assert settings[0]["write_timeout"] == 0.1
         assert settings[0]["timeout"] == 0.02
     finally:
@@ -343,3 +343,190 @@ def test_posix_probe_errors_back_off_and_reopen(stage):
     finally:
         output.close()
     assert recovered.closed
+
+
+@pytest.mark.parametrize('protocol', ['pro', 'open'])
+def test_stale_frame_watchdog_and_refresh(protocol):
+    serial = Serial()
+    timeout = 0.08
+    output = DMXOutput(protocol=protocol, serial_factory=lambda **kwargs: serial,
+                       stale_timeout=timeout)
+
+    def payload(data):
+        return data[5:-1] if protocol == 'pro' else data[1:]
+
+    try:
+        wait_for(lambda: bool(serial.writes))
+        frame = bytes([255]) + bytes(511)  # A fog-on frame.
+        output.set_frame(frame)
+        wait_for(lambda: payload(serial.writes[-1][1]) == frame)
+        # Producer stops; the independent sender replaces its cached frame.
+        wait_for(lambda: payload(serial.writes[-1][1]) == bytes(512))
+        count = len(serial.writes)
+        wait_for(lambda: len(serial.writes) >= count + 3)
+        assert all(payload(data) == bytes(512) for _, data in serial.writes[count:])
+        output.set_frame(frame)
+        wait_for(lambda: payload(serial.writes[-1][1]) == frame)
+    finally:
+        output.close()
+
+
+@pytest.mark.parametrize('timeout', [0, -1, float('nan'), float('inf')])
+def test_stale_frame_timeout_validation(timeout):
+    with pytest.raises(ValueError, match='stale_timeout'):
+        DMXOutput(stale_timeout=timeout)
+
+
+def test_fog_off_rearm_and_hard_expiry_across_stalled_producer():
+    from visualz.dmx.engine import Engine, Patch
+    from visualz.dmx.profiles import load_builtin_profiles
+    from visualz.dmx.safety import SafetySettings
+
+    profile = load_builtin_profiles()['f2-beamz-rage1500']
+    engine = Engine([Patch('fog', profile, '6ch', 1)], settings=SafetySettings(
+        smoke_max_burst=0.2, smoke_cooldown=0))
+    engine.safety.qualify_channel('fog', 'Strobe', (0, 255))
+    assert engine.safety.settings.smoke_cooldown == 1
+    serial = Serial()
+    output = DMXOutput(serial_factory=lambda **kwargs: serial, stale_timeout=2)
+
+    def publish(now):
+        frame = engine.tick(now)
+        output.set_frame(frame, expires_at=engine.frame_expires_at)
+        return frame
+
+    try:
+        wait_for(lambda: bool(serial.writes))
+        engine.fire('fog', now=time.monotonic(), client='phone')
+        publish(time.monotonic())
+        wait_for(lambda: serial.writes[-1][1][5] == 255)
+        now = time.monotonic()
+        engine.release('fog', now=now)
+        assert publish(now)[0] == 0
+        # Both publications can occur before a sender tick, but rearm cannot
+        # replace the off frame because the one-second floor is enforced.
+        assert not engine.fire('fog', now=now, client='phone')
+        assert publish(now)[0] == 0
+        wait_for(lambda: serial.writes[-1][1][5] == 0)
+        wait_for(lambda: time.monotonic() >= now + 1)
+        assert engine.fire('fog', now=time.monotonic(), client='phone')
+        publish(time.monotonic())
+        deadline = engine.frame_expires_at
+        wait_for(lambda: serial.writes[-1][1][5] == 255)
+        wait_for(lambda: time.monotonic() >= deadline - 0.02)
+        publish(time.monotonic())  # Freshness extends beyond the fire deadline.
+        wait_for(lambda: serial.writes[-1][1][5] == 0)
+        stamp, _ = serial.writes[-1]
+        assert deadline <= stamp <= deadline + 0.07
+        assert all(data[5] == 0 for stamp, data in serial.writes if stamp >= deadline)
+    finally:
+        output.close()
+
+
+def test_reconnect_never_replays_fresh_cached_frame():
+    first, second = Serial(), Serial()
+    ports = iter([first, second])
+    output = DMXOutput(serial_factory=lambda **kwargs: next(ports),
+                       reconnect_interval=0.01, stale_timeout=2)
+    frame = bytes([255]) + bytes(511)
+    try:
+        wait_for(lambda: bool(first.writes))
+        output.set_frame(frame)
+        wait_for(lambda: first.writes[-1][1][5:-1] == frame)
+        first.unplugged = True
+        wait_for(lambda: len(second.writes) >= 3)
+        assert all(data[5:-1] == bytes(512) for _, data in second.writes)
+        output.set_frame(frame)
+        wait_for(lambda: second.writes[-1][1][5:-1] == frame)
+    finally:
+        output.close()
+
+
+@pytest.mark.parametrize('deadline', [float('nan'), float('inf')])
+def test_frame_deadline_must_be_finite(deadline):
+    serial = Serial()
+    output = DMXOutput(serial_factory=lambda **kwargs: serial)
+    try:
+        with pytest.raises(ValueError, match='expires_at'):
+            output.set_frame(bytes(512), expires_at=deadline)
+    finally:
+        output.close()
+
+
+@pytest.mark.parametrize('stage', ['drain', 'break', 'mark'])
+def test_open_rechecks_deadline_after_serial_waits(monkeypatch, stage):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+
+    class PausingSerial(Serial):
+        @property
+        def out_waiting(self):
+            if stage == 'drain' and not getattr(self, 'drained', False):
+                self.drained = True
+                return 1
+            return 0
+
+        @out_waiting.setter
+        def out_waiting(self, value):
+            pass
+
+        @Serial.break_condition.setter
+        def break_condition(self, value):
+            self.events.append(value)
+            if value and stage == 'break':
+                clock[0] += 0.2
+
+    def sleep(seconds):
+        clock[0] += 0.2 if stage == 'drain' or (stage == 'mark' and seconds == 0.000012) else seconds
+
+    monkeypatch.setattr('visualz.dmx.output.time', SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=sleep))
+    serial = PausingSerial()
+    OpenDMXBackend(serial).send_frame(bytes([255]) + bytes(511), expires_at=0.1)
+    assert clock[0] >= 0.1
+    assert serial.writes[0][1] == bytes(513)
+
+
+def test_pro_rechecks_deadline_after_packet_encoding(monkeypatch):
+    from types import SimpleNamespace
+    from visualz.dmx import output as module
+
+    clock = [0.0]
+    packet = module._packet
+
+    def stalled_packet(label, payload):
+        clock[0] += 0.2
+        return packet(label, payload)
+
+    monkeypatch.setattr(module, '_packet', stalled_packet)
+    monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    serial = Serial()
+    ProBackend(serial).send_frame(bytes([255]) + bytes(511), expires_at=0.1)
+    assert serial.writes[0][1][5:-1] == bytes(512)
+
+
+def test_sender_passes_deadline_through_open_break_stall():
+    class PausingSerial(Serial):
+        pause = False
+
+        @Serial.break_condition.setter
+        def break_condition(self, value):
+            self.events.append(value)
+            if value and self.pause:
+                self.pause = False
+                time.sleep(0.15)
+                self.paused = True
+
+    serial = PausingSerial()
+    output = DMXOutput(protocol='open', serial_factory=lambda **kwargs: serial, stale_timeout=2)
+    try:
+        wait_for(lambda: bool(serial.writes))
+        deadline = time.monotonic() + 0.1
+        serial.pause = True
+        output.set_frame(bytes([255]) + bytes(511), expires_at=deadline)
+        wait_for(lambda: getattr(serial, 'paused', False) and len(serial.writes) >= 2)
+        assert all(data[1:] == bytes(512) for _, data in serial.writes)
+        assert serial.writes[-1][0] >= deadline
+    finally:
+        output.close()
