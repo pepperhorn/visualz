@@ -9,6 +9,7 @@ requires-python = ">=3.11"
 dependencies = [
   "aiohttp>=3.8", # apt: python3-aiohttp
   "jsonschema>=4.10", # apt: python3-jsonschema
+  "pyserial>=3.5", # apt: python3-serial
   "Pillow>=9.4", # apt: python3-pil; SVG rasterisation: ffmpeg (system executable)
   "numpy>=1.24", # apt: python3-numpy
   "pygame>=2.1", # apt: python3-pygame, libsdl2-2.0-0
