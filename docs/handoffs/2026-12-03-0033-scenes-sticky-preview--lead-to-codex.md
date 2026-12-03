@@ -51,3 +51,6 @@ I will move the composite preview before the scene controls, keep it sticky with
 
 ## Scope update from the human (2026-12-03)
 The human also requested consolidating stacked cards, showing either sliders or numerical entries (sliders by default), and two columns on desktop. This authorizes Scene-specific field presentation changes in the existing owned web/index.html and browser test. Generic form behavior outside Scenes stays unchanged. The existing Scene integration test also needs to select number mode before its numeric entry checks (`tests/web/test_scene_builder.py`).
+
+## Receiver ack — fix round 4
+Starting from origin/main fc53544 on orch/0033-r4-sticky-room. I will replace the fixed height cutoff with a measured budget for the preview, navigation/notices, footer and tallest visible focusable control, with hysteresis. I will preserve late-response scroll behavior, add the 501 px cases and height sweeps, update the return, and open a new draft PR. Owned files are web/index.html, tests/web/test_scene_sticky_preview.py and the 0033 handoffs. No open questions.
