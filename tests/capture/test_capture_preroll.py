@@ -231,6 +231,7 @@ def test_midcluster_keyframe_trim_preserves_timing_and_aligned_audio(block_group
         service._relay_cluster_locked(original, 100)
         data, first_at = service._preroll[0]
         assert data == trimmed
+        assert service._select_start_locked(data, 100)[0] == trimmed
         assert first_at == pytest.approx(99.96)
         recording = SimpleNamespace(
             metadata={"start_at": 100}, pending=True, end=Event(), queue=Queue()
@@ -240,3 +241,103 @@ def test_midcluster_keyframe_trim_preserves_timing_and_aligned_audio(block_group
         assert not recording.pending
         assert recording.queue.get_nowait() == trimmed
         assert recording.metadata["take_offset_ms"] == pytest.approx(40)
+
+
+@pytest.mark.parametrize("phase", ["drive", "muxer"])
+@pytest.mark.parametrize("history", ["cold_start", "time_limit"])
+def test_keyframe_during_setup_is_handed_to_recording(manual_service, monkeypatch, phase, history):
+    import visualz.capture as capture_module
+
+    service = manual_service
+    now = time.monotonic()
+    if history == "time_limit":
+        with service._lock:
+            service._relay_cluster_locked(cluster(0, keyframe=True), now - 8)
+    key = cluster(9000, keyframe=True)
+    during = cluster(9100)
+    live = cluster(9200)
+
+    def inject():
+        with service._lock:
+            assert service._preparing is not None
+            assert service._preparing["reason"] == history
+            service._relay_cluster_locked(key, now + 1)
+            service._relay_cluster_locked(during, now + 1.1)
+            assert service._preparing["data"] == [key, during]
+
+    if phase == "drive":
+        factory = service.drive_factory
+
+        def setup(uuid):
+            inject()
+            return factory(uuid)
+
+        service.drive_factory = setup
+    else:
+        original = capture_module._Recording
+
+        def setup(*args):
+            recording = original(*args)
+            inject()
+            return recording
+
+        monkeypatch.setattr(capture_module, "_Recording", setup)
+    started = service.start_recording("setup-keyframe", now)
+    assert not started["pending"]
+    assert started["preroll_fallback"] == history
+    assert started["take_offset_ms"] == pytest.approx(-1000)
+    with service._lock:
+        assert service._preparing is None
+        service._relay_cluster_locked(live, now + 1.2)
+    stopped = service.stop_recording()
+    assert stopped["video_packets"] > 0
+    assert stopped["error"] is None
+    assert Path(stopped["file"]).read_bytes() == b"header" + key + during + live
+    assert (
+        json.loads(Path(stopped["file"] + ".json").read_text())["take_offset_ms"]
+        == started["take_offset_ms"]
+    )
+
+
+@pytest.mark.parametrize("input_format", ["mjpeg", "h264"])
+@pytest.mark.parametrize("request_ms,expected_ms", [(510, 467), (400, 367)])
+def test_latest_eligible_keyframe_inside_cluster(
+    manual_service, input_format, request_ms, expected_ms
+):
+    from visualz.capture import cluster_blocks
+
+    service = manual_service
+    service.input_format = input_format
+    if input_format == "mjpeg" and request_ms == 400:
+        expected_ms = 400
+    now = time.monotonic()
+
+    def block(track, pts, key):
+        return (
+            b"\xa3\x85"
+            + bytes([0x80 | track])
+            + pts.to_bytes(2, "big", signed=True)
+            + bytes([0x80 if key else 0])
+            + b"x"
+        )
+
+    # Every video frame is independent in MJPEG; H.264 includes a delta
+    # frame. Both include keys on either side of a request.
+    points = [(267, True), (367, True), (400, input_format == "mjpeg"), (467, True)]
+    body = b"\xe7\x82\x00\x00"
+    for pts, key in points:
+        body += block(2, pts, False) + block(1, pts, key)
+    raw = CLUSTER + bytes([0x80 | len(body)]) + body
+    with service._lock:
+        service._relay_cluster_locked(raw, now - 0.2)
+        offset = service._clock_offset
+    started = service.start_recording("latest-key", offset + request_ms / 1000)
+    assert not started["pending"]
+    assert started["first_video_frame_monotonic"] == pytest.approx(offset + expected_ms / 1000)
+    assert started["take_offset_ms"] == pytest.approx(request_ms - expected_ms)
+    stopped = service.stop_recording()
+    assert stopped["error"] is None
+    recorded = Path(stopped["file"]).read_bytes()[len(b"header") :]
+    _, blocks = cluster_blocks(recorded)
+    assert next(b for b in blocks if b[2] == 1)[3] == expected_ms
+    assert all(b[3] >= expected_ms for b in blocks if b[2] == 2)

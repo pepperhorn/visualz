@@ -269,3 +269,36 @@ def test_short_takes_across_later_gops_and_pending_midcluster(synthetic_capture,
     ready = service.status()
     assert ready["take_offset_ms"] < 0
     check_take(ready)
+
+
+@pytest.mark.parametrize("synthetic_capture", ["h264"], indirect=True)
+def test_keyframe_arrives_during_real_expired_history_setup(synthetic_capture):
+    service = synthetic_capture
+    service.preroll_max_seconds = 2
+    wait_for(lambda: service.status()["frames"] >= 90)
+    assert service.status()["preroll_reason"] == "time_limit"
+    factory = service.drive_factory
+
+    def setup(uuid):
+        def boundary_ready():
+            with service._lock:
+                return service._preparing["first"] is not None
+
+        wait_for(boundary_ready)
+        return factory(uuid)
+
+    service.drive_factory = setup
+    started = service.start_recording("setup-fallback")
+    assert not started["pending"]
+    assert started["preroll_fallback"] == "time_limit"
+    assert started["take_offset_ms"] < 0
+    time.sleep(0.2)
+    stopped = service.stop_recording()
+    assert stopped["video_packets"] > 0
+    assert stopped["error"] is None
+    decoded = subprocess.run(
+        ["ffmpeg", "-v", "error", "-xerror", "-i", stopped["file"], "-f", "null", "-"],
+        capture_output=True,
+        check=True,
+    )
+    assert not decoded.stderr
