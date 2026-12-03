@@ -120,6 +120,9 @@ class PTZController:
         self._condition = Condition()
         self._pending = {}
         self._active_speeds = set()
+        self._stop_pending = set()
+        self._last_stop_attempt = -math.inf
+        self._closing = False
         self._glide = None
         self._last_write = -math.inf
         self._closed = False
@@ -136,8 +139,8 @@ class PTZController:
         )
 
     def _check_open(self):
-        if self._closed:
-            raise ValueError("PTZ controller is closed")
+        if self._closed or self._closing:
+            raise ValueError("PTZ controller is closed or closing")
 
     def _normalize(self, name, value):
         control = self.controls[name]
@@ -147,18 +150,21 @@ class PTZController:
 
     def _read(self, name):
         data = bytearray(struct.pack("=Ii", self.controls[name].id, 0))
-        self._ioctl(self.fd, VIDIOC_G_CTRL, data)
+        try:
+            self._ioctl(self.fd, VIDIOC_G_CTRL, data)
+        except OSError as exc:
+            self._motion_error(exc)
+            raise
         return struct.unpack("=Ii", data)[1]
 
     def _write(self, name, value):
         data = bytearray(struct.pack("=Ii", self.controls[name].id, value))
-        self._ioctl(self.fd, VIDIOC_S_CTRL, data)
         self._last_write = self._clock()
-        if name in SPEEDS:
-            if value:
-                self._active_speeds.add(name)
-            else:
-                self._active_speeds.discard(name)
+        if name in SPEEDS and value:
+            self._active_speeds.add(name)  # A failed ioctl may still have reached the device.
+        self._ioctl(self.fd, VIDIOC_S_CTRL, data)
+        if name in SPEEDS and value == 0:
+            self._active_speeds.discard(name)
 
     def get(self, name):
         with self._condition:
@@ -171,8 +177,10 @@ class PTZController:
                 ptz=self.has_ptz,
                 message=None if self.has_ptz else "no PTZ",
                 controls={name: asdict(c) for name, c in self.controls.items()},
-                moving=self._glide is not None,
-                pending=bool(self._pending),
+                moving=bool(self._glide or self._active_speeds or self._stop_pending),
+                pending=bool(self._pending or self._stop_pending),
+                stop_pending=sorted(self._stop_pending),
+                closing=self._closing,
                 error=self._error,
                 closed=self._closed,
             )
@@ -182,6 +190,8 @@ class PTZController:
         with self._condition:
             self._check_open()
             values = {name: self._normalize(name, value) for name, value in values.items()}
+            if self._stop_pending and any(n in POSITIONS + SPEEDS for n in values):
+                raise ValueError("Stop pending; motion is blocked")
             if any(n in POSITIONS for n in values) and any(n in SPEEDS for n in values):
                 raise ValueError("Use either absolute or speed controls in one command")
             if self._glide and any(name in POSITIONS + SPEEDS for name in values):
@@ -190,10 +200,12 @@ class PTZController:
                 for name in SPEEDS:
                     self._pending.pop(name, None)
                 if self._active_speeds:
-                    self._stop_speeds()
+                    self._request_stop()
             elif any(name in SPEEDS for name in values):
                 for name in POSITIONS:
                     self._pending.pop(name, None)
+                if self._active_speeds:
+                    self._request_stop()
             self._pending.update(values)
             self._condition.notify()
             return values
@@ -209,23 +221,44 @@ class PTZController:
             raise ValueError("Hold requires speed controls")
         return self.set(**speeds)
 
-    def _stop_speeds(self):
+    def _request_stop(self):
+        self._cancel_motion()
+        self._stop_pending.update(
+            name for name in SPEEDS if name in self.controls and self.controls[name].writable
+        )
+        self._condition.notify()
+        self._retry_stop()
+
+    def _retry_stop(self):
+        """One bounded pass; retain each axis until its zero write succeeds."""
+        self._last_stop_attempt = self._clock()
         error = None
         for name in SPEEDS:
-            if name in self.controls and self.controls[name].writable:
-                try:
-                    self._write(name, 0)
-                except OSError as exc:
-                    error = error or exc
+            if name not in self._stop_pending:
+                continue
+            try:
+                self._write(name, 0)
+            except OSError as exc:
+                self._error = str(exc)
+                error = error or exc
+            else:
+                self._stop_pending.remove(name)
         if error:
             raise error
 
+    def _motion_error(self, exc):
+        self._error = str(exc)
+        self._pending.clear()
+        try:
+            self._request_stop()
+        except OSError:
+            pass  # Failed axes remain stop-pending for the next retry pass.
+
     def stop(self):
-        """Cancel queued motion and immediately zero every available speed."""
+        """Cancel motion, attempt all zeros now, and retain failed axes for retry."""
         with self._condition:
             self._check_open()
-            self._cancel_motion()
-            self._stop_speeds()
+            self._request_stop()
 
     def glide(self, position, duration=1.0):
         """Interpolate a mapping of absolute control names over duration seconds.
@@ -240,60 +273,97 @@ class PTZController:
         with self._condition:
             self._check_open()
             targets = {name: self._normalize(name, v) for name, v in position.items()}
+            if self._stop_pending:
+                raise ValueError("Stop pending; motion is blocked")
             self._cancel_motion()
-            self._stop_speeds()
+            if self._active_speeds:
+                self._request_stop()
             starts = {name: self._read(name) for name in targets}
             self._glide = (self._clock(), duration, starts, targets)
             self._condition.notify()
             return targets
 
     def tick(self):
-        """Advance scheduled work; the worker calls this automatically."""
+        """Advance work; failed stops take priority over every ordinary write."""
         with self._condition:
-            self._check_open()
-            now = self._clock()
-            if self._glide:
-                start, duration, starts, targets = self._glide
-                fraction = min(1.0, (now - start) / duration) if duration else 1.0
-                for name, target in targets.items():
-                    self._pending[name] = self._normalize(
-                        name, starts[name] + (target - starts[name]) * fraction
-                    )
-                if fraction >= 1:
-                    self._glide = None
-            if self._pending and now - self._last_write >= self.interval:
-                name = next(iter(self._pending))
-                value = self._pending.pop(name)
-                self._write(name, value)
+            if self._closed:
+                return
+            try:
+                now = self._clock()
+                if self._stop_pending:
+                    if now - self._last_stop_attempt >= self.interval:
+                        self._retry_stop()
+                    if self._stop_pending:
+                        return
+                if self._closing:
+                    self._finish_close()
+                    return
+                if self._glide:
+                    start, duration, starts, targets = self._glide
+                    fraction = min(1.0, (now - start) / duration) if duration else 1.0
+                    for name, target in targets.items():
+                        self._pending[name] = self._normalize(
+                            name, starts[name] + (target - starts[name]) * fraction
+                        )
+                    if fraction >= 1:
+                        self._glide = None
+                if self._pending and now - self._last_write >= self.interval:
+                    name = next(iter(self._pending))
+                    value = self._pending.pop(name)
+                    self._write(name, value)
+            except OSError as exc:
+                if self._stop_pending:
+                    self._cancel_motion()
+                    self._pending.clear()
+                else:
+                    self._motion_error(exc)
+                raise
 
     def _run(self):
         with self._condition:
             while not self._closed:
                 try:
                     self.tick()
-                except OSError as exc:
-                    self._error = str(exc)
-                    self._pending.clear()
-                    self._glide = None
-                    try:
-                        self._stop_speeds()
-                    except OSError:
-                        pass  # Device loss may prevent even the emergency stop.
-                self._condition.wait(self.interval)
+                except OSError:
+                    pass  # tick retains failed stops and reports the device error.
+                if not self._closed:
+                    self._condition.wait(self.interval)
+
+    def _finish_close(self):
+        if self._owned:
+            os.close(self.fd)
+        self._closed = True
+        self._condition.notify_all()
 
     def close(self):
-        try:
-            with self._condition:
-                if self._closed:
-                    return
-                self._cancel_motion()
+        """Try stopping three times before returning a shutdown error.
+
+        On failure the descriptor remains open, status stays stop-pending, and
+        the worker continues retrying until it can zero every axis and close.
+        With autostart=False, call tick() or close() again to retry.
+        """
+        error = None
+        with self._condition:
+            if not self._closed:
+                self._closing = True
+                self._pending.clear()
                 try:
-                    self._stop_speeds()
-                finally:
-                    self._closed = True
-                    self._condition.notify()
-                    if self._owned:
-                        os.close(self.fd)
-        finally:
-            if self._thread:
-                self._thread.join()
+                    self._request_stop()
+                except OSError as exc:
+                    error = exc
+                for _ in range(2):
+                    if not self._stop_pending or self._closed:
+                        break
+                    self._condition.wait(self.interval)
+                    if self._closed:
+                        break
+                    try:
+                        self._retry_stop()
+                    except OSError as exc:
+                        error = exc
+                if not self._closed and not self._stop_pending:
+                    self._finish_close()
+                if self._stop_pending:
+                    raise error
+        if self._thread:
+            self._thread.join()

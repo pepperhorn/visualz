@@ -17,8 +17,8 @@ Deliver the standalone V4L2 PTZ library for task T2. Implementation is complete;
 - [Dispatch and receiver acknowledgement](2026-12-03-0027-t2-ptz-control--lead-to-codex.md).
 - [Native renderer ADR](../decisions/0002-native-renderer.md).
 - `PTZController(device)` accepts a path or a borrowed integer descriptor. A path opens a control-only handle; neither form configures or claims capture buffers.
-- `controls` exposes discovered ranges, steps, flags and defaults. `get(name)` reads the current value. `status()` reports capabilities, pending work and the last worker error.
-- `set(**values)` and `hold(**speeds)` queue commands; `stop()` cancels motion and immediately zeros all available writable speed controls. Call `stop()` on release and `close()` on shutdown.
+- `controls` exposes discovered ranges, steps, flags and defaults. `get(name)` reads the current value. `status()` reports capabilities, pending work, failed zero-write axes in `stop_pending`, shutdown progress in `closing`, and the last device error.
+- `set(**values)` and `hold(**speeds)` queue commands; `stop()` cancels motion and immediately attempts zeros for every writable speed control. Failed axes remain `stop_pending` and retry on worker ticks; new motion is rejected until all zeros succeed. Call `stop()` on release and `close()` on shutdown.
 - `glide(position, duration=1.0)` accepts a mapping keyed by `pan_absolute`, `tilt_absolute`, `zoom_absolute`. It normalizes targets and interpolates absolute values from the device's current values. It does not store presets.
 
 ## Scope
@@ -54,16 +54,24 @@ For the lead: acknowledge through the ledger; do not edit this branch's handoff.
 ## Return
 - **Outcome:** done
 - **Commits:** receiver acknowledgement `b311e0a`, followed by the PTZ implementation and this handoff.
-- **What changed:** standalone threaded PTZ controller and 12 tests using packed V4L2 ioctl fakes.
+- **What changed:** standalone threaded PTZ controller and 22 tests using packed V4L2 ioctl fakes.
 - **Verification output:**
 
 ```text
 All checks passed!
-====================== 674 passed, 251 skipped in 41.33s =======================
+====================== 684 passed, 251 skipped in 41.22s =======================
 ```
 
-- **Decisions made:** Interpolated absolute glides use reported units and avoid assuming a speed-to-degrees calibration. Three axes share the global 20 Hz budget, so the final queued targets may drain just after the requested duration. Stops bypass this limit for prompt release, including when switching from a hold to absolute positioning. Stop attempts all available axes even if one ioctl fails. Borrowed descriptors are never closed; callers must keep them valid until controller shutdown.
+- **Decisions made:** Interpolated absolute glides use reported units and avoid assuming a speed-to-degrees calibration. Three axes share the global 20 Hz budget, so the final queued targets may drain just after the requested duration. Stops bypass this limit for prompt release, including when switching from a hold to absolute positioning. Stop attempts all available axes even if one ioctl fails, retains failed axes, and retries them before any ordinary write. Read failures trigger the same cleanup. Idle and glide-to-glide requests issue no immediate writes; their absolute targets share the normal limiter. Borrowed descriptors are never closed; callers must keep them valid until controller shutdown.
 - **orch-deslop:** reviewed code and prose; normalized formatting to the repository's Python style. No unrelated abstractions or dependencies added. Full verification rerun after cleanup.
 - **Out-of-scope issues found:** none.
 - **Follow-ups:** T3 should map HTTP/preset data onto the canonical control names, stop on hold release/disconnect and close on shutdown. T6 must verify motion and simultaneous streaming on the actual Tiny and absence of PTZ on the Q2n.
-- **For GBrain (lead to promote):** Stop requests need to bypass queued PTZ moves; zero every available speed axis before returning, even if another axis errors.
+- **For GBrain (lead to promote):** Stop requests need to bypass queued PTZ moves; attempt every speed axis, retain failed zeros for retry, and block new motion until they succeed.
+
+## Fix round 1
+- **Reviewed head:** `279d2c0cd2874552c3e471ac68e6486ff0438086`.
+- **Root causes:** public G_CTRL failures did not run motion cleanup, failed zeros were dropped, and every glide request unconditionally issued three immediate zeros.
+- **Changes:** read and worker-write errors cancel motion and request all speed zeros. Each failed axis stays stop-pending until a successful zero; retry passes run before ordinary writes. Superseding a live hold stops it and removes its queued axes. Idle/glide supersession performs no redundant zeros and replaces old targets.
+- **Shutdown:** close makes up to three synchronous stop passes. If any zero still fails, it raises, retains the descriptor and keeps the worker retrying. Once zeros succeed the worker closes the owned descriptor and exits. With `autostart=False`, tick or close must be called again for recovery. A permanent device failure remains visible as stop-pending; physical stopping cannot be confirmed until an ioctl succeeds.
+- **Regression coverage:** nonzero holds followed by read/write errors, transient stop failures across all axes, partial failures, failed hold replacement with queued motion, failed glide reads, shutdown retry/recovery, and 50-request idle and superseding glide bursts using a speed-capable fake.
+- **orch-deslop:** reviewed the full owned diff and return prose; removed duplicate cancellation calls and retained the motion state required for these failures. Full verification rerun passed: Ruff clean, 684 passed and 251 skipped.

@@ -29,6 +29,9 @@ class FakeV4L2:
         self.writes = []
         self.now = 0.0
         self.fail = set()
+        self.read_fail = set()
+        self.stop_failures = {}
+        self.attempts = []
         self.flags = {}
 
     def __call__(self, fd, request, data):
@@ -43,12 +46,18 @@ class FakeV4L2:
                 cid, 1, name.encode(), low, high, step, 0, self.flags.get(name, 0), 0, 0
             )
         elif request == ptz.VIDIOC_G_CTRL:
+            if name in self.read_fail:
+                raise OSError(errno.EIO, "Read error")
             struct.pack_into("=i", data, 4, self.values[name])
         else:
             assert request == ptz.VIDIOC_S_CTRL
+            value = struct.unpack_from("=i", data, 4)[0]
+            self.attempts.append((self.now, name, value))
             if name in self.fail:
                 raise OSError(errno.EIO, "Device error")
-            value = struct.unpack_from("=i", data, 4)[0]
+            if value == 0 and self.stop_failures.get(name, 0):
+                self.stop_failures[name] -= 1
+                raise OSError(errno.EIO, "Transient stop error")
             self.values[name] = value
             self.writes.append((self.now, name, value))
 
@@ -253,15 +262,171 @@ def test_absolute_move_stops_hold_and_hold_discards_queued_absolute():
         camera.set(pan_absolute=0, pan_speed=100)
 
 
-def test_close_joins_worker_and_closes_owned_fd_even_if_stop_fails(monkeypatch):
+def test_failed_close_retains_descriptor_and_worker_until_stop_succeeds(monkeypatch):
     fake = FakeV4L2()
     monkeypatch.setattr(ptz.os, "open", lambda *a: 12)
     closed = []
     monkeypatch.setattr(ptz.os, "close", closed.append)
     camera = ptz.PTZController("/dev/video0", ioctl=fake)
+    camera.hold(pan_speed=100)
+    deadline = time.monotonic() + 2
+    while fake.values["pan_speed"] != 100 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert fake.values["pan_speed"] == 100
     fake.fail.add("pan_speed")
     with pytest.raises(OSError):
         camera.close()
-    assert closed == [12]
+    assert closed == []
+    assert camera._thread.is_alive()
+    assert camera.status()["stop_pending"] == ["pan_speed"]
+    assert camera.status()["closing"]
+    assert not camera.status()["closed"]
+    fake.fail.clear()
+    camera._thread.join(timeout=2)
     assert not camera._thread.is_alive()
+    assert closed == [12]
     assert camera.status()["closed"]
+
+
+@pytest.mark.parametrize("action", ["get", "stop", "glide", "supersede", "write_error"])
+def test_motion_errors_retain_failed_zeros_until_every_axis_stops(action):
+    fake = FakeV4L2()
+    camera = fake.controller()
+    camera.hold(pan_speed=100, tilt_speed=80, zoom_continuous=30)
+    for _ in range(3):
+        fake.advance(camera)
+    assert all(fake.values[n] != 0 for n in ptz.SPEEDS)
+    fake.stop_failures = dict.fromkeys(ptz.SPEEDS, 1)
+    if action == "get":
+        fake.read_fail.add("pan_absolute")
+
+        def command():
+            return camera.get("pan_absolute")
+    elif action == "stop":
+        command = camera.stop
+    elif action == "glide":
+
+        def command():
+            return camera.glide({"pan_absolute": 36000})
+    elif action == "supersede":
+
+        def command():
+            return camera.hold(tilt_speed=50)
+    else:
+        fake.fail.add("brightness")
+        camera.set(brightness=20)
+
+        def command():
+            return fake.advance(camera)
+
+    with pytest.raises(OSError):
+        command()
+    assert camera.status()["stop_pending"] == sorted(ptz.SPEEDS)
+    assert all(fake.values[n] != 0 for n in ptz.SPEEDS)
+    assert {n for _, n, v in fake.attempts if v == 0} == set(ptz.SPEEDS)
+    attempts = len(fake.attempts)
+    camera.tick()
+    assert len(fake.attempts) == attempts  # Retry is bounded to one pass per interval.
+    fake.advance(camera)
+    assert all(fake.values[n] == 0 for n in ptz.SPEEDS)
+    assert camera.status()["stop_pending"] == []
+    for _ in range(5):
+        fake.advance(camera)
+    assert all(fake.values[n] == 0 for n in ptz.SPEEDS)
+    assert not camera.status()["moving"]
+
+
+def test_partial_stop_retries_only_failed_axes_and_blocks_queued_motion():
+    fake = FakeV4L2()
+    camera = fake.controller()
+    camera.hold(pan_speed=100)
+    camera.tick()
+    fake.stop_failures["pan_speed"] = 2
+    with pytest.raises(OSError):
+        camera.stop()
+    assert camera.status()["stop_pending"] == ["pan_speed"]
+    with pytest.raises(ValueError, match="Stop pending"):
+        camera.glide({"pan_absolute": 36000}, duration=0)
+    with pytest.raises(ValueError, match="Stop pending"):
+        camera.hold(pan_speed=40)
+    with pytest.raises(OSError):
+        fake.advance(camera)
+    fake.advance(camera)
+    assert fake.values["pan_speed"] == 0
+    assert camera.status()["stop_pending"] == []
+    for name in ("tilt_speed", "zoom_continuous"):
+        assert sum(n == name and v == 0 for _, n, v in fake.attempts) == 1
+
+
+def test_glide_read_error_cancels_old_glide_and_stops_all_axes():
+    fake = FakeV4L2()
+    camera = fake.controller()
+    camera.glide({"tilt_absolute": 72000})
+    fake.advance(camera)
+    fake.read_fail.add("pan_absolute")
+    fake.stop_failures["tilt_speed"] = 1
+    with pytest.raises(OSError, match="Read error"):
+        camera.glide({"pan_absolute": 36000})
+    assert camera.status()["stop_pending"] == ["tilt_speed"]
+    fake.advance(camera)
+    writes = list(fake.writes)
+    for _ in range(25):
+        fake.advance(camera)
+    assert fake.writes == writes
+    assert not camera.status()["moving"]
+
+
+def test_idle_and_superseding_glide_bursts_share_global_write_budget():
+    fake = FakeV4L2()
+    camera = fake.controller()
+    for target in range(50):
+        camera.glide({"zoom_absolute": target}, duration=0)
+    assert not fake.writes  # No redundant safety zeros while idle.
+    camera.tick()
+    assert fake.writes == [(0, "zoom_absolute", 49)]
+    for target in range(50, 100):
+        camera.glide({"zoom_absolute": target}, duration=0)
+        camera.tick()
+    assert len(fake.writes) == 1
+    fake.advance(camera)
+    assert fake.writes[-1][1:] == ("zoom_absolute", 99)
+    camera.glide({"pan_absolute": 36000}, duration=1)
+    fake.advance(camera, 0.5)
+    assert fake.values["pan_absolute"] == 18000
+    camera.glide({"zoom_absolute": 20}, duration=0)
+    for _ in range(25):
+        fake.advance(camera)
+    assert fake.values["pan_absolute"] == 18000  # Superseded axis cannot resume.
+    assert fake.values["zoom_absolute"] == 20
+    assert not any(n in ptz.SPEEDS for _, n, _ in fake.writes)
+    assert all(b[0] - a[0] >= camera.interval for a, b in zip(fake.writes, fake.writes[1:]))
+
+
+def test_close_retries_transient_stop_before_releasing_owned_descriptor(monkeypatch):
+    fake = FakeV4L2()
+    monkeypatch.setattr(ptz.os, "open", lambda *a: 12)
+    closed = []
+    monkeypatch.setattr(ptz.os, "close", closed.append)
+    camera = ptz.PTZController("/dev/video0", ioctl=fake, autostart=False, clock=lambda: fake.now)
+    camera.hold(pan_speed=100)
+    camera.tick()
+    fake.stop_failures["pan_speed"] = 1
+    camera.close()
+    assert fake.values["pan_speed"] == 0
+    assert camera.status()["stop_pending"] == []
+    assert camera.status()["closed"]
+    assert closed == [12]
+
+
+def test_failed_supersede_cannot_restart_an_old_queued_hold():
+    fake = FakeV4L2()
+    camera = fake.controller()
+    camera.hold(pan_speed=100, tilt_speed=80)
+    camera.tick()  # Tilt remains queued when pan starts.
+    fake.stop_failures["pan_speed"] = 1
+    with pytest.raises(OSError):
+        camera.hold(zoom_continuous=30)
+    for _ in range(10):
+        fake.advance(camera)
+    assert all(fake.values[n] == 0 for n in ptz.SPEEDS)
+    assert not any(n == "tilt_speed" and v != 0 for _, n, v in fake.writes)
