@@ -7,7 +7,7 @@
 - **PR:** —
 - **Base commit:** ef9d403
 - **Port (if running a server):** 5461
-- **Status:** open
+- **Status:** closed
 
 ## Goal
 Visualz can drive one DMX universe through a USB dongle whose protocol is unknown. Build visualz/dmx/output.py with Enttec Pro and Open DMX backends, auto-detection, a fixed-rate sender thread, unplug/replug recovery, plus a udev rule giving /dev/visualz-dmx. No engine, UI or schema work.
