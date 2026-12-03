@@ -28,7 +28,7 @@ Read the [dispatch handoff](2026-12-03-0026-t3-dmx-engine--lead-to-codex.md), [s
 - [x] Fog remains zero through raw, group, look, route, chase and palette paths. Fire, maximum duration, cooldown, release, disconnect and restart are tested.
 - [x] Built-in strobes default to locked; qualified safe intervals and raw attempts on mixed dimmer/strobe ranges are tested.
 - [x] Generated flash timing, blackout and grand master are tested. Above zero the master scales intensity; at zero it clears every byte.
-- [x] Six fixtures with four routes average 349.3 μs per tick on this host (2,000 ticks).
+- [x] Six fixtures with four routes average 606.2 μs per tick on this host (2,000 ticks).
 - [x] Exact verification passes after cleanup.
 
 ## Verify with
@@ -54,14 +54,14 @@ Lead acknowledges through the ledger.
 ## Return
 - **Outcome:** done
 - **PR:** https://github.com/pepperhorn/visualz/pull/37
-- **Commits:** bd5b1e4 acknowledges dispatch; 939d896 contains the initial implementation; fe97deb contains r1 fixes. 7d331bc contains r2 fixes. d2b5f2e contains r3 fixes. e5ddf81 contains r4. The final r5 fixes follow it on this branch.
+- **Commits:** bd5b1e4 acknowledges dispatch; 939d896 contains the initial implementation; fe97deb contains r1 fixes. 7d331bc contains r2 fixes. d2b5f2e contains r3 fixes. e5ddf81 contains r4. 72d8bd4 contains r5. R6 follows that commit and only fixes flash ownership and patch changes during fades.
 - **What changed:** Added Engine, Patch, Route and Look models and the final Safety layer. Added engine and safety tests, the pyserial dependency, and a sender-side stale-frame watchdog.
 - **Verification output:**
   ```text
   All checks passed!
-  ====================== 622 passed, 191 skipped in 35.68s =======================
-  6 fixtures / 4 routes: 349.3 us per tick
-  1 passed in 0.76s
+  ====================== 628 passed, 191 skipped in 41.09s =======================
+  6 fixtures / 4 routes: 606.2 us per tick
+  1 passed in 1.33s
   ```
   This is the full command after deslop; the PR body includes the same output.
 - **Decisions made:**
@@ -171,3 +171,23 @@ Read [review r5](https://github.com/pepperhorn/visualz/pull/37#pullrequestreview
 - **T6:** Measure the full allowed joint combination, flash rates, physical darkness, fog shutoff latency and dongle behavior under disconnect/process failure. Tests use fake calibration and transport; no hardware was driven.
 
 This completes the human-approved final fix round. The lead owns the fresh exact-head review and merge decision; unusual-import-only follow-ups follow the human's final-round policy.
+
+## Review r6 resolution: two shipped-fixture blockers
+
+Read [review r6](https://github.com/pepperhorn/visualz/pull/37#pullrequestreview-6162150544) in full. The human approved only the two shipped F6 fixes in this round. Safety policy, profile classification and transport behavior remain the r5 implementation.
+
+### Decisions made
+
+- Reject conflicting beat-flash registrations with ValueError rather than merging pulse windows. One flash owner per emitted fixture channel preserves the existing route timing and precedence without adding a second pulse-composition layer. Resolve groups to fixture channels and generate the controlled channel keys, so raw and generated controls on the same emitted byte conflict too. Zero-valued and shorter routes are included because they can split a positive pulse.
+- Validate candidate group membership against all registered flash owners before storing it. A rejected group update leaves the previous membership intact; a group edit cannot introduce a direct/group ownership collision after registration. Continuous routes and chases are unchanged.
+- The reviewer's three-route reproduction runs on shipped F6 six-channel Red. The first route registers; the conflicting second and third routes are rejected. At 40 Hz the emitted bytes have exactly three rising edges at 0.025, 0.375 and 0.725 s, with at least 1/3 s between them. Direct-first and group-first orderings are tested. A separate case checks raw/generated overlap through a later group edit.
+- A fixture absent from either active fade snapshot is skipped by that fade. Existing fixtures continue and the fade clears at completion. Added fixtures retain their default or current routed state. The reproduction checks 64 at t=0.5, 128 at t=1 and 255 at t=2/3 on the original fixture, with no error. Removing one patched fixture through the existing public mapping also leaves the remaining fixture's fade running and clears removed slots. No new removal API or patch lifecycle behavior was added.
+- Orch-deslop moved the scratch allocation outside the per-target validation loop and included the conflicting fixture/channel in the error. Full verification was rerun after cleanup; latest output is above and in the PR body.
+
+### Reviewer follow-ups for the lead
+
+- **Unusual imported dual-role channel:** r6 notes that a typed program named `Mode Speed` can be excluded from the program set because it is also classified as speed. The reproduction uses a separate EffectSpeed channel and independent qualifications to emit [10, 200]. This shape is absent from F1–F6 and is recorded as an imported-profile follow-up under the human's final-round policy. It was not changed in this two-fix round.
+- **T5:** Publish frame/deadline pairs on the engine owner thread, release owned disconnects, persist joint qualification as one Settings measurement, and surface flash-registration/group-edit validation errors to the operator.
+- **T6:** Measure physical darkness, flash rates and fog shutoff, plus dongle behavior under disconnect and process failure. No hardware was driven.
+
+Both authorized r6 blockers are addressed. The lead owns fresh exact-head review and the merge decision.

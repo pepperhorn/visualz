@@ -125,7 +125,9 @@ class Engine:
     def set_group(self, name: str, fixture_ids: Sequence[str]) -> None:
         if name in self.patches or any(f not in self.patches for f in fixture_ids):
             raise ValueError('group must contain existing fixtures and have a distinct name')
-        self.groups[name] = tuple(dict.fromkeys(fixture_ids))
+        groups = {**self.groups, name: tuple(dict.fromkeys(fixture_ids))}
+        self._check_flash_ownership(self._routes, groups)
+        self.groups[name] = groups[name]
 
     def _targets(self, target: str) -> tuple[str, ...]:
         if target in self.patches:
@@ -217,6 +219,8 @@ class Engine:
             return
         fraction = max(0, min(1, (now - fade.start) / fade.duration))
         for fixture_id, patch in self.patches.items():
+            if fixture_id not in fade.source or fixture_id not in fade.destination:
+                continue
             for ch in patch.mode.channels:
                 dest = fade.destination[fixture_id].get(ch.key, 0)
                 source = fade.source[fixture_id].get(ch.key, 0)
@@ -249,8 +253,29 @@ class Engine:
             scratch = {f: {} for f in self.patches}
             self._control(scratch, route.target, kind, value, route.channel,
                           normalized=route.action != 'chase')
-        self._routes.append(_RouteState(route))
+        state = _RouteState(route)
+        if route.action == 'flash':
+            self._check_flash_ownership([*self._routes, state], self.groups)
+        self._routes.append(state)
         self.safety.output_enabled = True
+
+    def _check_flash_ownership(self, states: Sequence[_RouteState],
+                               groups: Mapping[str, tuple[str, ...]]) -> None:
+        owned = set()
+        for state in states:
+            route = state.route
+            if route.action != 'flash':
+                continue
+            targets = (route.target,) if route.target in self.patches else groups[route.target]
+            scratch = {f: {} for f in self.patches}
+            for fixture_id in targets:
+                self._control(scratch, fixture_id, route.kind, route.maximum * route.depth,
+                              route.channel, normalized=True)
+                for channel in scratch[fixture_id]:
+                    key = (fixture_id, channel)
+                    if key in owned:
+                        raise ValueError(f'overlapping flash routes on {fixture_id}/{channel}')
+                    owned.add(key)
 
     def clear_routes(self) -> None:
         self._routes.clear()

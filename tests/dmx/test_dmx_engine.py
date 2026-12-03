@@ -194,3 +194,86 @@ def test_non_rgb_picker_palette_and_explicit_emitter_off(profiles):
     assert engine.tick(1, {}, [(255, 255, 255)])[:2] == bytes(2)
     engine.follow_palette('f6')
     assert engine.tick(2, {}, [(1, 2, 3)])[30:33] == bytes([1, 2, 3])
+
+
+@pytest.mark.parametrize('group_first', [False, True])
+def test_overlapping_flashes_cannot_create_extra_emitted_edges(profiles, group_first):
+    engine = Engine([fixture(profiles, 6, mode=0)])
+    engine.set_group('wash', ['f6'])
+    targets = ('wash', 'f6', 'wash') if group_first else ('f6', 'wash', 'f6')
+    for index, (duration, maximum_) in enumerate(((0.15, 1), (0.10, 0), (0.05, 1))):
+        route = Route(targets[index], 'beat', kind='colour', channel='Red', action='flash',
+                      flash_duration=duration, maximum=maximum_)
+        if index == 0:
+            engine.add_route(route)
+        else:
+            with pytest.raises(ValueError, match='overlapping flash'):
+                engine.add_route(route)
+    rises = []
+    previous = 0
+    sequence = 0
+    for i in range(41):
+        beat = i in (1, 15, 29)
+        sequence += beat
+        frame = engine.tick(i / 40, {'beat': beat, 'beat_sequence': sequence})
+        if frame[0] and not previous:
+            rises.append(i / 40)
+        previous = frame[0]
+    assert rises == pytest.approx([0.025, 0.375, 0.725])
+    assert all(b - a >= 1 / 3 for a, b in zip(rises, rises[1:]))
+
+
+def test_group_changes_cannot_introduce_flash_ownership_conflicts(profiles):
+    engine = Engine([fixture(profiles, 6, mode=0)])
+    profile = engine.patches['f6'].profile
+    engine.add_patch(Patch('second', profile, '6ch', 21))
+    engine.set_group('wash', ['second'])
+    engine.add_route(Route('f6', 'beat', kind='colour', channel='Red', action='flash'))
+    # Raw and generated colour controls still refer to the same emitted byte.
+    engine.add_route(Route('wash', 'beat', kind='raw', channel='Red', action='flash'))
+    with pytest.raises(ValueError, match='overlapping flash'):
+        engine.set_group('wash', ['f6', 'second'])
+    assert engine.groups['wash'] == ('second',)
+    frame = engine.tick(0, {'beat': True, 'beat_sequence': 1})
+    assert frame[0] == frame[20] == 255
+
+
+@pytest.mark.parametrize('new_level', [None, 0.25])
+def test_adding_patch_during_fade_keeps_existing_fade_running(profiles, new_level):
+    engine = Engine([fixture(profiles, 6, mode=0)])
+    engine.set_colour('f6', (255, 0, 0))
+    engine.snapshot('red')
+    engine.set_colour('f6', (0, 0, 0))
+    engine.recall('red', now=0, fade=2)
+    assert engine.tick(0.5)[0] == 64
+    engine.add_patch(Patch('wash2', engine.patches['f6'].profile, '6ch', 21))
+    if new_level is not None:
+        engine.add_route(Route('wash2', 'level', kind='colour', channel='Red',
+                               minimum=new_level, maximum=new_level))
+    assert engine.tick(1)[0] == 128
+    assert engine.tick(2)[0] == 255
+    assert engine.tick(3)[0] == 255
+    expected = 0 if new_level is None else 64
+    assert engine.tick(4)[20:26] == bytes([expected, 0, 0, 0, 0, 0])
+    assert engine.last_error is None
+    assert engine._fade is None
+
+
+def test_removing_patch_during_fade_does_not_stop_remaining_fixture(profiles):
+    engine = Engine([fixture(profiles, 6, mode=0)])
+    engine.add_patch(Patch('wash2', engine.patches['f6'].profile, '6ch', 21))
+    engine.set_group('wash', ['f6', 'wash2'])
+    engine.set_colour('wash', (255, 0, 0))
+    engine.snapshot('red')
+    engine.set_colour('wash', (0, 0, 0))
+    engine.recall('red', now=0, fade=2)
+    assert engine.tick(0.5)[20] == 64
+    # Patches are exposed as a mapping; no remove_patch API exists yet.
+    del engine.patches['f6']
+    frame = engine.tick(1)
+    assert frame[:6] == bytes(6)
+    assert frame[20] == 128
+    assert engine.tick(2)[20] == 255
+    assert engine.tick(3)[20] == 255
+    assert engine.last_error is None
+    assert engine._fade is None
