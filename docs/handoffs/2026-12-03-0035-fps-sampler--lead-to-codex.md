@@ -24,3 +24,10 @@ The stage fps reported in `/api/stage/status` must count only completed swaps ov
 ```bash
 .venv/bin/ruff check . && .venv/bin/pytest
 ```
+
+## Receiver ack
+I will measure completed swaps between post-swap timestamps, using the first swap
+as the baseline. I will add deterministic coverage for the first and subsequent
+60 Hz samples, preserve rendering and status behavior, and run the required verify
+and orch-deslop checks. Scope is the sampler, a small pure helper if needed, the
+new regression test, and the 0035 handoffs. No open questions.

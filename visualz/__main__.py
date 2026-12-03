@@ -133,7 +133,7 @@ def main():
             cleanup.callback(server.close)
             server.start()
             print(f"Control: http://0.0.0.0:{args.port}/control", flush=True)
-            last, count = time.monotonic(), 0
+            last, count = None, 0
             while not stopped and context.running():
                 now = time.monotonic()
                 runtime.drain_commands()
@@ -141,16 +141,20 @@ def main():
                 engine.draw(snapshot, audio.snapshot(), now)
                 overlay.draw(snapshot, now)
                 context.swap()
+                sampled_at = time.monotonic()
+                if last is None:
+                    last = sampled_at
+                    continue
                 count += 1
-                if now - last >= 1:
+                if sampled_at - last >= 1:
                     runtime.publish_status(
                         "stage",
                         {
-                            "fps": count / (now - last),
+                            "fps": count / (sampled_at - last),
                             "requested_profile": snapshot["settings"]["hardware_profile"],
                         },
                     )
-                    last, count = now, 0
+                    last, count = sampled_at, 0
     except Exception as exc:
         print(f"visualz: {exc}", file=sys.stderr)
         return 1
