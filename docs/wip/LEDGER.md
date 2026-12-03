@@ -25,7 +25,7 @@ Next ID: 0018
 | 0029 | [quick] Control UI port 5211 → 3502 everywhere | closed | — | review: codex/gpt-6.2-sol | orch/0029-control-port-3502 | https://github.com/pepperhorn/visualz/pull/38 | — | — | — | — | [quick](../handoffs/2026-12-03-0029-control-port-3502--lead-to-codex.md) | 2026-12-03 |
 | 0030 | HTTPS control UI on 443 with a Let's Encrypt cert (Cloudflare DNS-01) | in-review | review 0030-t1-review-r3 | review: codex/gpt-6.2-sol | orch/0030-t1-https-control | https://github.com/pepperhorn/visualz/pull/40 | — | 0030-t1-impl-r1 | [spec](../specs/0030-https-control.md) | [plan](../plans/0030-https-control.md) | [T1](../handoffs/2026-12-03-0030-t1-https-control--lead-to-codex.md) | 2026-12-03 |
 | 0031 | [quick] x86 display output: native 1080p, vsync, progressive mode (S21–S23) | closed | — | — | orch/0031-x86-display-output | https://github.com/pepperhorn/visualz/pull/39 | — | 0031-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0031-x86-display-output--lead-to-codex.md) | 2026-12-03 |
-| 0032 | [quick] Green On state for Live overlay tiles | in-review | review 0032-review-r2 | codex/gpt-6.1-sol | orch/0032-live-overlay-green | https://github.com/pepperhorn/visualz/pull/41 | /home/t3box/.t3/worktrees/visualz/t3-9212f175-06f953ffc1689c29 | 0032-impl-r1 · 0032-review-r1 · 0032-review-r2 | — | — | [quick](../handoffs/2026-12-03-0032-live-overlay-green--lead-to-codex.md) | 2026-12-03 |
+| 0032 | [quick] Green On state for Live overlay tiles | ready | human: approve #41 merge; diff exceeds auto-merge limit | codex/gpt-6.1-sol | orch/0032-live-overlay-green | https://github.com/pepperhorn/visualz/pull/41 | /home/t3box/.t3/worktrees/visualz/t3-9212f175-06f953ffc1689c29 | 0032-impl-r1 · 0032-review-r1 · 0032-review-r2 | — | — | [quick](../handoffs/2026-12-03-0032-live-overlay-green--lead-to-codex.md) | 2026-12-03 |
 
 ## Done / closed
 
@@ -86,6 +86,8 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+
+2026-12-03 0032 ready — [R2 approved](https://github.com/pepperhorn/visualz/pull/41#pullrequestreview-6163145268) at af8dc7d. Real logo checked on phone and desktop, 896 tests plus Ruff and diff checks passed. No hosted checks. PR exceeds 50-line auto-merge limit with its regression tests. Await merge approval.
 
 2026-12-03 0032 in-review — R1 found saturated red previews looked brown. Lead added a pressed-only grayscale filter at af8dc7d; saturated-red Chromium regression failed before and passed after, all 10 focused passed. Exact-head reviewer node:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0032-review-r2; thread:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0032-review-r2.
 
