@@ -5,7 +5,7 @@
 - **Ledger:** 0027 · **Spec:** [0027](../specs/0027-tiny-live-feed.md) · **Plan:** [T3](../plans/0027-tiny-live-feed.md)
 - **Branch:** orch/0027-t3-camera-api
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-18ba8cf4-2c84998f457b6667
-- **PR:** draft to be opened for this blocked handback
+- **PR:** https://github.com/pepperhorn/visualz/pull/50 (draft)
 - **Base commit:** ad8d11bafa2b4a03b3d062afd3a001612b227368
 - **Port:** 5473 (unused)
 - **Status:** blocked
