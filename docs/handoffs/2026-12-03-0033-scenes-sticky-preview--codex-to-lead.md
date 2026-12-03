@@ -4,10 +4,10 @@
 - **Type:** return
 - **Ledger:** 0033 · **Spec:** [0024](../specs/0024-scene-layers.md) · **Plan:** quick item
 - **Dispatch:** [0033 brief and receiver ack](2026-12-03-0033-scenes-sticky-preview--lead-to-codex.md)
-- **Branch:** orch/0033-scenes-sticky-preview
+- **Branch:** orch/0033-r4-sticky-room
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-074afdc1-a8e1fa152d1425bb
-- **PR:** https://github.com/pepperhorn/visualz/pull/48 (round 3 follow-up); original #45 merged at 1cc9531 during this round
-- **Base commit:** df7dbe0
+- **PR:** pending round 4 draft; original #45 and follow-up #48 are merged
+- **Base commit:** fc53544 (current origin/main before round 4)
 - **Port:** 5530 (no server started)
 - **Status:** closed
 
@@ -19,8 +19,8 @@ Keep the composite preview visible above scene controls and let the operator hid
 - **Out / do not touch:** Live overlay styling (PR #41), saving, Recall, server and renderer behavior, dependencies, ledger and other docs.
 
 ## Acceptance criteria
-- [x] Composite image, elapsed input and Refresh are before draft controls. The preview is sticky on tall screens without a notice, and scrolls normally on screens up to 500 px tall or while a notice is visible.
-- [x] Sticky preview height capped at 40dvh on phones and 55dvh on desktop. Short screens use a normal block with a 90–160 px image frame. Notices do not shrink the preview.
+- [x] Composite image, elapsed input and Refresh are before draft controls. The preview is sticky only when measured viewport room clears the tallest focusable draft control plus a margin; otherwise it scrolls normally.
+- [x] The reserved image frame scales with viewport height, bounded at 90–355 px. Its dimensions are the same in sticky and normal flow, and notices do not squeeze it.
 - [x] Native Show/Hide button has aria-expanded and aria-controls; hidden body leaves a slim sticky header.
 - [x] Hidden previews stop debounce/retry scheduling and request dispatch. Showing schedules one fresh request through the existing coalescing pipeline.
 - [x] Device choice uses localStorage with guarded reads/writes, shown by default.
@@ -122,3 +122,25 @@ git diff --check
 - **Next:** Lead arranges independent re-review. No deployment.
 
 - **Concurrent merge:** PR #45 merged at 1cc9531 while round 3 was running. The round 3 commit 8744984 is pushed but is not in that merge. Follow-up draft https://github.com/pepperhorn/visualz/pull/48 carries this fix. Main contains the original PR history, so its merge base is 1cc9531 and the follow-up diff contains only the round 3 HTML, tests and handoff changes. No deployment or merge performed by this implementer.
+
+
+## Fix round 4 — measured sticky room with hysteresis
+- **Approval / base:** Human-approved continuation on fresh branch orch/0033-r4-sticky-room from origin/main fc53544, after #48 merged. Receiver ack is committed in the dispatch handoff.
+- **Finding:** The fixed 500 px cutoff left Text and Update covered at 667×501 and 320×501 with More open.
+- **Fix:** Measure the viewport after navigation/notices and footer insets, subtract the preview's actual height, and require room for the tallest rendered, enabled keyboard control plus 24 px. Enter sticky mode with 16 px extra room; leave as soon as minimum clearance is lost. Both modes have identical dimensions, so switching cannot change the budget or create a resize loop.
+- **Re-evaluation:** Persistent ResizeObserver watches the preview and draft controls; resize, image load, render, inset changes and More toggles schedule a batched measurement. More is an absolute panel, so it needs an explicit toggle listener. Refresh its insets when attaching a Scene preview. Compare a geometry key before changing mode or checking focus, preserving deliberate scrolling after unchanged image responses.
+- **Scope / orch-deslop:** Only web/index.html, tests/web/test_scene_sticky_preview.py and the 0033 handoffs. Reviewed diff/prose, removed the fixed breakpoint/notice overrides, and formatted the measured helper. No dependencies, renderer or Live changes.
+- **Tests:** The two 501 px cases Tab into Update and Text, with More open, and resize Text to 150 px. Sweep every integer height 480–560 in both directions at 320 and 1280 px widths. Verify sticky returns with sufficient room, find its actual exit threshold, jitter within the hysteresis band, and check More/notice transitions without clipping focus. All earlier late-image, intentional-scroll, notice, Show/Hide and keyboard regressions remain.
+- **Focused verification:** Initial focused suite `24 passed in 81.26s`; extended sweep/More/notice checks `2 passed, 22 deselected in 25.07s`. Full verification covers the subsequent formatting and Scene-scoped inset refresh.
+- **GBrain:** Re-read Visualz Scene Builder release, Visualz scene cue and layer contract, and Visualz preview picker for styled choices. Lead may record the absolute More-panel measurement gotcha.
+- **Full verification:** Passed after orch-deslop on the fresh main base, including the final Scene-scoped More handler and inset refresh. Software EGL/headless Chromium with isolated test data; warning is pygame's existing pkg_resources deprecation.
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+SDL_VIDEODRIVER=offscreen PYOPENGL_PLATFORM=egl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 .venv/bin/pytest -x -q --basetemp=/dev/shm/visualz-0033-r4-verify
+1087 passed, 1 warning in 599.62s (0:09:59)
+git diff --check
+(no output)
+```
+- **Next:** Lead records the new draft PR and arranges independent review. No deployment.

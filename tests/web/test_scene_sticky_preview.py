@@ -295,7 +295,6 @@ async def test_notice_does_not_clip_preview_controls(api, preview_page, width, h
     await c.get_by_role("button", name="Update scene", exact=True).click()
     await expect(page.locator("#notice")).to_have_text("Scene saved")
     await expect(page.locator("#notice")).to_be_visible()
-    assert await preview.evaluate("e => getComputedStyle(e).position") == "static"
     assert abs(before["height"] - (await preview.bounding_box())["height"]) < 1
     toggle = page.locator("#scene-preview-toggle")
     for index, shown in enumerate((True, False, True)):
@@ -358,3 +357,99 @@ async def test_late_image_does_not_undo_deliberate_scroll(api, preview_page, wid
     assert abs(await page.evaluate("scrollY") - before) < 1
     assert abs((await page.locator("#scene-preview").bounding_box())["height"] - preview_height) < 1
     await expect(update).to_be_focused()
+
+
+
+async def text_layer_for_room_test(api, page):
+    from playwright.async_api import expect
+
+    await page.route("**/api/scenes/*/preview?*", lambda route: route.fulfill(
+        content_type="image/png", body=preview_png()))
+    c = await edit_scene(api, page)
+    await page.locator("#more").evaluate("node => { node.open = true; }")
+    await c.get_by_role("button", name="Add text layer", exact=True).click()
+    await expect(c.get_by_alt_text("Unsaved scene composite preview")).to_be_visible()
+    return c
+
+
+async def tab_to_scene_text(page, c):
+    from playwright.async_api import expect
+
+    text = c.get_by_label("Text", exact=True)
+    await text.focus()
+    await page.keyboard.press("Shift+Tab")
+    await page.keyboard.press("Tab")
+    await expect(text).to_be_focused()
+    await assert_scene_focus_visible(page)
+    return text
+
+
+@pytest.mark.parametrize("width", [667, 320])
+async def test_measured_room_above_old_cutoff(api, preview_page, width):
+    from playwright.async_api import expect
+
+    page = preview_page
+    await page.set_viewport_size({"width": width, "height": 501})
+    c = await text_layer_for_room_test(api, page)
+    await expect(page.locator("#more")).to_have_attribute("open", "")
+    await c.get_by_role("button", name="Refresh scene preview", exact=True).focus()
+    await page.keyboard.press("Tab")
+    await expect(c.get_by_role("button", name="Update scene", exact=True)).to_be_focused()
+    await assert_scene_focus_visible(page)
+    await tab_to_scene_text(page, c)
+    assert await page.locator("#scene-preview").evaluate("e => getComputedStyle(e).position") == "static"
+    # A native textarea resize also changes the room needed by the tallest control.
+    await c.get_by_label("Text", exact=True).evaluate("node => { node.style.height = '150px'; }")
+    await assert_scene_focus_visible(page)
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+async def test_room_height_sweep_and_hysteresis(api, preview_page, width):
+    from playwright.async_api import expect
+
+    page = preview_page
+    await page.set_viewport_size({"width": width, "height": 480})
+    c = await text_layer_for_room_test(api, page)
+    text = await tab_to_scene_text(page, c)
+    preview = page.locator("#scene-preview")
+    for height in [*range(480, 561), *range(559, 479, -1)]:
+        await page.set_viewport_size({"width": width, "height": height})
+        await expect(text).to_be_focused()
+        await assert_scene_focus_visible(page)
+    await page.set_viewport_size({"width": width, "height": 900})
+    await assert_scene_focus_visible(page)
+    assert await preview.evaluate("e => getComputedStyle(e).position") == "sticky"
+    # Find the measured exit threshold, then jitter inside its hysteresis band.
+    for height in range(896, 399, -4):
+        await page.set_viewport_size({"width": width, "height": height})
+        await assert_scene_focus_visible(page)
+        if await preview.evaluate("e => getComputedStyle(e).position") == "static":
+            break
+    else:
+        pytest.fail("preview did not switch to normal flow as space ran out")
+    for delta in (2, -2, 1, -1, 2, 0):
+        await page.set_viewport_size({"width": width, "height": height + delta})
+        await assert_scene_focus_visible(page)
+        assert await preview.evaluate("e => getComputedStyle(e).position") == "static"
+    await page.set_viewport_size({"width": width, "height": 900})
+    await assert_scene_focus_visible(page)
+    assert await preview.evaluate("e => getComputedStyle(e).position") == "sticky"
+    if width == 320:
+        await page.set_viewport_size({"width": width, "height": height - 8})
+        for opened in (False, True, False):
+            await page.locator("#more").evaluate("(node, opened) => { node.open = opened; }", opened)
+            await assert_scene_focus_visible(page)
+            expected = "static" if opened else "sticky"
+            assert await preview.evaluate("e => getComputedStyle(e).position") == expected, await page.evaluate("""() => ({
+                height: innerHeight, nav: document.querySelector('#nav').scrollHeight,
+                top: getComputedStyle(document.documentElement).scrollPaddingTop,
+                bottom: getComputedStyle(document.documentElement).scrollPaddingBottom,
+                preview: document.querySelector('#scene-preview').offsetHeight
+            })""")
+        await c.get_by_role("button", name="Update scene", exact=True).click()
+        await expect(page.locator("#notice")).to_have_text("Scene saved")
+        await text.focus()
+        await assert_scene_focus_visible(page)
+        await expect(page.locator("#notice")).to_be_hidden(timeout=6000)
+        await assert_scene_focus_visible(page)
+        assert await preview.evaluate("e => getComputedStyle(e).position") == "sticky"

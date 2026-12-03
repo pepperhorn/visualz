@@ -615,14 +615,16 @@
       }
       .scene-preview {
         --scene-preview-cap: 55dvh;
-        position: sticky;
+        position: static;
         top: var(--control-top, 150px);
         z-index: 1;
-        max-height: var(--scene-preview-cap);
         display: flex;
         flex-direction: column;
         gap: 8px;
         padding: 10px;
+      }
+      .scene-preview.is-sticky {
+        position: sticky;
       }
       .scene-preview-heading {
         flex-shrink: 0;
@@ -649,7 +651,7 @@
         position: relative;
         width: 100%;
         aspect-ratio: 16 / 9;
-        max-height: max(0px, calc(var(--scene-preview-cap) - 140px));
+        height: clamp(90px, calc(var(--scene-preview-cap) - 140px), 355px);
         background: #080a10;
         border-radius: 6px;
         overflow: hidden;
@@ -662,20 +664,6 @@
       @media (max-width: 600px) {
         .scene-preview {
           --scene-preview-cap: 40dvh;
-        }
-      }
-      body:has(#notice:not([hidden])) .scene-preview {
-        position: static;
-        max-height: none;
-      }
-      @media (max-height: 500px) {
-        .scene-preview {
-          position: static;
-          max-height: none;
-        }
-        .scene-preview-image {
-          height: clamp(90px, 30dvh, 160px);
-          max-height: none;
         }
       }
       .slide button {
@@ -3124,16 +3112,47 @@
             focused.scrollIntoView({ block: "nearest" });
         }
         let observedScenePreview = null,
-          scenePreviewHeight = 0;
-        const scenePreviewResize = new ResizeObserver(() => {
-          const height = observedScenePreview.offsetHeight;
-          if (height === scenePreviewHeight) return;
-          scenePreviewHeight = height;
-          requestAnimationFrame(keepSceneFocusVisible);
-        });
-        window.addEventListener("resize", () =>
-          requestAnimationFrame(keepSceneFocusVisible),
-        );
+          sceneLayoutKey = "",
+          sceneLayoutPending = false;
+        function updateScenePreviewRoom() {
+          const preview = observedScenePreview;
+          if (!preview) return;
+          const controls = $("scene-builder").querySelector(".scene-controls"),
+            padding = getComputedStyle(document.documentElement),
+            top = parseFloat(padding.scrollPaddingTop),
+            bottom = parseFloat(padding.scrollPaddingBottom),
+            tallest = Math.max(
+              44,
+              ...[...controls.querySelectorAll(
+                "button, input, select, textarea, summary, [tabindex]",
+              )]
+                .filter((node) => !node.disabled && node.tabIndex >= 0)
+                .map((node) => node.getBoundingClientRect().height),
+            ),
+            height = preview.offsetHeight,
+            key = [
+              innerWidth, innerHeight, top, bottom, height,
+              controls.offsetHeight, tallest,
+            ].join("/");
+          if (key === sceneLayoutKey) return;
+          sceneLayoutKey = key;
+          const room = innerHeight - top - bottom - height,
+            required = tallest + 24,
+            sticky = preview.classList.contains("is-sticky");
+          // Enter with spare room; leave before the minimum clearance is lost.
+          preview.classList.toggle("is-sticky", room >= required + (sticky ? 0 : 16));
+          keepSceneFocusVisible();
+        }
+        function scheduleScenePreviewRoom() {
+          if (sceneLayoutPending) return;
+          sceneLayoutPending = true;
+          requestAnimationFrame(() => {
+            sceneLayoutPending = false;
+            updateScenePreviewRoom();
+          });
+        }
+        const scenePreviewResize = new ResizeObserver(scheduleScenePreviewRoom);
+        window.addEventListener("resize", scheduleScenePreviewRoom);
         $("main").addEventListener("focusin", (event) => {
           if (event.target.closest(".scene-controls, #scene-preview"))
             requestAnimationFrame(keepSceneFocusVisible);
@@ -3552,9 +3571,16 @@
           if (preview !== observedScenePreview) {
             scenePreviewResize.disconnect();
             observedScenePreview = preview;
-            scenePreviewHeight = preview ? preview.offsetHeight : 0;
-            if (preview) scenePreviewResize.observe(preview);
+            sceneLayoutKey = "";
+            if (preview) {
+              scenePreviewResize.observe(preview);
+              scenePreviewResize.observe(
+                $("scene-builder").querySelector(".scene-controls"),
+              );
+              updateScrollInsets();
+            }
           }
+          scheduleScenePreviewRoom();
           if (editing) syncEditor();
           loadPickerTriggers($("main"));
           refreshPicker();
@@ -4183,6 +4209,10 @@
               render();
             });
           preview.id = "scene-preview";
+          preview.classList.toggle(
+            "is-sticky",
+            observedScenePreview?.classList.contains("is-sticky") ?? false,
+          );
           toggle.id = "scene-preview-toggle";
           toggle.setAttribute("aria-expanded", String(scenePreviewShown));
           toggle.setAttribute("aria-controls", "scene-preview-body");
@@ -4219,6 +4249,7 @@
           if (scenePreviewURL) {
             const img = el("img", undefined, "preview");
             img.alt = "Unsaved scene composite preview";
+            img.onload = scheduleScenePreviewRoom;
             img.src = scenePreviewURL;
             image.append(img);
           }
@@ -4494,7 +4525,7 @@
           );
         }
         $("nav").append(more);
-        const scrollInsets = new ResizeObserver(() => {
+        function updateScrollInsets() {
           const navigation = $("nav").scrollHeight + 12,
             noticeHeight = $("notice").offsetHeight;
           document.documentElement.style.setProperty(
@@ -4509,7 +4540,11 @@
             "--control-bottom",
             `${document.querySelector("footer").offsetHeight + 12}px`,
           );
-          requestAnimationFrame(keepSceneFocusVisible);
+          scheduleScenePreviewRoom();
+        }
+        const scrollInsets = new ResizeObserver(updateScrollInsets);
+        $("more").addEventListener("toggle", () => {
+          if (observedScenePreview) updateScrollInsets();
         });
         for (const node of [
           $("nav"), secondary, $("notice"), document.querySelector("footer"),
