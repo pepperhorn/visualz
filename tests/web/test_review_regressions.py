@@ -868,7 +868,7 @@ async def test_audio_channel_dropdowns_save_usb_slots_and_keep_indexes(api, phon
             ]
         },
     )
-    await page.get_by_role("option", name="Small · 1 channels", exact=True).wait_for(
+    await page.get_by_role("option", name="Small · 1 channel", exact=True).wait_for(
         state="attached"
     )
     async with page.expect_response(
@@ -1188,3 +1188,113 @@ async def test_fractional_interval_release_rejects_remote_unit_change(api, phone
     )
     assert not writes
     assert store.get()[collection][key]["interval"] == 75
+
+
+@pytest.mark.parametrize("selected", [None, "dsnoop:CARD=XUSB,DEV=0", "visualz_shared", "gone"])
+async def test_audio_input_picker_keeps_aliases_and_exact_metadata(api, phone, selected):
+    import json
+
+    _, store = api
+    devices = [
+        {"id": "sysdefault:CARD=XUSB", "channels": 2},
+        {"id": "front:CARD=XUSB,DEV=0", "channels": 2},
+        {"id": "hw:CARD=XUSB,DEV=0", "channels": 32},
+        {"id": "plughw:CARD=XUSB,DEV=0", "channels": 8},
+        {"id": "dsnoop:CARD=XUSB,DEV=0", "channels": 4},
+        {"id": "hw:CARD=Tiny,DEV=0", "channels": 1},
+        {"id": "hw:CARD=PCH,DEV=0", "channels": 2},
+        {"id": "hw:CARD=PCH,DEV=2", "channels": 2},
+        {"id": "hw:Unknown,1", "channels": None},
+        {"id": "hw:Named,0", "name": "Studio interface", "channels": 6},
+        {"id": "visualz_shared", "channels": 16},
+    ]
+    store.patch({"settings": {"audio": {"device": selected, "right_channel": 31}}})
+    store.runtime.publish_status("audio", {"devices": devices})
+    writes = []
+    phone.on(
+        "request",
+        lambda r: (
+            writes.append(r.post_data_json)
+            if r.url.endswith("/api/state") and r.method == "PATCH"
+            else None
+        ),
+    )
+    await phone.get_by_role("button", name="Audio", exact=True).click()
+    picker = phone.get_by_label("Device", exact=True)
+    await phone.wait_for_function(
+        "v => document.querySelector('select[aria-label=Device]').value === v",
+        arg=json.dumps(selected, separators=(",", ":")),
+    )
+    assert await picker.locator(":scope > option").all_text_contents() == [
+        "None / automatic",
+        "Behringer X-USB · 32 channels",
+        "OBSBOT Tiny mic · 1 channel",
+        "Built-in audio · 2 channels · Input 1",
+        "Built-in audio · 2 channels · Input 3",
+        "Unknown",
+        "Studio interface · 6 channels",
+    ] + (["gone (unavailable)"] if selected == "gone" else [])
+    expected_count = {None: 256, "dsnoop:CARD=XUSB,DEV=0": 4, "visualz_shared": 16, "gone": 256}[
+        selected
+    ]
+    assert (
+        await phone.get_by_label("Left channel", exact=True).locator("option").count()
+        == expected_count
+    )
+    advanced = phone.get_by_label("Advanced inputs", exact=True)
+    for enabled in (True, False, True):
+        await advanced.set_checked(enabled)
+        assert await picker.input_value() == json.dumps(selected, separators=(",", ":"))
+        aliases = await picker.locator("optgroup option").evaluate_all(
+            "nodes => nodes.map(n => JSON.parse(n.value))"
+        )
+        expected_aliases = [
+            d["id"]
+            for d in devices
+            if d["id"]
+            not in {
+                "hw:CARD=XUSB,DEV=0",
+                "hw:CARD=Tiny,DEV=0",
+                "hw:CARD=PCH,DEV=0",
+                "hw:CARD=PCH,DEV=2",
+                "hw:Unknown,1",
+                "hw:Named,0",
+            }
+        ]
+        assert aliases == (
+            expected_aliases if enabled else ([selected] if selected in expected_aliases else [])
+        )
+    await phone.get_by_role("button", name="Refresh devices", exact=True).click()
+    store.runtime.publish_status("audio", {"devices": list(reversed(devices))})
+    await (
+        picker.locator("option")
+        .filter(has_text="Behringer X-USB · 32 channels")
+        .wait_for(state="attached")
+    )
+    await phone.evaluate("window.testSockets[0].close()")
+    await phone.wait_for_function(
+        "window.testSockets.length > 1 && document.getElementById('connection').textContent.includes('Connected')"
+    )
+    await phone.reload()
+    await phone.get_by_text("● Connected", exact=True).wait_for()
+    await phone.get_by_role("button", name="Audio", exact=True).click()
+    assert await picker.input_value() == json.dumps(selected, separators=(",", ":"))
+    assert not writes
+    await picker.focus()
+    await picker.press("s")
+    await picker.press("Enter")
+    await saved(phone)
+    chosen = json.loads(await picker.input_value())
+    assert writes == [{"settings": {"audio": {"device": chosen}}}]
+    assert chosen == "hw:Named,0"
+    assert store.get()["settings"]["audio"]["right_channel"] == 31
+    assert await phone.get_by_label("Left channel", exact=True).locator("option").count() == 6
+
+    await advanced.check()
+    await picker.select_option(json.dumps("dsnoop:CARD=XUSB,DEV=0"))
+    await saved(phone)
+    assert writes[-1] == {"settings": {"audio": {"device": "dsnoop:CARD=XUSB,DEV=0"}}}
+    assert await phone.get_by_label("Left channel", exact=True).locator("option").count() == 4
+    await advanced.uncheck()
+    assert "(Advanced)" in await picker.locator("option:checked").text_content()
+    assert len(writes) == 2
