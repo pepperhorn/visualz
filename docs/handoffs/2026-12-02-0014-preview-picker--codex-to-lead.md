@@ -32,7 +32,7 @@ Show styled choices before committing them through the existing save path. Palet
 - [x] AC5: bottom sheets at 360/412 px and a bounded desktop popover; current option stays visible with a separate list scroll area.
 - [x] AC6: palette and font broadcasts update selection without closing the popup or losing filter focus/text.
 - [x] AC7: bundled TTF files only, resolved path containment, explicit dot-segment rejection, traversal/non-font rejection; browser tests reject external requests.
-- [x] AC8: Ruff and all 573 Chromium/Xvfb tests pass after review fixes.
+- [x] AC8: Ruff and all 577 Chromium/Xvfb tests pass after review fixes.
 
 ## Verify with
 ```bash
@@ -55,12 +55,12 @@ None.
   $ export LIBGL_ALWAYS_SOFTWARE=1 PYOPENGL_PLATFORM=egl SDL_VIDEO_X11_FORCE_EGL=1
   $ .venv/bin/ruff check . && xvfb-run -a .venv/bin/pytest -q
   All checks passed!
-  573 passed, 1 warning in 304.07s (0:05:04)
+  577 passed, 1 warning in 317.01s (0:05:17)
   ```
   Saved exit status: 0. The latest run used explicit EGL under Xvfb; earlier results are recorded below.
 - **Decisions made:** use a second modal dialog for the picker so it can appear above the existing editor dialog. Keep it outside the reconciled form and reconcile its option list separately. Capture the array context when opening; supply it to the same save closure when selecting. Resolve font paths and check containment rather than exposing the whole font directory as static content. Keep the filter and close control outside the list scroll area.
 - **What was tried:** initial tests found select-specific test APIs, duplicate accessible labels, checkmark text in option names and a closed-font trigger loading gap; all were corrected. Foreground full runs were terminated before a summary; tracked runs save their exit status. An unavailable font exercises disabled current values because Store rejects dangling media references.
-- **Deslop:** removed unused popup configuration state, clarified font fallback samples, replaced a selection glyph with a CSS dot, and reviewed the diff and prose. Ruff and all 573 tests passed after cleanup with explicit EGL.
+- **Deslop:** removed unused popup configuration state, clarified font fallback samples, replaced a selection glyph with a CSS dot, and reviewed the diff and prose. Ruff and all 577 tests passed after cleanup with explicit EGL.
 - **Out-of-scope issues found:** renderer-context failures during verification, recorded below. No renderer files changed.
 - **Follow-ups:** independent review and lead merge decision. Deploy HTML with the new server route; an HTML-only update cannot serve bundled font previews. No deployment performed.
 - **For GBrain (lead to promote):** mounted picker triggers must copy their configuration during reconciliation. The popup uses a separate modal layer to work above the overlay editor; FontFace loads are cached and fallback samples are labelled as such until loaded.
@@ -91,6 +91,20 @@ Addresses [review 6160090852](https://github.com/pepperhorn/visualz/pull/31#pull
 Focused verification: all 18 picker tests passed. The first full run reported 572 passed and one existing renderer “no valid context” failure. With SDL and PyOpenGL explicitly set to EGL, all 44 tests in that renderer file passed, followed by Ruff and the full suite: 573 passed, 1 warning in 299.19s, exit 0.
 
 Deslop: renamed the captured key to `focusedKey`, reviewed the code diff and shortened the handoff prose. The full post-deslop rerun passed: Ruff clean; 573 passed, 1 warning in 304.07s, exit 0, with `LIBGL_ALWAYS_SOFTWARE=1 PYOPENGL_PLATFORM=egl SDL_VIDEO_X11_FORCE_EGL=1` under Xvfb. No renderer files changed.
+
+## Review round 3 (final authorized fix round)
+
+Addresses [review 6160520208](https://github.com/pepperhorn/visualz/pull/31#pullrequestreview-6160520208) on `2253833`.
+
+- An index-keyed trigger does not establish row survival. Refresh now dismisses an array-backed picker when the authored array differs beyond the chosen field, then focuses a surviving editor control. With no stable row IDs in the schema, this is conservative: unsafe array changes already rejected by the save guard now close the stale popup instead of allowing it to retarget another row. A change only to the chosen field still keeps the picker open and rebases its save.
+- Focus fallback checks that each candidate actually received focus. It tries the active navigation button, then the More summary, then other navigation buttons. A 360 px scene-deletion test collapses More before opening the picker, checks focus on the visible summary after deletion, and opens the menu with Enter.
+- Selection uses an inset teal border and dot. Keyboard focus uses a separate white outline. The browser test compares the selected option before/after keyboard focus, checks `:focus-visible`, and navigates away and back. The rendered cue was also inspected in `/tmp/0014-selected-keyboard-focus.png`.
+
+Edge cases rechecked: first, middle and last authored row deletion all dismiss the picker, preserve the remaining data and send no PATCH; row content changes and reorders dismiss without retargeting or writing; same-field remote changes still save VT323. The focused picker suite passed all 22 cases.
+
+First full verification for round 3: Ruff clean; 577 passed, 1 warning in 314.81s, exit 0, with explicit EGL under Xvfb.
+
+Deslop: expanded the dense style probe, required an actual element in the focus-success check, and reviewed the code diff and handoff prose. Full post-deslop verification passed: Ruff clean; 577 passed, 1 warning in 317.01s, exit 0. The run used the explicit EGL/Xvfb environment shown above.
 
 ## Screenshots
 Palette, font and asset sheets/popovers at 360 px and 1280 px are in `0014-preview-picker-screenshots/`, linked from the PR body. The browser test reproduces them under `/tmp/0014-screenshots/`.

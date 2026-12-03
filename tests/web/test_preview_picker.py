@@ -262,6 +262,8 @@ async def test_remote_font_rebase_preserves_row_guard(api, picker_page, change):
         texts[0]["text"] = "Different content on this row"
     else:
         texts.reverse()
+    requests = []
+    page.on("request", lambda r: requests.append(r) if r.method == "PATCH" else None)
     store.patch({"overlays": {"lower-third": {"texts": texts}}})
     if change == "font":
         await expect(page.get_by_role("option", name="Space Mono", exact=True)).to_have_attribute(
@@ -276,14 +278,10 @@ async def test_remote_font_rebase_preserves_row_guard(api, picker_page, change):
             *texts[1:],
         ]
     else:
-        # Wait for the remote document to reach the form before choosing from the old popup.
-        await expect(page.locator("#editor").get_by_label("Text", exact=True).first).to_have_value(
-            texts[0]["text"]
-        )
-        requests = []
-        page.on("request", lambda r: requests.append(r) if r.method == "PATCH" else None)
-        await page.get_by_role("option", name="VT323", exact=True).click()
-        await expect(page.locator("#editor-notice")).to_contain_text("array changed")
+        await expect(page.locator(".picker-popup")).to_have_count(0)
+        await expect(
+            page.locator("#editor").get_by_role("button", name="Close", exact=True)
+        ).to_be_focused()
         assert store.get()["overlays"]["lower-third"]["texts"] == texts
         assert not requests
 
@@ -475,18 +473,81 @@ async def test_option_broadcast_preserves_keyboard_navigation(api, picker_page, 
     await expect(page.get_by_label("Source asset", exact=True)).to_be_focused()
 
 
-async def test_row_deletion_restores_focus_inside_surviving_editor(api, picker_page):
+@pytest.mark.parametrize("index", [0, 1, 2], ids=["first", "middle", "last"])
+async def test_row_deletion_restores_focus_inside_surviving_editor(api, picker_page, index):
     from playwright.async_api import expect
 
     page, store = picker_page, api[1]
+    texts = store.get()["overlays"]["lower-third"]["texts"]
+    texts.append({**texts[1], "text": "Third row", "font": "VT323"})
+    store.patch({"overlays": {"lower-third": {"texts": texts}}})
     await page.get_by_role("button", name="Overlays", exact=True).click()
     await page.get_by_role("button", name="Edit", exact=True).nth(1).click()
     editor = page.locator("#editor")
-    await editor.get_by_label("Font", exact=True).last.click()
-    texts = store.get()["overlays"]["lower-third"]["texts"]
-    store.patch({"overlays": {"lower-third": {"texts": texts[:-1]}}})
+    await editor.get_by_label("Font", exact=True).nth(index).click()
+    requests = []
+    page.on("request", lambda r: requests.append(r) if r.method == "PATCH" else None)
+    surviving = [row for i, row in enumerate(texts) if i != index]
+    store.patch({"overlays": {"lower-third": {"texts": surviving}}})
     await expect(page.locator(".picker-popup")).to_have_count(0)
     await expect(editor).to_be_visible()
     await expect(editor.get_by_role("button", name="Close", exact=True)).to_be_focused()
+    assert store.get()["overlays"]["lower-third"]["texts"] == surviving
+    assert not requests
     await page.keyboard.press("Enter")
     await expect(editor).not_to_be_visible()
+
+
+async def test_deleted_scene_with_collapsed_mobile_navigation_restores_visible_focus(
+    api, picker_page
+):
+    from playwright.async_api import expect
+
+    page, store = picker_page, api[1]
+    await page.get_by_role("button", name="Scenes", exact=True).click()
+    page.once("dialog", lambda dialog: dialog.accept("Focus scene"))
+    await page.get_by_role("button", name="Save current scene", exact=True).click()
+    editor = page.locator("#editor")
+    await expect(editor).to_be_visible()
+    await editor.get_by_role("button", name="Close", exact=True).click()
+    await page.locator("#more > summary").click()
+    await expect(page.get_by_role("button", name="Scenes", exact=True)).not_to_be_visible()
+    await page.get_by_role("button", name="Edit", exact=True).click()
+    await editor.get_by_label("Palette", exact=True).click()
+    scene_id = next(iter(store.get()["scenes"]))
+    response = await api[0].delete("/api/scenes/" + scene_id)
+    assert response.status == 200
+    await expect(page.locator(".picker-popup")).to_have_count(0)
+    await expect(editor).not_to_be_visible()
+    await expect(page.locator("#more > summary")).to_be_focused()
+    await page.keyboard.press("Enter")
+    await expect(page.get_by_role("button", name="Scenes", exact=True)).to_be_visible()
+
+
+async def test_selected_option_shows_separate_keyboard_focus_cue(picker_page):
+    from playwright.async_api import expect
+
+    page = picker_page
+    await page.get_by_label("Palette", exact=True).press("Enter")
+    selected = page.locator('.picker-popup [role="option"][aria-selected="true"]')
+    style = """node => {
+        const s = getComputedStyle(node);
+        return {
+            outline: [s.outlineStyle, s.outlineWidth, s.outlineColor, s.outlineOffset],
+            selection: s.boxShadow,
+        };
+    }"""
+    before = await selected.evaluate(style)
+    await page.keyboard.press("Tab")
+    await expect(selected).to_be_focused()
+    assert await selected.evaluate("node => node.matches(':focus-visible')")
+    after = await selected.evaluate(style)
+    assert after["selection"] == before["selection"] != "none"
+    assert after["outline"] != before["outline"]
+    assert after["outline"][0] == "solid"
+    assert after["outline"][1] == "3px"
+    await page.screenshot(path="/tmp/0014-selected-keyboard-focus.png")
+    await page.keyboard.press("ArrowDown")
+    await page.keyboard.press("ArrowUp")
+    await expect(selected).to_be_focused()
+    assert await selected.evaluate(style) == after

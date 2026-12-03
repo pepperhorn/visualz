@@ -775,8 +775,11 @@
         gap: 0.4rem;
       }
       .picker-option[aria-selected="true"] {
-        outline: 2px solid #6ee7db;
-        outline-offset: -2px;
+        box-shadow: inset 0 0 0 2px #6ee7db;
+      }
+      .picker-option:focus-visible {
+        outline: 3px solid #fff;
+        outline-offset: -6px;
       }
       .picker-option[aria-selected="true"]::after {
         content: "";
@@ -1834,11 +1837,18 @@
           }
         }
         function focusPickerFallback(parent) {
-          const target =
+          const targets =
             parent?.isConnected && parent.open
-              ? parent.querySelector("button:not(:disabled)")
-              : $("nav").querySelector('button[aria-pressed="true"]');
-          target?.focus();
+              ? [...parent.querySelectorAll("button:not(:disabled)")]
+              : [
+                  $("nav").querySelector('button[aria-pressed="true"]'),
+                  $("more").querySelector("summary"),
+                  ...$("nav").querySelectorAll("button:not(:disabled)"),
+                ];
+          for (const target of targets) {
+            target?.focus();
+            if (target && document.activeElement === target) return;
+          }
         }
         function clampPicker() {
           if (!picker?.popup.open) return;
@@ -1863,6 +1873,14 @@
             !documentExists(state, trigger.pickerConfig.path)
           ) {
             closePicker();
+            return;
+          }
+          if (
+            picker.authored.array && !matchesAuthored(state, picker.authored.array)
+          ) {
+            const parent = picker.parent;
+            closePicker(false);
+            focusPickerFallback(parent);
             return;
           }
           const focusedKey = list.contains(document.activeElement)
