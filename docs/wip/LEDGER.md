@@ -25,7 +25,7 @@ Next ID: 0018
 | 0029 | [quick] Control UI port 5211 → 3502 everywhere | closed | — | review: codex/gpt-6.2-sol | orch/0029-control-port-3502 | https://github.com/pepperhorn/visualz/pull/38 | — | — | — | — | [quick](../handoffs/2026-12-03-0029-control-port-3502--lead-to-codex.md) | 2026-12-03 |
 | 0030 | HTTPS control UI on 443 with a Let's Encrypt cert (Cloudflare DNS-01) | in-review | review 0030-t1-review-r2 | review: codex/gpt-6.2-sol | orch/0030-t1-https-control | https://github.com/pepperhorn/visualz/pull/40 | — | 0030-t1-impl-r1 | [spec](../specs/0030-https-control.md) | [plan](../plans/0030-https-control.md) | [T1](../handoffs/2026-12-03-0030-t1-https-control--lead-to-codex.md) | 2026-12-03 |
 | 0031 | [quick] x86 display output: native 1080p, vsync, progressive mode (S21–S23) | in-review | review 0031-review-r2 | review: codex/gpt-6.2-sol | orch/0031-x86-display-output | https://github.com/pepperhorn/visualz/pull/39 | — | 0031-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0031-x86-display-output--lead-to-codex.md) | 2026-12-03 |
-| 0032 | [quick] Green On state for Live overlay tiles | dispatched | child 0032-impl-r1 | codex/gpt-6.1-sol | orch/0032-live-overlay-green | — | — | 0032-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0032-live-overlay-green--lead-to-codex.md) | 2026-12-03 |
+| 0032 | [quick] Green On state for Live overlay tiles | in-review | review 0032-review-r1 | codex/gpt-6.1-sol | orch/0032-live-overlay-green | https://github.com/pepperhorn/visualz/pull/41 | /home/t3box/.t3/worktrees/visualz/t3-9212f175-06f953ffc1689c29 | 0032-impl-r1 · 0032-review-r1 | — | — | [quick](../handoffs/2026-12-03-0032-live-overlay-green--lead-to-codex.md) | 2026-12-03 |
 
 ## Done / closed
 
@@ -86,6 +86,8 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+
+2026-12-03 0032 in-review — #41 ec613ed, full-tile green On state, 10 focused and 896 full Chromium/Xvfb tests passed. Codex/gpt-6.2-sol exact-head reviewer node:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0032-review-r1; thread:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0032-review-r1.
 
 2026-12-03 0032 dispatched — full green On tile with distinct focus. Codex/gpt-6.1-sol node:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0032-impl-r1; thread:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0032-impl-r1.
 2026-12-03 0014 closed — merged #31 as 345dcdc (human-approved). 745 tests pass on main with Playwright installed. Pi deployment waits for a restart window. Worktree /home/t3box/.t3/worktrees/visualz/t3-f03ec664-1d33b90253d92fc1 kept until the human agrees to remove it.
