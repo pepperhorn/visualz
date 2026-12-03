@@ -76,6 +76,11 @@ Layers 4 and 5 touch `visualz/schema/**` and `web/index.html`, which 0024 (scene
   - *Modes with no safe static state.* If an autonomous program channel has no declared off or static range (F5 six-channel Auto), that fixture outputs all zeros in that mode until it is qualified in T6.
   - *Programs with companion channels.* A program whose speed or rate comes from another channel (F6 Programs + speed) stays locked until qualification can cover the companion channel too. No partial qualification.
   - *Static selectors aren't programs.* Static emitter or effect selectors (F1 Effect: All/Derby/...) stay normal slot controls. Only autonomous, sound-active or auto-running programs are locked.
+- **Review r4 decision (human, 2026-12-03): deny by default.** It replaces case-by-case locks for anything the engine can't prove safe.
+  - Startup is all zeros until the first operator action (control, look or route). The static fallback applies only after that.
+  - Every strobe, program, macro, effect or speed channel is held at a value inside a declared off or static range. If the channel has no such range (including a fast-end 0, as on the F5 six-channel Strobe), the whole fixture stays dark until that channel is qualified in Settings.
+  - Speed or companion metadata the engine can't resolve to a specific channel (by name or by number) is treated as linked to every program or macro channel in the mode. A single-channel qualification can't unlock it.
+  - Some imported fixtures may stay dark until the operator qualifies them in T6. That is accepted.
 ### T4 — Persistence and backup
 - **Depends on:** T3, and 0024 merged (schema v4)
 - **Owns:** `visualz/schema/**` (DMX additions and the migration), backup inclusion in `visualz/server/backup.py`, and their tests
