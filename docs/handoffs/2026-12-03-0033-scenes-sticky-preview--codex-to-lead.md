@@ -1,0 +1,102 @@
+# Handoff: 0033 — Scenes sticky preview (codex → lead)
+
+- **Date:** 2026-12-03
+- **Type:** return
+- **Ledger:** 0033 · **Spec:** [0024](../specs/0024-scene-layers.md) · **Plan:** quick item
+- **Dispatch:** [0033 brief and receiver ack](2026-12-03-0033-scenes-sticky-preview--lead-to-codex.md)
+- **Branch:** orch/0033-scenes-sticky-preview
+- **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-074afdc1-a8e1fa152d1425bb
+- **PR:** https://github.com/pepperhorn/visualz/pull/45
+- **Base commit:** df7dbe0
+- **Port:** 5530 (no server started)
+- **Status:** closed
+
+## Goal
+Keep the composite preview visible above scene controls and let the operator hide it without preview traffic. The human expanded the task during implementation: flatten stacked cards, use either sliders or number entries (sliders by default), and arrange fields in two columns on desktop.
+
+## Scope
+- **In / files owned:** Scene builder layout/CSS and preview visibility gates in `web/index.html`; `tests/web/test_scene_sticky_preview.py`; the numeric-entry integration case in `tests/web/test_scene_builder.py`; the 0033 dispatch ack and this return.
+- **Out / do not touch:** Live overlay styling (PR #41), saving, Recall, server and renderer behavior, dependencies, ledger and other docs.
+
+## Acceptance criteria
+- [x] Composite image, elapsed input and Refresh are before the draft controls, sticky below the existing navigation and notices.
+- [x] Preview height capped at 40dvh on phones and 55dvh on desktop; image scales to fit.
+- [x] Native Show/Hide button has aria-expanded and aria-controls; hidden body leaves a slim sticky header.
+- [x] Hidden previews stop debounce/retry scheduling and request dispatch. Showing schedules one fresh request through the existing coalescing pipeline.
+- [x] Device choice uses localStorage with guarded reads/writes, shown by default.
+- [x] Browser tests cover order, scrolling, 375 px width, keyboard/focus, hidden edits, one refresh on show, persistence of both choices, blocked storage and an in-flight 503 retry.
+- [x] Existing revision fences, coalescing, URL cleanup, saving and Recall behavior preserved.
+- [x] Scene fieldsets use flat separators, one column on phones and two columns from 900 px; default sliders and optional number inputs are mutually exclusive, including bounded integer fields. Other pages keep their current controls.
+
+## Verify with
+```bash
+.venv/bin/ruff check . && xvfb-run -a .venv/bin/pytest -q
+git diff --check
+git diff --stat main...HEAD
+```
+
+Final post-deslop command and output:
+```text
+.venv/bin/ruff check .
+All checks passed!
+xvfb-run -a .venv/bin/pytest -x -q --basetemp=/dev/shm/visualz-0033-final-verify
+919 passed, 93 warnings in 440.66s (0:07:20)
+git diff --check
+(no output)
+```
+
+## Known gotchas / decisions already made
+GBrain pages consulted: **Visualz Scene Builder release** (`projects/visualz-scene-builder-pr-36`), **Visualz layered scene rendering and preview** (`projects/visualz-scene-renderer-pr-32`), and **Visualz preview picker for styled choices** (`projects/visualz-preview-picker-pr-31`). Browser tests need Playwright in addition to dev extras. The initial latest-version wheel download failed; dependencies installed in a fresh Python 3.11 venv and the already installed Playwright package from the 0032 worktree supplied the matching cached Chromium driver. No project dependency files changed.
+
+## Open questions
+None. Lead must arrange independent review and any required merge approval. No deployment performed.
+
+## Return
+- **Outcome:** done
+- **Commits:** receiver ack 666985e; implementation ac89ba0; return document follows
+- **What changed:** Scoped sticky preview styles, preview header/body layout, persistent visibility state and request gates; six new browser cases and one existing test selecting number mode.
+- **Verification output:** Ruff clean; full suite before orch-deslop: `919 passed, 93 warnings in 478.26s (0:07:58)`. The post-deslop rerun hit shared `/tmp` disk quota errors (Errno 122) late in fixture teardown and backup tests. Setting TMPDIR globally also caused GL context failures; that run was interrupted. A GL preflight passed with the display environment unchanged and only pytest data moved. Final isolated run passed: `919 passed, 93 warnings in 440.66s (0:07:20)`. Ruff, `git diff --check`, and ownership diff passed. Warnings are pygame pkg_resources deprecation and unavailable regular vsync under Xvfb. The initial suite began before the scope update and retained the old numeric-entry test; selecting number mode fixed it. The first column test parsed a fieldset's CSS serialization; it now checks actual control positions, and both sizes pass.
+- **orch-deslop:** Reviewed the code diff and handoff/PR prose. No code cleanup needed; trimmed the return wording. Whole verification block repeated after the review.
+- **Decisions made:** Use existing `--control-top` to clear both navigation and any notice. Keep the in-flight request allowed to finish; hiding gates later work without changing response publication or revision handling. Use the existing debounce/coalescing path on show. One switch chooses the input style for the whole draft. Scene CSS hides the inactive input labels; the existing handlers retain validation, keyboard behavior and checks for stale edits. Add visible labels to Scene sliders. No ADR needed.
+- **Out-of-scope issues found:** None.
+- **Follow-ups:** PR #41 and #40 landed during verification. `git merge-tree --write-tree HEAD origin/main` returned clean against bd72054; no conflict resolution needed. Tests run on this branch, without those later main changes. Lead should review this head and perform its normal merged-main verification.
+- **For GBrain (lead to promote):** The Scenes preview now remembers visibility per device and hidden drafts do not generate preview requests.
+
+## Fix round 1 — keyboard focus below the sticky preview
+- **Review:** r1 on 33a7a24 requested changes because Tab from Refresh focused Update scene behind the sticky preview on phone and desktop.
+- **Root cause:** Focus scrolling cleared navigation and notices, but did not reserve space for the preview.
+- **Fix:** The Scene controls' focus handler measures the current preview height, assigns that height plus 12 px as the focused element's scroll margin, and scrolls it into view on the next animation frame. Existing root scroll padding continues to clear navigation, notices and the footer. Measuring on each focus accounts for shown, hidden and resized previews.
+- **Regression:** Chromium at 375×667 and 1280×900 tabs from Refresh (or the collapsed toggle) through twelve draft controls and checks each focused rectangle clears both the preview and footer. Repeat for shown → hidden → shown. The test fails on the reviewed head with Update covered and passes after the fix.
+- **Scope:** Only web/index.html, tests/web/test_scene_sticky_preview.py and this handoff changed in this round.
+- **orch-deslop:** Reviewed the seven-line handler and test diff; no cleanup needed.
+- **Focused verification:** Ruff passed; `8 passed in 31.43s` for the sticky preview browser tests.
+- **Full verification:** Passed after orch-deslop. Software EGL and headless Chromium avoid shared Xvfb failures; isolated pytest data avoids the shared /tmp quota. The warning is pygame's existing pkg_resources deprecation.
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+SDL_VIDEODRIVER=offscreen PYOPENGL_PLATFORM=egl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 .venv/bin/pytest -x -q --basetemp=/dev/shm/visualz-0033-r1-verify
+921 passed, 1 warning in 462.18s (0:07:42)
+git diff --check
+(no output)
+```
+- **Next:** Lead arranges independent re-review of the pushed head. No deployment.
+
+## Fix round 2 — late preview arrival and landscape phones
+- **Review:** r2 on dd10bc9 found that the first image could cover or push the already-focused Update button offscreen, and the shown preview at 667×375 left only 38 px above the footer.
+- **Fix:** Reserve an aspect-ratio image frame before the request completes. The decoded image fills that frame without changing layout. Cap the preview using both a viewport limit and the available height after navigation, notices and footer, leaving 112 px for draft controls. Short landscape screens use a compact row with a 44 px thumbnail and preview controls, capped at 30dvh.
+- **Focus:** Reuse the measured focus clearance from round 1 on preview resize, viewport resize and header/footer/notice inset changes. Observe the reconciled preview and disconnect when it disappears. This also keeps a control already focused during Show/Hide or resizing visible.
+- **Regression:** Add 667×375 to the shown/hidden/reshown Tab sequence. Three delayed-response cases focus Update before releasing the first image, check stable preview height, then preserve that focus through Show/Hide and viewport resizing. Coverage includes 375×667, 1280×900 and 667×375.
+- **Scope / orch-deslop:** Only the owned HTML, preview browser tests and return handoff changed. Reviewed the diff and prose; kept one focus helper shared by the focus and resize handlers.
+- **Focused verification:** Ruff passed; `12 passed in 39.26s` before removing a redundant internal frame-size assertion. Full verification below covers that cleanup.
+- **Full verification:** Passed after orch-deslop; software EGL and headless Chromium, isolated test data in /dev/shm. The warning is pygame's existing pkg_resources deprecation.
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+SDL_VIDEODRIVER=offscreen PYOPENGL_PLATFORM=egl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 .venv/bin/pytest -x -q --basetemp=/dev/shm/visualz-0033-r2-verify
+925 passed, 1 warning in 477.16s (0:07:57)
+git diff --check
+(no output)
+```
+- **Next:** Lead arranges independent re-review. No deployment.
