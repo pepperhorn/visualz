@@ -222,12 +222,15 @@ async def assert_scene_focus_visible(page):
         const rect = focused.getBoundingClientRect();
         const preview = document.querySelector('#scene-preview').getBoundingClientRect();
         const footer = document.querySelector('footer').getBoundingClientRect();
+        const sticky = getComputedStyle(document.querySelector('#scene-preview')).position === 'sticky';
+        const top = sticky ? preview.bottom + 6 :
+            parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
         return {inControls: !!focused.closest('.scene-controls'),
             top: rect.top, bottom: rect.bottom,
-            previewBottom: preview.bottom, footerTop: footer.top};
+            boundary: top, footerTop: footer.top};
     }""")
     assert position["inControls"]
-    assert position["top"] >= position["previewBottom"] + 6
+    assert position["top"] >= position["boundary"] - 1
     assert position["bottom"] <= position["footerTop"]
 
 
@@ -271,3 +274,87 @@ async def test_late_preview_and_resize_preserve_focused_control(api, preview_pag
         await page.set_viewport_size(viewport)
         await expect(update).to_be_focused()
         await assert_scene_focus_visible(page)
+
+
+
+@pytest.mark.parametrize("width,height", [(600, 375), (667, 375), (568, 320), (375, 667), (1280, 900)])
+async def test_notice_does_not_clip_preview_controls(api, preview_page, width, height):
+    from playwright.async_api import expect
+
+    page = preview_page
+    await page.set_viewport_size({"width": width, "height": height})
+    await page.route("**/api/scenes/*/preview?*", lambda route: route.fulfill(
+        content_type="image/png", body=preview_png()))
+    c = await edit_scene(api, page)
+    image = c.get_by_alt_text("Unsaved scene composite preview")
+    await expect(image).to_be_visible()
+    preview = page.locator("#scene-preview")
+    before = await preview.bounding_box()
+    if height <= 500:
+        assert await preview.evaluate("e => getComputedStyle(e).position") == "static"
+    await c.get_by_role("button", name="Update scene", exact=True).click()
+    await expect(page.locator("#notice")).to_have_text("Scene saved")
+    await expect(page.locator("#notice")).to_be_visible()
+    assert await preview.evaluate("e => getComputedStyle(e).position") == "static"
+    assert abs(before["height"] - (await preview.bounding_box())["height"]) < 1
+    toggle = page.locator("#scene-preview-toggle")
+    for index, shown in enumerate((True, False, True)):
+        if shown:
+            body = await page.locator("#scene-preview-body").bounding_box()
+            assert body["height"] >= 130
+            assert (await image.bounding_box())["height"] >= 90
+            for control in (c.get_by_label("Preview elapsed seconds", exact=True),
+                            c.get_by_role("button", name="Refresh scene preview", exact=True)):
+                await control.focus()
+                await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+                rect = await control.bounding_box()
+                top = await page.evaluate("parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop)")
+                footer = await page.locator("footer").bounding_box()
+                assert rect["y"] >= top - 1
+                assert rect["y"] + rect["height"] <= footer["y"]
+        else:
+            await expect(page.locator("#scene-preview-body")).to_be_hidden()
+            await toggle.focus()
+        await page.keyboard.press("Tab")
+        await expect(c.get_by_role("button", name="Update scene", exact=True)).to_be_focused()
+        await assert_scene_focus_visible(page)
+        if index < 2:
+            await toggle.click()
+
+
+@pytest.mark.parametrize("width,height", [(375, 667), (1280, 900), (600, 375)])
+async def test_late_image_does_not_undo_deliberate_scroll(api, preview_page, width, height):
+    from playwright.async_api import expect
+
+    page = preview_page
+    await page.set_viewport_size({"width": width, "height": height})
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def preview(route):
+        entered.set()
+        await asyncio.wait_for(release.wait(), 20)
+        await route.fulfill(content_type="image/png", body=preview_png())
+
+    await page.route("**/api/scenes/*/preview?*", preview)
+    c = await edit_scene(api, page)
+    await asyncio.wait_for(entered.wait(), 10)
+    await c.get_by_role("button", name="Refresh scene preview", exact=True).focus()
+    await page.keyboard.press("Tab")
+    update = c.get_by_role("button", name="Update scene", exact=True)
+    await expect(update).to_be_focused()
+    await assert_scene_focus_visible(page)
+    start = await page.evaluate("scrollY")
+    footer = await page.locator("footer").bounding_box()
+    await page.mouse.move(width - 20, footer["y"] - 20)
+    await page.mouse.wheel(0, 700)
+    await page.wait_for_function("start => scrollY > start + 650", arg=start)
+    before = await page.evaluate("scrollY")
+    preview_height = (await page.locator("#scene-preview").bounding_box())["height"]
+    release.set()
+    image = c.get_by_alt_text("Unsaved scene composite preview")
+    await expect(image).to_be_visible()
+    await image.evaluate("img => img.decode()")
+    await page.wait_for_timeout(150)
+    assert abs(await page.evaluate("scrollY") - before) < 1
+    assert abs((await page.locator("#scene-preview").bounding_box())["height"] - preview_height) < 1
+    await expect(update).to_be_focused()
