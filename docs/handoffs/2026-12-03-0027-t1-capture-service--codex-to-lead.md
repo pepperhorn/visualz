@@ -5,7 +5,7 @@
 - **Ledger:** 0027 · **Spec:** [0027](../specs/0027-tiny-live-feed.md) · **Plan:** [T1](../plans/0027-tiny-live-feed.md)
 - **Branch:** orch/0027-t1-capture-service
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-ec8bf0ed-6f752ce955a5f121
-- **PR:** https://github.com/pepperhorn/visualz/pull/43
+- **PR:** https://github.com/pepperhorn/visualz/pull/49 (follow-up; #43 merged at e5c59bd)
 - **Base commit:** 406c626
 - **Port:** 5471 (unused)
 - **Status:** closed
@@ -52,15 +52,15 @@ None for T1. Hardware CPU/fps, VAAPI support, Tiny/Zoom format behavior and 30-m
 
 ## Return
 - **Outcome:** done
-- **PR:** https://github.com/pepperhorn/visualz/pull/43
-- **Commits:** receiver acknowledgement 5b9e0eb; implementation dfee27c, fix round 1 at 431e7e4, fix round 2 at 5d042d1, fix round 3 at 10d2238, and fix round 4 on this task branch.
+- **PR:** https://github.com/pepperhorn/visualz/pull/49 (follow-up; #43 merged at e5c59bd)
+- **Commits:** receiver acknowledgement 5b9e0eb; implementation dfee27c, fix round 1 at 431e7e4, fix round 2 at 5d042d1, fix round 3 at 10d2238, fix round 4 at e5c59bd, and fix round 5 on this task branch.
 - **Verification output:**
   ```text
   $ .venv/bin/ruff check . && .venv/bin/pytest
   All checks passed!
-  ================= 714 passed, 251 skipped in 94.99s (0:01:34) ==================
+  ================= 720 passed, 251 skipped in 91.88s (0:01:31) ==================
   ```
-  The skipped tests require optional browser/GL/display or media capabilities. All 46 capture tests ran, including real ffmpeg/ffprobe decoded-frame checks for both formats.
+  The skipped tests require optional browser/GL/display or media capabilities. All 52 capture tests ran, including real ffmpeg/ffprobe decoded-frame checks for both formats.
 - **orch-deslop:** reviewed committed/staged changes and prose; no redundant comments or abstractions to remove. Re-ran full verification.
 - **Out-of-scope issues found:** recorder guard currently supports USB only; 0025 T2 still owns that change.
 - **Follow-ups:** T3 configures service, UUID, microphone and linked-take timestamp; T6 measures startup alignment and performance on videopc.
@@ -128,3 +128,37 @@ All checks passed!
 ================= 714 passed, 251 skipped in 94.99s (0:01:34) ==================
 ```
 All 46 capture tests ran. The earlier Close/setup matrix now accepts the explicit `closing` rejection reason. Reviewed the code and prose under orch-deslop; no unnecessary code or comments to remove. Only T1-owned files changed.
+
+## Fix round 5
+Review: https://github.com/pepperhorn/visualz/pull/43#pullrequestreview-6165660437 (reviewed e5c59bd). Implements the human-approved shared-lock design. PR #43 was merged at e5c59bd while this fix was underway. The fix is commit 3865eb5, reviewed through follow-up draft PR https://github.com/pepperhorn/visualz/pull/49; it is not part of the original merge.
+
+The parser now only parses bytes. The per-owner input deadline lives in Service, and the supervisor, Start, Stop and status check that same deadline under `Service._lock`. Timeout comparison and failure publication happen in that single critical section. Pipe selection/reads, process/thread spawning, disk operations and all joins/reaping run outside it. Spawn results and prepared recording workers are rechecked under the lock before publication. Capture launch has a per-generation completion event so Close can wait outside the lock even when thread/process creation is paused.
+
+### State transitions and their lock
+
+| Transition | Decision and publication | Lock held |
+|---|---|---|
+| Reserve initial launch/restart → `starting` | Bind worker generation; reserve owner state | `Service._lock` |
+| Spawn result → owner `starting` | Recheck cancellation/closing; publish process and initial deadline | `Service._lock` |
+| Input accepted → deadline refresh / `online` | Recheck owner identity, exit and deadline; parse; publish complete clusters/header and keyframe handoff | `Service._lock` |
+| Timeout / process exit / EOF / invalid input → `failed` | Decide fault; invalidate frames/header; latch fault on active take before release | `Service._lock` |
+| Owner retirement → `offline` | Invalidate generation before slow reaping | `Service._lock` |
+| Prepared take → recording/pending | Recheck owner/deadline and muxer; publish take and release prepared worker | `Service._lock` |
+| Pending → receiving video | Recognize keyframe and enqueue its cluster | `Service._lock` |
+| Operator Stop / Close → take ending | Check owner/deadline, latch any fault, then set end flag | `Service._lock` |
+| Writer/muxer/storage/validation fault → failed take | Record error/end; preserve earlier failure | `Service._lock` |
+| Take finalization → finished | Publish size, verified packet count, validation error and finish time | `Service._lock` |
+| Rejected prepared take → cancelled | Cancel/release prepared worker; join and discard outside lock | `Service._lock` for cancellation |
+| Close → `closing` → `offline` | Logical Stop before closing; publish completed shutdown after waits | `Service._lock` |
+
+`_lifecycle` only serializes API requests during slow preparation/finalization; it does not own health decisions. API lock order is `_lifecycle` then `_lock`. The supervisor releases `_lock` before acquiring `_lifecycle` for cleanup. No join, pipe wait or disk operation holds `_lock`.
+
+Start and Stop therefore linearize either before the watchdog's timeout decision or after its fault publication. If the watchdog is paused between comparison and publication, it still holds `_lock`, so API health checks cannot enter. If the supervisor is paused before deciding, Start/Stop compare the shared deadline themselves and publish the fault before changing take state. The deterministic tests cover both orderings for both operations, check error persistence after restart, and cover Close during thread and process launch with the state lock available and no child left behind.
+
+Verification after fixes and orch-deslop:
+```text
+$ .venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+================= 720 passed, 251 skipped in 91.88s (0:01:31) ==================
+```
+All 52 capture tests ran. Reviewed code and prose under orch-deslop; the PR body now describes the final design instead of repeating prior review rounds. Only T1-owned files changed. Hardware qualification remains pending as listed above.

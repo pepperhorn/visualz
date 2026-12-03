@@ -282,13 +282,16 @@ def test_no_frame_or_uuid_fails_without_starting_a_process():
 
 
 def test_stalled_capture_is_detected():
-    read_fd, write_fd = os.pipe()
-    try:
-        with os.fdopen(read_fd, "rb", buffering=0) as stream:
-            with pytest.raises(OSError, match="stalled"):
-                list(clusters(stream, timeout=0.01))
-    finally:
-        os.close(write_fd)
+    from types import SimpleNamespace
+
+    service = Service()
+    owner = SimpleNamespace(poll=lambda: None)
+    with service._lock:
+        service._process = owner
+        service._set_owner_state_locked(owner, "online", header=b"header")
+        service._owner_deadline = time.monotonic() - 1
+        assert "stalled" in service._owner_error_locked(owner)
+        assert service._owner_state == "failed"
 
 
 def test_recording_backpressure_does_not_block_live_frames(capture, monkeypatch):
@@ -684,3 +687,179 @@ def test_stalled_owner_is_unavailable_before_retirement(capture, monkeypatch, ac
     wait_for(lambda: service._process is not None and service._process is not owner)
     wait_for(lambda: service.status()["streaming"])
     assert service.status()["capture_state"] == "online"
+
+
+@pytest.mark.parametrize("action", ["start", "stop"])
+def test_watchdog_decision_and_fault_publication_exclude_recording_actions(
+    capture, monkeypatch, action
+):
+    import signal
+    from threading import Event, Thread, current_thread
+
+    service, drives = capture
+    if action == "stop":
+        service.start_recording("interrupted-at-watchdog")
+        wait_for(lambda: service.status()["file_size"] > 0)
+    owner = service._process
+    decided, release, attempted, finished = Event(), Event(), Event(), Event()
+    original_fail = service._fail_owner_locked
+    outcomes = []
+
+    def gated_fail(process, error):
+        if current_thread() is service._thread and error == "Camera capture stalled":
+            decided.set()
+            assert release.wait(5)
+        original_fail(process, error)
+
+    monkeypatch.setattr(service, "_fail_owner_locked", gated_fail)
+    owner.send_signal(signal.SIGSTOP)
+    with service._lock:
+        service._owner_deadline = time.monotonic() - 1
+
+    def invoke():
+        attempted.set()
+        try:
+            outcomes.append(
+                service.start_recording("during-decision")
+                if action == "start"
+                else service.stop_recording()
+            )
+        except Exception as exc:
+            outcomes.append(exc)
+        finally:
+            finished.set()
+
+    caller = Thread(target=invoke)
+    try:
+        assert decided.wait(2)
+        assert owner.poll() is None
+        # This is the former decision/publication gap, now inside the state lock.
+        acquired = service._lock.acquire(blocking=False)
+        if acquired:
+            service._lock.release()
+        assert not acquired
+        caller.start()
+        assert attempted.wait(1)
+        assert not finished.wait(0.1)
+    finally:
+        owner.send_signal(signal.SIGCONT)
+        release.set()
+        if caller.ident is not None:
+            caller.join(5)
+    assert finished.is_set()
+    if action == "start":
+        assert isinstance(outcomes[0], ValueError), outcomes
+        assert service._recording is None
+        assert not drives
+    else:
+        assert isinstance(outcomes[0], dict), outcomes
+        assert "stalled" in outcomes[0]["error"]
+        assert outcomes[0]["video_packets"] > 0
+    wait_for(lambda: service._process is not None and service._process is not owner)
+    wait_for(lambda: service.status()["streaming"])
+    if action == "stop":
+        assert "stalled" in service.stop_recording()["error"]
+
+
+@pytest.mark.parametrize("action", ["start", "stop"])
+def test_recording_action_checks_expired_deadline_before_supervisor_decides(
+    capture, monkeypatch, action
+):
+    import signal
+    from threading import Event, current_thread
+    import visualz.capture as capture_module
+
+    service, drives = capture
+    if action == "stop":
+        service.start_recording("before-expiry")
+        wait_for(lambda: service.status()["file_size"] > 0)
+    owner = service._process
+    paused, release = Event(), Event()
+    original_select = capture_module.select.select
+
+    def gated_select(*args):
+        if current_thread() is service._thread and not paused.is_set():
+            paused.set()
+            assert release.wait(5)
+        return original_select(*args)
+
+    monkeypatch.setattr(capture_module.select, "select", gated_select)
+    owner.send_signal(signal.SIGSTOP)
+    try:
+        assert paused.wait(2)
+        with service._lock:
+            service._owner_deadline = time.monotonic() - 1
+        if action == "start":
+            with pytest.raises(ValueError, match="stalled"):
+                service.start_recording("expired-before-supervisor")
+            assert not drives
+        else:
+            result = service.stop_recording()
+            assert "stalled" in result["error"]
+            assert result["video_packets"] > 0
+        assert service.status()["capture_state"] == "failed"
+    finally:
+        owner.send_signal(signal.SIGCONT)
+        release.set()
+
+
+@pytest.mark.parametrize("pause_at", ["thread", "process"])
+def test_close_during_capture_launch_does_not_hold_state_lock_or_publish_owner(
+    fake_ffmpeg, monkeypatch, pause_at
+):
+    from threading import Event, Thread
+
+    service = Service(frame_size=(8, 4), ffmpeg=fake_ffmpeg, vaapi=False)
+    paused, release, closed = Event(), Event(), Event()
+    processes, errors = [], []
+    original_start, original_popen = Thread.start, subprocess.Popen
+
+    def thread_start(thread):
+        if pause_at == "thread" and thread.name == "camera-capture":
+            paused.set()
+            assert release.wait(5)
+        original_start(thread)
+
+    def popen(command, **kwargs):
+        process = original_popen(command, **kwargs)
+        processes.append(process)
+        if pause_at == "process":
+            paused.set()
+            assert release.wait(5)
+        return process
+
+    monkeypatch.setattr(Thread, "start", thread_start)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+
+    def start():
+        try:
+            service.start()
+        except Exception as exc:
+            errors.append(exc)
+
+    def close():
+        service.close()
+        closed.set()
+
+    starter, closer = Thread(target=start), Thread(target=close)
+    starter.start()
+    try:
+        assert paused.wait(2)
+        acquired = service._lock.acquire(blocking=False)
+        if acquired:
+            service._lock.release()
+        assert acquired
+        closer.start()
+        wait_for(lambda: service._closing)
+    finally:
+        release.set()
+        starter.join(5)
+        if closer.ident is not None:
+            closer.join(5)
+        service.close()
+    assert not errors
+    assert closed.is_set()
+    assert not service._thread.is_alive()
+    assert service._process is None
+    assert service.status()["capture_state"] == "offline"
+    assert all(process.poll() is not None for process in processes)
