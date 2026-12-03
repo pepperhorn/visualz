@@ -1,6 +1,7 @@
 """Single writer contract shared by API and workers; snapshots never retain locks."""
 
 import json
+from hashlib import sha256
 import logging
 import os
 import re
@@ -25,6 +26,15 @@ COLLECTIONS = {
     "picture_sets": "picture_set",
     "assets": "asset",
 }
+
+
+class SceneConflict(ValueError):
+    pass
+
+
+def scene_revision(scene):
+    """Opaque content token; callers compare it without serializing the scene again."""
+    return sha256(json.dumps(scene, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def same_json(left, right):
@@ -380,9 +390,32 @@ class Store:
                     logging.exception("State subscriber failed")
             return deepcopy(candidate)
 
-    def recall_scene(self, key):
+    def replace_scene(self, key, scene, *, expected_revision=None):
+        def replace(state):
+            current = state["scenes"].get(key)
+            if expected_revision is not None and (
+                current is None or scene_revision(current) != expected_revision
+            ):
+                raise SceneConflict("Saved scene changed. Your draft was kept. Reload the saved scene before updating.")
+            if current is None:
+                raise KeyError(key)
+            state["scenes"][key] = deepcopy(scene)
+        return self.transaction(replace)["scenes"][key]
+
+    @staticmethod
+    def _check_scene_generation(state, generation):
+        if generation is not None and state["live_scene"]["generation"] != generation:
+            raise ValueError("Scene changed. Review the live controls and try again.")
+
+    def recall_scene(self, key, *, scene_generation=None, expected_revision=None):
         """Publish one independent cue; consumers restart on generation changes."""
         def recall(state):
+            self._check_scene_generation(state, scene_generation)
+            current = state["scenes"].get(key)
+            if expected_revision is not None and (
+                current is None or scene_revision(current) != expected_revision
+            ):
+                raise SceneConflict("Selected scene changed. Choose it again before recalling.")
             scene = state["scenes"][key]
             state["active_scene"] = key
             for field in ("mode", "modes", "look", "picture_set", "source_asset"):
@@ -446,11 +479,14 @@ class Store:
                     scene[field] = deepcopy(value)
         return self.transaction(capture)
 
-    def patch(self, patch):
+    def patch(self, patch, *, scene_generation=None):
         if (isinstance(patch, dict) and isinstance(patch.get("live_scene"), dict)
                 and "generation" in patch["live_scene"]):
             raise ValueError("live_scene.generation is owned by scene recall")
-        return self.transaction(lambda state: merge(state, patch))
+        def guarded(state):
+            self._check_scene_generation(state, scene_generation)
+            merge(state, patch)
+        return self.transaction(guarded)
 
     def submit(self, patch):
         """Queue a JSON patch without taking the state/disk lock (render-safe)."""

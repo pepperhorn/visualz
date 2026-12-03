@@ -9,3 +9,7 @@ Own Scene Builder and Live scene controls in web, browser tests, and minimal sce
 Verify mobile and desktop layout/focus, live/preview behavior and explicit persistence, all layer and timing controls, stale/reconnect/two-client behavior, old shows and backup smoke, Ruff/diff/full Chromium/Xvfb with software GL and orch-deslop. Commit receiver ack and return per AGENTS. Open draft PR and report exact head. No Pi, merge, watch or children.
 
 GBrain context: projects/visualz-scene-cue-pr-30 and projects/visualz-phone-layout-pr-22.
+
+## Receiver ack
+
+I will implement the Scenes draft editor and compact Live recall on the existing atomic snapshot and preview contracts. Own web UI/browser tests and minimal scene-generation preconditions in server/Store with matching tests. Preserve legacy absent stacks, template independence, Blackout and slide controls; guard pending writes and stale preview responses. No renderer, Pi, merge, watch or children. Verify Ruff, diff and full software-GL Chromium/Xvfb; run orch-deslop and return a committed handoff with draft PR and exact head. GBrain read: projects/visualz-scene-cue-pr-30 and projects/visualz-phone-layout-pr-22. No open questions.

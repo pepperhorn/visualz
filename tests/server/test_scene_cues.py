@@ -216,3 +216,142 @@ async def test_empty_template_copy_retains_legacy_recall(api):
     assert response.status == 200
     assert store.get()["active_overlay"] == "title-card"
     assert store.get()["live_scene"]["layers"] is None
+
+
+async def test_guarded_live_patch_compares_generation_at_commit(api):
+    client, store = api
+    await client.post("/api/scenes", json=scene(layers=[]))
+    headers = {"If-Scene-Generation": "0"}
+    assert (await client.patch("/api/state", headers=headers,
+                              json={"settings": {"look": {"brightness": 0.4}}})).status == 200
+    await client.post("/api/scenes/act/live")
+    before = store.get()
+    assert (await client.post("/api/scenes/act/live", headers=headers)).status == 400
+    assert store.get() == before
+    response = await client.patch("/api/state", headers=headers,
+                                  json={"settings": {"mode": "liquid"}, "live_scene": {"layers": []}})
+    assert response.status == 400
+    assert "Scene changed" in (await response.json())["error"]
+    assert store.get() == before
+    # Blackout and old clients retain the existing unguarded contract.
+    assert (await client.patch("/api/state", json={"settings": {"blackout": {"enabled": True}}})).status == 200
+    assert (await client.patch("/api/state", headers={"If-Scene-Generation": "bad"}, json={})).status == 400
+    assert (await client.patch("/api/state", headers={"If-Scene-Generation": "1"},
+                              json={"settings": {"mode": "liquid"}})).status == 200
+    assert store.get()["scenes"]["act"]["mode"] == "plasma"
+
+
+def test_scene_guard_is_inside_store_transaction(tmp_path):
+    store = Store(tmp_path)
+    try:
+        store.patch({"scenes": {"act": scene(layers=[])}})
+        transaction = store.transaction
+
+        def intervening_cue(change):
+            store.transaction = transaction
+            store.recall_scene("act")
+            return transaction(change)
+
+        store.transaction = intervening_cue
+        with pytest.raises(ValueError, match="Scene changed"):
+            store.patch({"settings": {"mode": "liquid"}}, scene_generation=0)
+        assert store.get()["live_scene"]["generation"] == 1
+        assert store.get()["settings"]["mode"] == "plasma"
+    finally:
+        store.close()
+
+
+async def test_scene_revision_guard_and_legacy_put(api):
+    client, store = api
+    original = scene()
+    created = await client.post("/api/scenes", json=original)
+    token = created.headers["Scene-Revision"]
+    read = await client.get("/api/scenes/act")
+    assert read.headers["Scene-Revision"] == token
+    assert await read.json() == original
+    changed = {**original, "name": "Other operator", "layers": []}
+    saved = await client.put("/api/scenes/act", json=changed, headers={"If-Scene-Revision": token})
+    assert saved.status == 200
+    assert saved.headers["Scene-Revision"] != token
+    assert await saved.json() == changed
+    before = store.get()
+    stale = await client.put("/api/scenes/act", json={**original, "name": "Stale"},
+                             headers={"If-Scene-Revision": token})
+    assert stale.status == 409
+    assert "draft was kept" in (await stale.json())["error"]
+    assert store.get() == before
+    # Existing clients still replace without a condition; body shapes are unchanged.
+    assert (await client.put("/api/scenes/act", json=original)).status == 200
+    assert store.get()["scenes"]["act"] == original
+    await client.delete("/api/scenes/act")
+    assert (await client.put("/api/scenes/act", json=original,
+                             headers={"If-Scene-Revision": token})).status == 409
+    assert "act" not in store.get()["scenes"]
+    assert (await client.put("/api/scenes/act", json=original)).status == 404
+
+
+async def test_scene_revision_compares_inside_transaction(api):
+    client, store = api
+    original = scene()
+    created = await client.post("/api/scenes", json=original)
+    token = created.headers["Scene-Revision"]
+    transaction = store.transaction
+    intervening = {**original, "name": "Committed between request and transaction", "layers": []}
+
+    def concurrent_change(change):
+        store.transaction = transaction
+        store.replace_scene("act", intervening)
+        return transaction(change)
+
+    store.transaction = concurrent_change
+    response = await client.put("/api/scenes/act", json={**original, "name": "Loses race"},
+                                headers={"If-Scene-Revision": token})
+    assert response.status == 409
+    assert store.get()["scenes"]["act"] == intervening
+    assert store.get()["live_scene"]["generation"] == 0
+
+
+async def test_recall_revision_rejects_changed_replaced_and_deleted_selection(api):
+    client, store = api
+    original = scene()
+    created = await client.post("/api/scenes", json=original)
+    token = created.headers["Scene-Revision"]
+    headers = {"If-Scene-Revision": token, "If-Scene-Generation": "0"}
+    replacement = {**original, "name": "Replacement", "mode": "liquid"}
+    await client.delete("/api/scenes/act")
+    assert (await client.post("/api/scenes/act/live", headers=headers)).status == 409
+    await client.post("/api/scenes", json=replacement)
+    before = store.get()
+    response = await client.post("/api/scenes/act/live", headers=headers)
+    assert response.status == 409
+    assert "Choose it again" in (await response.json())["error"]
+    assert store.get() == before
+    new_token = (await client.get("/api/scenes/act")).headers["Scene-Revision"]
+    assert new_token != token
+    assert (await client.post("/api/scenes/act/live", headers={**headers, "If-Scene-Revision": new_token})).status == 200
+    # Omission is still a valid legacy recall; no body change or new mandatory field.
+    assert (await client.post("/api/scenes/act/live")).status == 200
+    assert store.get()["live_scene"]["generation"] == 2
+
+
+async def test_recall_revision_compares_at_atomic_boundary(api):
+    client, store = api
+    original = scene()
+    created = await client.post("/api/scenes", json=original)
+    token = created.headers["Scene-Revision"]
+    transaction = store.transaction
+    replacement = {**original, "mode": "liquid"}
+
+    def replace_before_commit(change):
+        store.transaction = transaction
+        transaction(lambda state: state["scenes"].pop("act"))
+        transaction(lambda state: state["scenes"].update(act=replacement))
+        return transaction(change)
+
+    store.transaction = replace_before_commit
+    response = await client.post("/api/scenes/act/live", headers={"If-Scene-Revision": token})
+    assert response.status == 409
+    assert store.get()["scenes"]["act"] == replacement
+    assert store.get()["active_scene"] is None
+    assert store.get()["live_scene"]["generation"] == 0
+    assert store.get()["settings"]["mode"] == original["mode"]
