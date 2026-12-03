@@ -71,5 +71,7 @@ None.
 ---
 ## Receiver ack
 
+I will add optional HTTPS alongside the existing HTTP listener, isolate TLS failures, reload changed certificates without restarting the stage, and expose TLS status and links. I will add certbot installer support, a renewal hook, tests and the x86 guide within T1 ownership. No live deployment or credentials access is needed. On-device AC1–AC3 remain for the lead. GBrain read: projects/visualz-pi-installer-pr-8. No open questions.
+
 ---
 ## Return
