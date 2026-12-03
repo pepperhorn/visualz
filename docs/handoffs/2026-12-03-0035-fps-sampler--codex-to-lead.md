@@ -3,6 +3,7 @@
 - **Date:** 2026-12-03
 - **Type:** return
 - **Ledger:** 0035 · **Spec:** [0025, AC3](../specs/0025-x86-show-host.md) · **Plan:** quick item
+- **PR:** https://github.com/pepperhorn/visualz/pull/46 (draft; independent review pending)
 - **Branch:** orch/0035-fps-sampler
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-4f6fb0bd-a8e3688c441c6560
 - **Base commit:** 46973b7
