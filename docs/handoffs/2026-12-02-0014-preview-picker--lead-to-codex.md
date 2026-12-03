@@ -47,6 +47,7 @@ None. If the font route needs anything beyond a GET handler (for example new pac
 
 ---
 ## Receiver ack
+I will implement one reusable preview picker for the specified styled fields, preserve the existing save values and reconciliation, add a restricted bundled-font GET route, and verify keyboard, broadcasts, responsive layout and real font loading. I will change only the owned files, run the full suite and deslop, and return a draft PR with screenshots. No open questions.
 
 ---
 ## Return

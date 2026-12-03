@@ -1,7 +1,6 @@
 """Off-device regressions for PR 9's first review."""
 
 import asyncio
-import json
 import shutil
 import subprocess
 from io import BytesIO
@@ -289,7 +288,8 @@ async def test_gallery_asset_type_and_font_source_actions(api, phone, upload, vi
     await dialog.get_by_role("button", name="Add item", exact=True).click()
     await saved(page)
     for asset, expected in ((clip, "clip"), (picture, "picture")):
-        await dialog.get_by_label("Asset", exact=True).select_option(json.dumps(asset["path"]))
+        await dialog.get_by_label("Asset", exact=True).click()
+        await page.get_by_role("option", name=asset.get("display_name") or asset["name"], exact=True).click()
         await saved(page)
         item = next(iter(store.get()["picture_sets"].values()))["items"][0]
         assert item["asset"] == asset["path"]
@@ -494,14 +494,12 @@ async def test_editor_asset_choices_and_clean_focused_values_refresh(api, phone,
     await dialog.get_by_role("button", name="Add Logo", exact=True).click()
     await saved(page)
     await upload("second.png", data.getvalue(), "image")
-    await (
-        dialog.get_by_label("Asset", exact=True)
-        .locator("option", has_text="second.png")
-        .wait_for(state="attached")
-    )
-    assert await dialog.get_by_label("Asset", exact=True).locator("option").evaluate_all(
-        "options => options.map(o => JSON.parse(o.value))"
+    await dialog.get_by_label("Asset", exact=True).click()
+    await page.get_by_role("option", name="second.png", exact=True).wait_for()
+    assert await page.locator('.picker-popup [role="option"]').evaluate_all(
+        "options => options.map(o => JSON.parse(o.dataset.key))"
     ) == [a["path"] for a in store.get()["assets"].values()]
+    await page.keyboard.press("Escape")
 
 
 async def hold_states(page):
@@ -550,17 +548,18 @@ async def test_http_success_stays_projected_until_delayed_socket_confirms(api, p
     ]
     await dialog.get_by_role("button", name="Add Logo", exact=True).click()
     await saved(page)
-    await dialog.get_by_label("Corner", exact=True).select_option('"top-left"')
+    await dialog.get_by_label("Corner", exact=True).click()
+    await page.get_by_role("option", name="top-left", exact=True).click()
     await saved(page)
     assert store.get()["overlays"]["lower-third"]["logo"]["corner"] == "top-left"
-    assert await dialog.get_by_label("Corner", exact=True).input_value() == '"top-left"'
+    assert await dialog.get_by_label("Corner", exact=True).get_attribute("value") == '"top-left"'
     await page.wait_for_function("window.delayedStates.length > 1")
     await page.evaluate("window.deliverNext()")
     assert (
         await dialog.get_by_label("Text", exact=True).nth(1).input_value() == "Second HTTP success"
     )
     await page.evaluate("window.releaseStates()")
-    assert await dialog.get_by_label("Corner", exact=True).input_value() == '"top-left"'
+    assert await dialog.get_by_label("Corner", exact=True).get_attribute("value") == '"top-left"'
     assert [
         await field.input_value() for field in await dialog.get_by_label("Text", exact=True).all()
     ] == ["After HTTP success", "Second HTTP success"]
