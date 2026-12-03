@@ -69,6 +69,7 @@ None.
 
 ---
 ## Receiver ack
+I will implement a deterministic, single-universe engine and final safety pass in the owned files, using the six shipped profiles. Controls, groups, fades, routes, palette follow and capped beat actions must never bypass fog gating or strobe locks. I will add the pyserial dependency, verify the full suite, measure tick cost, and return a draft PR. No open questions.
 
 ---
 ## Return
