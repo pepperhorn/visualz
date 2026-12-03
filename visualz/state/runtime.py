@@ -38,6 +38,7 @@ Image metadata shares MAX_STATUS_ELEMENTS and is coerced outside the lock.
 All size-checked publications and command args also share MAX_JSON_DEPTH.
 """
 
+from dataclasses import dataclass
 from copy import deepcopy
 from collections import OrderedDict
 import logging
@@ -55,6 +56,13 @@ MAX_STATUS_ELEMENTS = 4096
 
 class CommandQueueFull(ValueError):
     """Transient overload; HTTP maps this to 503 with Retry-After."""
+
+
+@dataclass
+class ImageDemand:
+    expires_at: float = float("-inf")
+    seconds: float = 10
+    closed: bool = False
 
 
 class Runtime:
@@ -183,7 +191,7 @@ class Runtime:
             snapshot = self._status.copy()
         return deepcopy(snapshot)
 
-    def publish_image(self, name, content, content_type="image/jpeg", metadata=None):
+    def publish_image(self, name, content, content_type="image/jpeg", metadata=None, *, generation=None):
         if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", name):
             raise ValueError("Invalid image name")
         if content is not None and (
@@ -203,6 +211,11 @@ class Runtime:
             )
             content = bytes(content)
         with self._lock:
+            if generation is not None and (
+                self._image_requests.get(name) is not generation
+                or (content is not None and generation.closed)
+            ):
+                return
             images = self._status.get("images", {}).copy()
             if content is None:
                 self._images.pop(name, None)
@@ -212,18 +225,16 @@ class Runtime:
                 images[name] = metadata
             self._status["images"] = images
 
-    def track_image_demand(self, name):
-        """Opt in to fetch tracking, including fetches before the first publication."""
+    def track_image_demand(self, name, within=10):
+        """Return a generation whose deadline the render thread reads lock-free (CPython)."""
+        demand = ImageDemand(seconds=within)
         with self._lock:
-            self._image_requests.setdefault(name, None)
-
-    def image_demanded(self, name, within=10):
-        with self._lock:
-            requested = self._image_requests.get(name)
-            return requested is not None and time.monotonic() - requested < within
+            self._image_requests[name] = demand
+        return demand
 
     def image(self, name):
         with self._lock:
-            if name in self._image_requests:
-                self._image_requests[name] = time.monotonic()
+            demand = self._image_requests.get(name)
+            if demand is not None:
+                demand.expires_at = time.monotonic() + demand.seconds
             return self._images.get(name)

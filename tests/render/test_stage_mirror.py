@@ -2,7 +2,7 @@
 
 from io import BytesIO
 import os
-from threading import Event, get_ident
+from threading import Event, Thread, get_ident
 import time
 from types import SimpleNamespace
 
@@ -18,8 +18,10 @@ class FakeReadback:
         self.calls = 0
         self.closed = False
 
-    def capture(self, size):
+    def downscale(self, size):
         self.calls += 1
+
+    def read(self):
         return b"\0\0\0\xff" * (SIZE[0] * SIZE[1])
 
     def close(self):
@@ -36,6 +38,8 @@ def mirror(monkeypatch):
     mirror = StageMirror(context, runtime, readback=reader, clock=lambda: now[0])
     yield mirror, runtime, reader, now
     mirror.close()
+    mirror.worker.join(timeout=2)
+    assert not mirror.worker.is_alive()
 
 
 def wait_for(predicate):
@@ -47,23 +51,23 @@ def wait_for(predicate):
 
 def test_demand_rate_limit_expiry_and_resume(mirror):
     mirror, runtime, reader, now = mirror
-    mirror.capture()
+    mirror.swap()
     assert reader.calls == 0
     assert runtime.image(NAME) is None  # Initial 404 must also start demand.
-    mirror.capture()
-    mirror.capture()
+    mirror.swap()
+    mirror.swap()
     assert reader.calls == 1
     now[0] += 0.49
-    mirror.capture()
+    mirror.swap()
     assert reader.calls == 1
     now[0] += 0.01
-    mirror.capture()
+    mirror.swap()
     assert reader.calls == 2
     now[0] += 10
-    mirror.capture()
+    mirror.swap()
     assert reader.calls == 2
     runtime.image(NAME)
-    mirror.capture()
+    mirror.swap()
     assert reader.calls == 3
     assert runtime._image_requests.keys() == {NAME}
     runtime.image("unknown")
@@ -83,7 +87,7 @@ def test_blackout_jpeg_metadata_and_worker_thread(mirror, monkeypatch):
 
     monkeypatch.setattr(module, "jpeg", record)
     runtime.image(NAME)
-    mirror.capture()
+    mirror.swap()
     wait_for(lambda: runtime.status().get("images", {}).get(NAME, {}).get("seq") == 1)
     content, kind = runtime.image(NAME)
     image = Image.open(BytesIO(content))
@@ -97,7 +101,7 @@ def test_blackout_jpeg_metadata_and_worker_thread(mirror, monkeypatch):
     assert threads == [mirror.worker.ident]
     assert threads[0] != get_ident()
     now[0] += 0.5
-    mirror.capture()
+    mirror.swap()
     wait_for(lambda: runtime.status()["images"][NAME]["seq"] == 2)
 
 
@@ -116,12 +120,12 @@ def test_stale_frame_is_replaced_without_waiting(mirror, monkeypatch):
     monkeypatch.setattr(module, "jpeg", blocked)
     runtime.image(NAME)
     try:
-        mirror.capture()
+        mirror.swap()
         assert entered.wait(2)
         now[0] += 0.5
-        mirror.capture()
+        mirror.swap()
         now[0] += 0.5
-        mirror.capture()
+        mirror.swap()
         assert mirror.pending.qsize() == 1
         assert mirror.pending.queue[0][1]["seq"] == 3
     finally:
@@ -134,32 +138,119 @@ def test_fps_cap_swap_order_and_close(mirror):
     mirror.close()
     events = []
     context = SimpleNamespace(size=(1920, 1080), swap=lambda: events.append("swap"))
-    reader.capture = lambda size: events.append("capture") or b"\0" * (SIZE[0] * SIZE[1] * 4)
+    reader.downscale = lambda size: events.append("downscale")
+    reader.read = lambda: events.append("read") or b"\0" * (SIZE[0] * SIZE[1] * 4)
     mirror = StageMirror(context, runtime, fps=100, readback=reader, clock=lambda: now[0])
     original = mirror.original_swap
     assert mirror.interval == 0.2
     runtime.image(NAME)
     context.swap()
-    assert events == ["capture", "swap"]
+    assert events == ["downscale", "swap", "read"]
     mirror.close()
     assert context.swap is original
     assert reader.closed
+    mirror.worker.join(timeout=2)
     assert runtime.image(NAME) is None
 
 
-def test_failure_disables_capture_but_still_swaps(mirror):
+@pytest.mark.parametrize("phase", ["downscale", "read"])
+def test_failure_never_joins_or_retries(mirror, monkeypatch, caplog, phase):
     mirror, runtime, reader, now = mirror
+    entered, release = Event(), Event()
+    import visualz.render.mirror as module
 
-    def fail(size):
-        raise RuntimeError("readback unavailable")
+    encode = module.jpeg
 
-    reader.capture = fail
-    swaps = []
-    mirror.original_swap = lambda: swaps.append(True)
+    def blocked(*args):
+        entered.set()
+        assert release.wait(2)
+        return encode(*args)
+
+    monkeypatch.setattr(module, "jpeg", blocked)
     runtime.image(NAME)
-    mirror.swap()
-    assert swaps == [True]
-    assert mirror.closed
+    try:
+        mirror.swap()
+        assert entered.wait(2)
+
+        def fail(*args):
+            raise RuntimeError("readback unavailable")
+
+        monkeypatch.setattr(reader, phase, fail)
+        monkeypatch.setattr(mirror.worker, "join", lambda **kw: pytest.fail("render-thread join"))
+        swaps = []
+        mirror.original_swap = lambda: swaps.append(True)
+        now[0] += 0.5
+        started = time.perf_counter()
+        mirror.context.swap()
+        assert time.perf_counter() - started < 0.1
+        assert swaps == [True]
+        assert mirror.closed
+        mirror.context.swap()
+        assert swaps == [True, True]
+        assert caplog.text.count("Stage mirror disabled after capture failure") == 1
+    finally:
+        release.set()
+        monkeypatch.undo()
+    wait_for(lambda: not mirror.worker.is_alive())
+    assert runtime.image(NAME) is None
+
+
+def test_blocked_publisher_cannot_resurrect_image_after_close(mirror, monkeypatch):
+    mirror, runtime, reader, now = mirror
+    entered, release = Event(), Event()
+    publish = runtime.publish_image
+    visible_after_publication = []
+
+    def blocked(name, content, *args, **kwargs):
+        if content is not None:
+            entered.set()
+            assert release.wait(2)
+        publish(name, content, *args, **kwargs)
+        if content is not None:
+            visible_after_publication.append(runtime.image(NAME))
+
+    monkeypatch.setattr(runtime, "publish_image", blocked)
+    runtime.image(NAME)
+    try:
+        mirror.swap()
+        assert entered.wait(2)  # Worker already passed its closed check.
+        started = time.perf_counter()
+        mirror.close()
+        assert time.perf_counter() - started < 0.1
+        assert runtime.image(NAME) is None
+        release.set()
+        wait_for(lambda: not mirror.worker.is_alive())
+        assert runtime.image(NAME) is None
+        assert NAME not in runtime.status().get("images", {})
+        assert visible_after_publication == [None]
+    finally:
+        release.set()
+
+
+def test_idle_swap_does_not_take_runtime_lock(mirror):
+    mirror, runtime, reader, now = mirror
+    entered, release, presented = Event(), Event(), Event()
+    runtime.image(NAME)
+    now[0] += 11  # Demand has expired before contention starts.
+
+    def hold_runtime_lock():
+        with runtime._lock:
+            entered.set()
+            assert release.wait(2)
+
+    holder = Thread(target=hold_runtime_lock)
+    holder.start()
+    mirror.original_swap = presented.set
+    try:
+        assert entered.wait(2)
+        started = time.perf_counter()
+        mirror.swap()
+        assert time.perf_counter() - started < 0.1
+        assert presented.is_set()
+        assert reader.calls == 0
+    finally:
+        release.set()
+        holder.join(timeout=2)
 
 
 def test_low_profile_is_disabled():
@@ -179,7 +270,7 @@ def test_real_final_output_and_capture_benchmark(capsys):
         runtime = Runtime()
         mirror = StageMirror(context, runtime)
         gl = api()
-        costs = []
+        costs, downscales, reads = [], [], []
         for index in range(12):
             # Base visual plus a top-half overlay, then full blackout.
             gl.glClearColor(1, 0, 0, 1)
@@ -198,6 +289,8 @@ def test_real_final_output_and_capture_benchmark(capsys):
             wait_for(lambda: runtime.status().get("images", {}).get(NAME, {}).get("seq") == index + 1)
             metadata = runtime.status()["images"][NAME]
             costs.append(metadata["capture_ms"])
+            downscales.append(metadata["downscale_ms"])
+            reads.append(metadata["readback_ms"])
             image = Image.open(BytesIO(runtime.image(NAME)[0])).convert("RGB")
             if index == 11:
                 assert max(hi for lo, hi in image.getextrema()) <= 2
@@ -210,7 +303,8 @@ def test_real_final_output_and_capture_benchmark(capsys):
         with capsys.disabled():
             print(f"\n1080p mirror capture_ms: first={costs[0]:.3f}, "
                   f"warm_mean={sum(costs[1:]) / 11:.3f}, warm_max={max(costs[1:]):.3f}; "
-                  f"renderer={renderer}")
+                  f"pre_swap_mean={sum(downscales[1:]) / 11:.3f}, "
+                  f"post_swap_mean={sum(reads[1:]) / 11:.3f}; renderer={renderer}")
     finally:
         if mirror:
             mirror.close()
