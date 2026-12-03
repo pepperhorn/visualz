@@ -51,7 +51,7 @@ def test_caps_drop_history_and_next_keyframe_recovers(limit):
         assert service._preroll_reason is None
 
 
-def test_keyframe_replaces_previous_gop_and_status_expires_idle_history():
+def test_keyframe_replaces_previous_gop_and_status_expires_idle_history(monkeypatch):
     service = relay_service()
     now = time.monotonic()
     with service._lock:
@@ -59,7 +59,7 @@ def test_keyframe_replaces_previous_gop_and_status_expires_idle_history():
         service._relay_cluster_locked(cluster(100), now + 0.1)
         service._relay_cluster_locked(cluster(200, keyframe=True), now + 0.2)
         assert [data for data, _ in service._preroll] == [cluster(200, keyframe=True)]
-        service._preroll[0] = (service._preroll[0][0], now - 7)
+    monkeypatch.setattr("visualz.capture.time.monotonic", lambda: now + 7)
     assert not service.status()["preroll_available"]
     assert service.status()["preroll_reason"] == "time_limit"
 
@@ -117,9 +117,12 @@ def test_pending_fallback_and_first_keyframe_timing(manual_service, reason):
         else:
             service._preroll_reason = reason
     result = service.start_recording("pending", now - 0.1)
-    assert result["pending"]
+    assert result["pending"] == (reason != "start_before_buffer")
     assert result["preroll_fallback"] == reason
-    assert result["take_offset_ms"] is None
+    if result["pending"]:
+        assert result["take_offset_ms"] is None
+    else:
+        assert result["take_offset_ms"] < 0
     with service._lock:
         service._relay_cluster_locked(cluster(2000, keyframe=True), now + 0.2)
     result = service.stop_recording()
@@ -341,3 +344,49 @@ def test_latest_eligible_keyframe_inside_cluster(
     _, blocks = cluster_blocks(recorded)
     assert next(b for b in blocks if b[2] == 1)[3] == expected_ms
     assert all(b[3] >= expected_ms for b in blocks if b[2] == 2)
+
+
+@pytest.mark.parametrize("cap,pending", [(32, False), (21, True)])
+def test_setup_byte_overflow_keeps_new_boundary_if_it_fits(manual_service, cap, pending):
+    service = manual_service
+    now = time.monotonic()
+    with service._lock:
+        service._relay_cluster_locked(cluster(1000, keyframe=True), now - 0.1)
+    service.preroll_max_bytes = cap
+    factory = service.drive_factory
+    incoming = cluster(1200, keyframe=True)
+
+    def setup(uuid):
+        with service._lock:
+            service._relay_cluster_locked(incoming, now + 0.1)
+            assert service._preparing["bytes"] <= cap
+        return factory(uuid)
+
+    service.drive_factory = setup
+    started = service.start_recording("overflow-key", now)
+    assert started["pending"] == pending
+    assert started["preroll_fallback"] == "byte_limit"
+    if not pending:
+        assert started["take_offset_ms"] == pytest.approx(-100)
+        stopped = service.stop_recording()
+        assert stopped["video_packets"] > 0
+        assert stopped["error"] is None
+        assert Path(stopped["file"]).read_bytes() == b"header" + incoming
+    else:
+        assert started["take_offset_ms"] is None
+
+
+@pytest.mark.parametrize("reason", ["byte_limit", "time_limit"])
+def test_cap_retries_later_keyframe_in_same_cluster(reason):
+    service = relay_service(preroll_max_bytes=22 if reason == "byte_limit" else 4096)
+    now = time.monotonic()
+    body = cluster(0, keyframe=True)[5:]
+    body += b"\xa3\x85\x81" + (7000).to_bytes(2, "big", signed=True) + b"\x80x"
+    raw = CLUSTER + bytes([0x80 | len(body)]) + body
+    with service._lock:
+        service._relay_cluster_locked(raw, now)
+        assert service._preroll
+        assert service._preroll[0][1] == pytest.approx(now)
+        assert video_timing(service._preroll[0][0])[0] == 7
+        assert service._preroll_bytes <= service.preroll_max_bytes
+    assert service.status()["preroll_available"]

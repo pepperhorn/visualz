@@ -302,3 +302,152 @@ def test_keyframe_arrives_during_real_expired_history_setup(synthetic_capture):
         check=True,
     )
     assert not decoded.stderr
+
+
+@pytest.mark.parametrize("synthetic_capture", ["h264"], indirect=True)
+@pytest.mark.parametrize(
+    "edge,negative",
+    [
+        ("setup_bytes", True),
+        ("setup_time", True),
+        ("setup_status_expiry", True),
+        ("setup_commit_expiry", True),
+        ("live_bytes", True),
+        ("live_time", True),
+        ("live_status_expiry", True),
+        ("live_in_bounds", False),
+    ],
+)
+def test_real_gop_cap_edges_keep_decodable_boundary(synthetic_capture, tmp_path, edge, negative):
+    """Replay the real fixture deterministically through every cap entry point."""
+    from types import SimpleNamespace
+    from visualz.capture import ClusterParser, keyframe_cluster, video_timing
+
+    source = synthetic_capture
+    source.close()
+    remux = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(tmp_path / "camera.mkv"),
+            "-map",
+            "0",
+            "-c",
+            "copy",
+            "-cluster_time_limit",
+            "250",
+            "-cluster_size_limit",
+            "1048576",
+            "-live",
+            "1",
+            "-f",
+            "matroska",
+            "pipe:1",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    parsed = ClusterParser().feed(remux.stdout)
+    header = parsed[0][0]
+    data = [cluster for _, cluster in parsed]
+    keys = [n for n, cluster in enumerate(data) if video_timing(cluster)[2]]
+    assert len(keys) >= 2
+    old, following = keys[:2]
+    prefix, incoming = data[old:following], data[following]
+    next_cluster = data[following + 1]
+    service = Service(
+        expected_uuid="fake", ffmpeg=source.ffmpeg, drive_factory=source.drive_factory, vaapi=False
+    )
+    owner = SimpleNamespace(poll=lambda: None)
+    now = time.monotonic()
+    offset = now - (3 if negative else 5)
+    requested = now - 0.05
+    boundary_at = video_timing(incoming)[0] + offset
+
+    def relay(cluster):
+        service._relay_cluster_locked(cluster, video_timing(cluster)[1] + offset)
+
+    try:
+        with service._lock:
+            service._process = owner
+            service._set_owner_state_locked(owner, "online", header=header)
+            if edge == "live_bytes":
+                service.preroll_max_bytes = len(header) + len(keyframe_cluster(incoming))
+            if edge == "live_time":
+                service.preroll_max_seconds = 2
+            for cluster in prefix:
+                relay(cluster)
+            if edge == "setup_bytes":
+                service.preroll_max_bytes = service._preroll_bytes
+                assert len(header) + len(keyframe_cluster(incoming)) <= service.preroll_max_bytes
+        if edge == "live_status_expiry":
+            service.preroll_max_seconds = 2
+            assert not service.status()["preroll_available"]
+        if edge.startswith("setup_"):
+            factory = service.drive_factory
+
+            def setup(uuid):
+                with service._lock:
+                    assert service._preparing["first"] < requested
+                    if edge == "setup_time":
+                        service.preroll_max_seconds = 2
+                    relay(incoming)
+                    if edge in {"setup_status_expiry", "setup_commit_expiry"}:
+                        # The new boundary is already inside the reservation;
+                        # expiry must drop its older prefix, not all its data.
+                        service.preroll_max_seconds = 2
+                if edge == "setup_status_expiry":
+                    service.status()
+                return factory(uuid)
+
+            service.drive_factory = setup
+        else:
+            with service._lock:
+                relay(incoming)
+        started = service.start_recording("cap-edge", requested)
+        assert not started["pending"], started
+        assert started["first_video_frame_monotonic"] == pytest.approx(boundary_at)
+        assert started["take_offset_ms"] == pytest.approx((requested - boundary_at) * 1000)
+        assert (started["take_offset_ms"] < 0) == negative
+        assert bool(started["preroll_fallback"]) == negative
+        if edge == "setup_bytes":
+            assert started["preroll_fallback"] == "byte_limit"
+        elif edge.startswith("setup_"):
+            assert started["preroll_fallback"] == "time_limit"
+        with service._lock:
+            assert service._preroll_bytes <= service.preroll_max_bytes
+            relay(next_cluster)
+        time.sleep(0.2)
+        stopped = service.stop_recording()
+        assert stopped["error"] is None, stopped
+        assert stopped["video_packets"] > 0
+        assert stopped["take_offset_ms"] == started["take_offset_ms"]
+        metadata = json.loads(Path(stopped["file"] + ".json").read_text())
+        assert metadata["take_offset_ms"] == started["take_offset_ms"]
+        decoded = subprocess.run(
+            ["ffmpeg", "-v", "error", "-xerror", "-i", stopped["file"], "-f", "null", "-"],
+            capture_output=True,
+            check=True,
+        )
+        assert not decoded.stderr
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-count_packets",
+                "-show_streams",
+                "-of",
+                "json",
+                stopped["file"],
+            ],
+            capture_output=True,
+            check=True,
+        )
+        streams = json.loads(probe.stdout)["streams"]
+        assert {s["codec_name"] for s in streams} == {"h264", "aac"}
+        assert all(int(s["nb_read_packets"]) > 0 for s in streams)
+    finally:
+        service.close()

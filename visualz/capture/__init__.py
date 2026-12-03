@@ -633,18 +633,77 @@ class Service:
         preparing.update(first=None, bytes=0, reason=reason, fallback=reason)
         preparing["data"].clear()
 
+    def _bounded_history_locked(self, data, first, size, requested, now):
+        """Retain a decodable suffix within both caps, including its continuation."""
+        if size > self.preroll_max_bytes:
+            reason = "byte_limit"
+        elif now - first > self.preroll_max_seconds:
+            reason = "time_limit"
+        else:
+            return data, first, size, None
+        eligible = future = None
+        tail_size = len(self._header)
+        for index in range(len(data) - 1, -1, -1):
+            cluster = data[index]
+            base, blocks = cluster_blocks(cluster)
+            for block in blocks:
+                if block[2] != 1 or not block[4]:
+                    continue
+                start = (base + block[3]) / 1000 + self._clock_offset
+                if now - start > self.preroll_max_seconds:
+                    continue
+                if start <= requested and eligible is not None and start <= eligible[0]:
+                    continue
+                if start > requested and future is not None and start >= future[0]:
+                    continue
+                boundary = keyframe_cluster(cluster, block[0])
+                bounded_size = tail_size + len(boundary)
+                if bounded_size <= self.preroll_max_bytes:
+                    candidate = (start, index, boundary, bounded_size)
+                    if start <= requested:
+                        eligible = candidate
+                    else:
+                        future = candidate
+            tail_size += len(cluster)
+        selected = eligible or future
+        if selected is None:
+            return [], None, 0, reason
+        start, index, boundary, bounded_size = selected
+        return [boundary] + data[index + 1 :], start, bounded_size, reason
+
     def _expire_preroll_locked(self, now):
-        if self._preroll and now - self._preroll[0][1] > self.preroll_max_seconds:
-            self._preroll.clear()
-            self._preroll_bytes = 0
-            self._preroll_reason = "time_limit"
+        if self._preroll:
+            data, first, size, reason = self._bounded_history_locked(
+                [data for data, _ in self._preroll],
+                self._preroll[0][1],
+                self._preroll_bytes,
+                float("inf"),
+                now,
+            )
+            if reason is not None:
+                self._preroll = [(block, first if n == 0 else None) for n, block in enumerate(data)]
+                self._preroll_bytes = size
+                self._preroll_reason = None if data else reason
         preparing = self._preparing
-        if (
-            preparing is not None
-            and preparing["first"] is not None
-            and now - preparing["first"] > self.preroll_max_seconds
-        ):
-            self._drop_preparing_locked(preparing, "time_limit")
+        if preparing is not None and preparing["first"] is not None:
+            data, first, size, reason = self._bounded_history_locked(
+                preparing["data"],
+                preparing["first"],
+                preparing["bytes"],
+                preparing["requested"],
+                now,
+            )
+            if reason is not None:
+                if data:
+                    preparing.update(
+                        data=data,
+                        first=first,
+                        bytes=size,
+                        reason=None,
+                        fallback=reason if first > preparing["requested"] else None,
+                    )
+                else:
+                    self._drop_preparing_locked(preparing, reason)
 
     def _select_start_locked(self, cluster, requested, *, fallback=False):
         base, blocks = cluster_blocks(cluster)
@@ -670,7 +729,7 @@ class Service:
             fallback=None,
         )
         if self._preroll:
-            selected = self._select_start_locked(self._preroll[0][0], requested)
+            selected = self._select_start_locked(self._preroll[0][0], requested, fallback=True)
             if selected is not None:
                 data, first_at = selected
                 history = [data] + [data for data, _ in self._preroll[1:]]
@@ -679,6 +738,7 @@ class Service:
                     first=first_at,
                     bytes=len(self._header) + sum(map(len, history)),
                     reason=None,
+                    fallback=preparing["reason"] if first_at > requested else None,
                 )
         return preparing
 
@@ -700,10 +760,6 @@ class Service:
             # the latest one at or before its requested time.
             self._preroll.append((boundary, first_at))
             self._preroll_bytes += len(boundary)
-            if self._preroll_bytes > self.preroll_max_bytes:
-                self._preroll.clear()
-                self._preroll_bytes = 0
-                self._preroll_reason = "byte_limit"
         self._expire_preroll_locked(arrived)
         preparing = self._preparing
         if preparing is not None:
@@ -729,8 +785,6 @@ class Service:
             elif preparing["first"] is not None:
                 preparing["data"].append(cluster)
                 preparing["bytes"] += len(cluster)
-            if preparing["bytes"] > self.preroll_max_bytes:
-                self._drop_preparing_locked(preparing, "byte_limit")
             self._expire_preroll_locked(arrived)
         recording = self._recording
         if recording and not recording.end.is_set():
