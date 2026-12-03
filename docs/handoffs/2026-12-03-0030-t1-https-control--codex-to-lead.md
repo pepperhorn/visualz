@@ -5,7 +5,7 @@
 - **Ledger:** 0030 · **Spec:** [0030](../specs/0030-https-control.md) · **Plan:** [T1](../plans/0030-https-control.md)
 - **Branch:** orch/0030-t1-https-control
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-7a1e07ad-5e6019fc1ce32861
-- **PR:** pending
+- **PR:** https://github.com/pepperhorn/visualz/pull/40
 - **Base commit:** 5b8b78b
 - **Port:** 5500 (tests use ephemeral ports)
 - **Status:** closed
