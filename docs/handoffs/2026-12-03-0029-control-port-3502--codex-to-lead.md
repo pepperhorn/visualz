@@ -5,7 +5,7 @@
 - **Ledger:** 0029 · **Spec:** — · **Plan:** —
 - **Branch:** orch/0029-control-port-3502
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-05966106-b9f0c140ad1bb897
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/38
 - **Base commit:** 9e537b9
 - **Port (if running a server):** 5490; process test uses the required default 3502
 - **Status:** closed
