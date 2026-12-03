@@ -45,6 +45,7 @@ None.
 
 ---
 ## Receiver ack
+I will implement V4L2 control discovery, range/step normalization, coalesced 20 Hz writes, hold start/stop and timed position glides in `visualz/camera/ptz.py`, with fake-ioctl tests in `tests/camera/test_ptz.py`. I will preserve the still-camera worker and leave API, state and UI integration to T3. No open questions.
 
 ---
 ## Return
