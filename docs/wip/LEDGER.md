@@ -34,7 +34,7 @@ Next ID: 0018
 
 | K | Title | PR | Merged | Notes |
 |---|---|---|---|---|
-| 0036 | Friendly Audio input picker | https://github.com/pepperhorn/visualz/pull/47 | 2026-12-03 | Squash 1a1917b. Ruff and 17 targeted Chromium tests passed after merge. No deployment. |
+| 0036 | Friendly Audio input picker | https://github.com/pepperhorn/visualz/pull/47 | 2026-12-03 | Squash 1a1917b. Ruff and 17 targeted Chromium tests passed after merge. Verified videopc serves the exact merged UI over HTTPS; no redeploy needed. |
 | 0024 | Scene builder and composable overlay layers | https://github.com/pepperhorn/visualz/pull/36 | 2026-12-03 | Squash c4c866c from approved 241ee8a, 789 app and 86 deployment tests. Deployed on videopc:3502 after snapshotting code and data to /var/backups/visualz-before-c4c866c.DcnRkK. Running stage 1920×1080, live service unsaved PNG preview and isolated guarded Recall passed; no test cue sent to the real stage. Pi unchanged. |
 | 0014 | Preview picker for styled choices (palette, font, assets, position) | https://github.com/pepperhorn/visualz/pull/31 | 2026-12-03 | Squash 345dcdc from approved head 0739d43 after 4 review rounds (4th approved by the human). Ruff and 745 tests (Chromium/Xvfb) on merged main. Adds read-only /fonts route: deploy needs a Visualz restart. Not deployed. |
 | 0019 | Live palette picker and twelve new presets | https://github.com/pepperhorn/visualz/pull/25 | 2026-12-02 | 5721263; deployed in videopi build ac834b5. |
@@ -92,6 +92,8 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+
+2026-12-03 0036 deployment verified — /opt/visualz/web/index.html and https://videopc.creativeranges.org/control both match the exact merged 1a1917b UI hash; Visualz is active and HTTPS returns 200. No restart or overwrite needed. Phone acceptance remains for the operator.
 
 2026-12-03 0036 closed — user approved merge only. PR #47 squash 1a1917b; GitHub required a branch update, which changed only documentation relative to reviewed 77b5722. Merged runtime and tests equal updated head 5e5d99b. Ruff and 17 targeted Chromium tests passed on main. GBrain projects/visualz-friendly-audio-input-pr-47. No host changes.
 
