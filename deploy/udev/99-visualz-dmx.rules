@@ -1,0 +1,3 @@
+# One FTDI DMX dongle per host. With other FTDI adapters attached, qualify by
+# ATTRS{serial} for the DMX dongle to avoid competing for this stable name.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", SYMLINK+="visualz-dmx", GROUP="dialout", MODE="0660"
