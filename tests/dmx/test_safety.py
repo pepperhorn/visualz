@@ -231,6 +231,8 @@ def test_reverse_strobe_clamps_both_ends(number, channel, interval):
     engine = Engine([patch])
     offset = next(c.offset for c in patch.mode.channels if c.key == channel)
     engine.safety.unlock_strobe('reverse', channel, interval)
+    if number == 5:
+        engine.safety.unlock_programs('reverse', 'Auto', (0, 255))
     assert engine.tick(0) == bytes(512)
     for value in (10, 50, 100, 200, 255):
         engine.set_control('reverse', 'raw', value, channel=channel)
@@ -265,3 +267,81 @@ def test_autonomous_programs_require_range_qualification(path):
     engine.clear_routes()
     engine.set_control('derby', 'program', 0)
     assert engine.tick(1)[6] == 0
+
+
+@pytest.mark.parametrize('invalid', [float('nan'), float('inf'), -1])
+def test_invalid_clock_does_not_credit_cooldown(engine, invalid):
+    engine.fire('f2', now=0, client='phone')
+    assert engine.tick(0)[0] == 255
+    assert engine.frame_expires_at == 5
+    assert engine.tick(invalid) == bytes(512)
+    assert engine.frame_expires_at is None
+    assert not engine.fire('f2', now=31, client='phone')
+    assert engine.tick(31)[0] == 0
+    assert not engine.fire('f2', now=60.999, client='phone')
+    assert engine.fire('f2', now=61, client='phone')
+
+
+def test_fog_deadline_is_earliest_active_fire(engine):
+    patch = engine.patches['f2']
+    engine.add_patch(Patch('fog2', patch.profile, patch.mode, 120))
+    assert engine.fire('f2', now=0, duration=5)
+    assert engine.fire('fog2', now=0, duration=2)
+    assert engine.tick(0)[0] == 255
+    assert engine.frame_expires_at == 2
+    assert engine.tick(2)[119] == 0
+    assert engine.frame_expires_at == 5
+    assert engine.tick(5)[0] == 0
+    assert engine.frame_expires_at is None
+
+
+def test_unqualified_no_off_program_mode_keeps_entire_look_dark():
+    profile = load_builtin_profiles()['f5-beamz-lcb803']
+    engine = Engine([Patch('bar', profile, '6ch', 10)])
+    engine.set_control('bar', 'intensity', 1)
+    engine.set_colour('bar', (255, 128, 64))
+    engine.snapshot('lit')
+    engine.recall('lit', now=0)
+    assert engine.tick(0) == bytes(512)
+    engine.safety.unlock_programs('bar', 'Auto', (100, 200))
+    assert engine.tick(1)[9:15] == bytes([255, 0, 255, 128, 64, 100])
+    engine.safety.unlock_programs('bar', 'Auto', None)
+    assert engine.tick(2) == bytes(512)
+    # The static three-channel mode has no autonomous channel to suppress.
+    static = Engine([Patch('bar', profile, '3ch', 1)])
+    static.set_colour('bar', (255, 128, 64))
+    assert static.tick(0)[:3] == bytes([255, 128, 64])
+
+
+def test_companion_program_speed_prevents_partial_qualification(engine):
+    engine.set_colour('f6', (255, 128, 64))
+    engine.safety.unlock_programs('f6', 'Programs', (40, 49))
+    engine.set_control('f6', 'program', 3)
+    assert engine.tick(0)[88:90] == bytes([0, 0])
+    engine.add_route(Route('f6', 'level', kind='raw', channel='Program speed'))
+    assert engine.tick(1, {'level': 1})[88:90] == bytes([0, 255])
+    engine.looks['fast'] = Look('fast', {'f6': {'Programs': 40, 'Program speed': 255}})
+    engine.recall('fast', now=2)
+    assert engine.tick(2)[88] == 0
+
+
+def test_static_selector_is_not_an_autonomous_program():
+    profile = load_builtin_profiles()['f1-beamz-magic1']
+    engine = Engine([Patch('derby', profile, '7ch', 1)])
+    engine.set_control('derby', 'program', 3, channel='Effect selection')
+    engine.set_control('derby', 'program', 1, channel='Programs')
+    frame = engine.tick(0)
+    assert frame[3] == 111  # Derby only, not All
+    assert frame[6] == 0    # Sound remains locked
+
+
+def test_undocumented_raw_program_values_do_not_establish_static_state():
+    profile = load_builtin_profiles()['f4-beamz-multiradiant']
+    engine = Engine([Patch('multi', profile, profile.modes[0], 1)])
+    engine.set_control('multi', 'colour', 1, channel='Amber')
+    assert engine.tick(0) == bytes(512)  # Programs 0..10 is undocumented raw.
+    engine.safety.unlock_programs('multi', 'Programs', (11, 200))
+    engine.set_control('multi', 'program', 0, channel='Programs')
+    frame = engine.tick(1)
+    assert frame[3] == 255
+    assert frame[7] == 11

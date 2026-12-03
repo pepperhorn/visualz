@@ -19,8 +19,8 @@ Read the [dispatch handoff](2026-12-03-0026-t3-dmx-engine--lead-to-codex.md), [s
 ## Scope
 - **In:** Patch validation and overlap rejection; capability controls; RGB picker and emitter controls; manual-state look snapshots and fades; smoothed routes; capped beat flash/chase; palette follow; fog and strobe safety; pyserial dependency.
 - **Out:** Persistence, HTTP, UI, output transport changes beyond the stale-frame watchdog, deployment and hardware verification.
-- **Files owned:** visualz/dmx/engine.py, visualz/dmx/safety.py, tests/dmx/test_dmx_engine.py, tests/dmx/test_safety.py, the pyserial dependency line in pyproject.toml, visualz/dmx/output.py and tests/dmx/test_output.py (watchdog only, authorized in review r1), and the two 0026-t3 handoffs.
-- **Do not touch:** Other profiles, fixtures, schema, server, web, or ledger. Output changes are limited to the watchdog.
+- **Files owned:** visualz/dmx/engine.py, visualz/dmx/safety.py, tests/dmx/test_dmx_engine.py, tests/dmx/test_safety.py, the pyserial dependency line in pyproject.toml, visualz/dmx/output.py and tests/dmx/test_output.py (watchdog, hard expiry and reconnect invalidation, authorized in reviews r1/r2), and the two 0026-t3 handoffs.
+- **Do not touch:** Other profiles, fixtures, schema, server, web, or ledger. Output changes are limited to watchdog, hard expiry and reconnect invalidation.
 
 ## Acceptance criteria
 - [x] Tests use all six shipped profiles, including exact F6 colours, F3 coarse/fine pan/tilt, F1 program selection and F2 fog.
@@ -28,7 +28,7 @@ Read the [dispatch handoff](2026-12-03-0026-t3-dmx-engine--lead-to-codex.md), [s
 - [x] Fog remains zero through raw, group, look, route, chase and palette paths. Fire, maximum duration, cooldown, release, disconnect and restart are tested.
 - [x] Built-in strobes default to locked; qualified safe intervals and raw attempts on mixed dimmer/strobe ranges are tested.
 - [x] Generated flash timing, blackout and intensity-only grand master are tested.
-- [x] Six fixtures with four routes average 272.0 μs per tick on this host (2,000 ticks).
+- [x] Six fixtures with four routes average 308.0 μs per tick on this host (2,000 ticks).
 - [x] Exact verification passes after cleanup.
 
 ## Verify with
@@ -54,14 +54,14 @@ Lead acknowledges through the ledger.
 ## Return
 - **Outcome:** done
 - **PR:** https://github.com/pepperhorn/visualz/pull/37
-- **Commits:** bd5b1e4 acknowledges dispatch; 939d896 contains the initial implementation. Review r1 fixes follow 8ddc67d on this branch.
+- **Commits:** bd5b1e4 acknowledges dispatch; 939d896 contains the initial implementation; fe97deb contains r1 fixes. Review r2 fixes follow fe97deb on this branch.
 - **What changed:** Added Engine, Patch, Route and Look models and the final Safety layer. Added engine and safety tests, the pyserial dependency, and a sender-side stale-frame watchdog.
 - **Verification output:**
   ```text
   All checks passed!
-  ====================== 575 passed, 191 skipped in 34.27s =======================
-  6 fixtures / 4 routes: 272.0 us per tick
-  1 passed in 0.62s
+  ====================== 587 passed, 191 skipped in 35.99s =======================
+  6 fixtures / 4 routes: 308.0 us per tick
+  1 passed in 0.67s
   ```
   This is the full command after deslop; the PR body includes the same output.
 - **Decisions made:**
@@ -71,9 +71,9 @@ Lead acknowledges through the ledger.
   - Looks snapshot manual control state. Routes and palette follow are live overlays. Precedence is manual/look, palette, routes in insertion order, then safety.
   - Fades interpolate only within the same continuous capability range; slots and transitions across mixed ranges snap to avoid passing through unrelated functions.
   - One global timing gate admits each beat event for all flash/chase routes together. Flash duration is at most half the cap period. Continuous beat routes are rejected to prevent bypassing that gate.
-  - Fire requests use the same monotonic clock as ticks. Repeated holds cannot extend the deadline. Holds require a nonempty client id; timed bursts may be unowned. Disconnect releases only requests owned by that client. After expiry or release, a new fire is blocked until tick returns an off frame; cooldown starts at that frame.
+  - Fire requests use the same monotonic clock as ticks. Repeated holds cannot extend the deadline. Holds require a nonempty client id; timed bursts may be unowned. Disconnect releases only requests owned by that client. After expiry or release, a new fire is blocked until tick returns an off frame; cooldown starts at that valid-clock frame and has a one-second floor.
 - **Out-of-scope issues found:** The assigned test basename collided with tests/render/test_engine.py; resolved by the approved rename.
-- **Follow-ups:** T4/T5 must publish every tick result, including zero frames on errors, with DMXOutput.set_frame(). Keep refreshing even unchanged looks. Default stale timeout is 0.5 s; the sender replaces stale frames on its next send and resumes only after a new set_frame call. A stopped process or blocked sender still depends on dongle behavior. Hardware qualification and calibration remain T6.
+- **Follow-ups:** T4/T5 must publish every tick result, including zero frames on errors, with DMXOutput.set_frame(frame, expires_at=engine.frame_expires_at). Both engine and sender clocks must use time.monotonic seconds. Keep refreshing even unchanged looks. Default stale timeout is 0.5 s; the sender replaces stale frames on its next send and resumes only after a new set_frame call. A fog-on frame carries the earliest active fire deadline, which the sender enforces independently of freshness. Reconnect discards cached frames until set_frame is called again. A stopped process or blocked sender still depends on dongle behavior. Hardware qualification and calibration remain T6.
 - **For GBrain (lead to promote):** Keep pytest test basenames unique in non-package test directories. This affected both DMX profile and engine tasks.
 - **Deslop:** Removed duplicate clock validation in the initial implementation. For r1, reflowed the safety contract and removed obsolete maximum/cooldown descriptions from this handoff. Reviewed all changed code and prose; full verification was rerun after cleanup.
 
@@ -85,8 +85,28 @@ Read [review r1](https://github.com/pepperhorn/visualz/pull/37#pullrequestreview
 - Added `DMXOutput(stale_timeout=0.5)`. Stale frames become all zeros until refreshed. Tests exercise both Pro and Open DMX senders with a stalled producer and subsequent refresh; the existing default-timeout sender test also checks zero output after a 0.65 s stall.
 - Fog rearm waits for a returned off frame; cooldown starts then. Missed-tick tests cover deadline expiry and disconnect without intervening frames. The engine's emission boundary is its returned frame; callers must publish every result to the sender.
 - Unowned holds raise ValueError. Timed bursts can be unowned and remain bounded.
-- `Safety.unlock_strobe(fixture_id, channel_key, (low, high))` stores a measured safe interval in coarse DMX bytes. Passing None relocks the channel. Qualification must fit the selected capability range, so other ranges stay locked. Fast-to-slow F1/F5 tests check lower-bound clamping as well as ascending F3/F6 upper bounds. Zero remains the startup/off fallback for profiles with no documented off range.
+- `Safety.unlock_strobe(fixture_id, channel_key, (low, high))` stores a measured safe interval in coarse DMX bytes. Passing None relocks the channel. Qualification must fit the selected capability range, so other ranges stay locked. Review r2 additionally keeps modes without any declared static/off state dark until qualified, and disallows partial calibration of F6 Programs with its companion speed channel. Fast-to-slow F1/F5 tests check lower-bound clamping as well as ascending F3/F6 upper bounds. Zero remains the strobe startup/off fallback where the manual gives no off range; autonomous modes with no static/off range require qualification before any fixture channel can light.
 - `Safety.unlock_programs` takes the same arguments and independently qualifies an autonomous program interval. Unqualified Effect/sound-controlled capabilities are locked through manual, raw, look, route, chase and flash paths. Selecting a program at a capped chase rate does not qualify its emitted flash rate.
 - Picker and palette updates skip fixtures without all RGB emitters. Explicit zero on an emitter with a NoFunction range selects that off range, including F1 White/UV.
 
-All changes remain within the expanded owned files. No hardware was driven. Review r1 is addressed; an independent review of the pushed head is still required.
+All changes remain within the expanded owned files. No hardware was driven. Review r1 is addressed. Review r2 resolution follows; an independent review of the pushed head is still required.
+
+## Review r2 resolution
+
+Read [review r2](https://github.com/pepperhorn/visualz/pull/37#pullrequestreview-6161633870) and the lead's “Review r2 decisions” at main commit 44486f8. No merge or rebase of main was performed. File scope remains the expanded T3 scope.
+
+- `DMXOutput.set_frame(frame, expires_at=None)` accepts a finite monotonic hard deadline. At and after that deadline the sender substitutes zeros until a new frame arrives. `Engine.frame_expires_at` describes the latest returned frame; it is the earliest deadline of any nonzero fog channel, or None when there is no fog. Invalid deadlines are rejected at publication.
+- T5 wiring must be sequential on the engine owner thread:
+  ```python
+  frame = engine.tick(time.monotonic(), audio, palette)
+  output.set_frame(frame, expires_at=engine.frame_expires_at)
+  ```
+  Fire/release calls must use the same monotonic clock. Publish every tick result, including errors and blackout. The sender checks the deadline before each scheduled send; physical output changes at sender cadence, subject to serial I/O and dongle behavior.
+- Configured cooldowns below one second are raised to one second. Invalid-clock ticks cancel fog and return zero, but leave the off-boundary pending; only a later valid-clock frame can start cooldown. The fake-Pro regression queues off and rearm attempts between sends, proves the off state reaches the transport, republishes just before the fire deadline, then stalls the producer and checks independent expiry.
+- A successful reconnect clears cached data and deadlines under the publication lock. The new port receives zero frames until a subsequent set_frame. The short-retry regression keeps the cached frame inside its freshness window and proves no replay.
+- F5 six-channel Auto has no declared static/off state, so the entire fixture remains zero until its active program range is qualified. A lit-look test checks the full frame and relock. The same rule keeps F4 dark while Programs is in its undocumented raw 0..10 range; selecting a documented qualified program enables output. F5's static three-channel RGB mode remains usable without program qualification.
+- F6 Programs remains locked in the eleven-channel mode even after unlock_programs, because a single-channel interval cannot qualify its companion Program speed. Raw routes changing speed and loaded fast looks cannot bypass the lock. Companion qualification is deferred; there is no partial calibration.
+- The known F1 Effect selection capabilities are static emitter selectors, as documented by the shipped chart. They retain normal slot behavior; Derby-only emits byte 111 while the separate Sound program remains locked. Unknown Effect capabilities remain conservative autonomous programs.
+- Deslop simplified the earliest-deadline assignment and added precise helper types. The full verify block was rerun after cleanup; latest output is above and in the PR body.
+
+No hardware was driven. Review r2 is addressed; the lead should arrange a fresh exact-head review.

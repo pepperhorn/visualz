@@ -42,7 +42,10 @@ def test_six_profiles_exact_controls(profiles):
     engine.set_control('f3', 'intensity', 1)
     engine.safety.unlock_programs('f1', 'Programs', (201, 255))
     engine.set_control('f1', 'program', 1, channel='Programs')
+    engine.safety.unlock_programs('f4', 'Programs', (11, 200))
+    engine.set_control('f4', 'program', 0, channel='Programs')
     engine.set_control('f4', 'colour', 1, channel='Amber')
+    engine.safety.unlock_programs('f5', 'Auto', (0, 255))
     engine.set_colour('f5', (10, 20, 30))
     engine.set_colour('f2', (100, 150, 200))
     frame = engine.tick(0)
@@ -55,21 +58,21 @@ def test_six_profiles_exact_controls(profiles):
 
 
 def test_groups_looks_fades_and_slots(profiles):
-    engine = Engine([fixture(profiles, 6), fixture(profiles, 5, 30)])
+    engine = Engine([fixture(profiles, 6), fixture(profiles, 5, 30), fixture(profiles, 1, 60)])
+    engine.safety.unlock_programs('f5', 'Auto', (0, 255))
     engine.set_group('wash', ['f6', 'f5'])
     engine.set_colour('wash', (0, 0, 0))
     engine.set_control('wash', 'intensity', 0)
     engine.snapshot('dark')
     engine.set_colour('wash', (255, 128, 64))
     engine.set_control('wash', 'intensity', 1)
-    engine.safety.unlock_programs('f6', 'Programs', (40, 49))
-    engine.set_control('f6', 'program', 3)
+    engine.set_control('f1', 'program', 3, channel='Effect selection')
     engine.snapshot('bright')
     engine.recall('dark', now=0)
     engine.recall('bright', now=0, fade=2)
     frame = engine.tick(1)
     assert frame[:4] == bytes([128, 128, 64, 32])
-    assert frame[8] == 40  # slot snaps immediately
+    assert frame[62] == 111  # static Derby slot snaps immediately
     assert frame[29] == 128
     assert engine.tick(2)[0] == 255
     # Recalling another look halfway through starts at the current fade value.
@@ -145,12 +148,11 @@ def test_invalid_routes(kwargs):
 
 
 def test_routes_map_full_raw_and_slot_domains(profiles):
-    engine = Engine([fixture(profiles, 6)])
-    engine.safety.unlock_programs('f6', 'Programs', (140, 255))
-    engine.add_route(Route('f6', 'level', kind='program', channel='Programs'))
+    engine = Engine([fixture(profiles, 6), fixture(profiles, 1, 30)])
+    engine.add_route(Route('f1', 'level', kind='program', channel='Effect selection'))
     engine.add_route(Route('f6', 'bass', kind='raw', channel='White'))
     frame = engine.tick(0, {'level': 1, 'bass': 0.5})
-    assert frame[8] == 140  # final Sound slot, not just slot one
+    assert frame[32] == 222  # final static selector slot, not just slot one
     assert frame[4] == 128
 
 

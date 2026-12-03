@@ -271,15 +271,24 @@ class Engine:
     def disconnect(self, client: str, *, now: float) -> None:
         self.safety.disconnect(client, now)
 
+    @property
+    def frame_expires_at(self) -> float | None:
+        """Pass this deadline with the latest tick result to DMXOutput.set_frame."""
+        return self.safety.frame_expires_at
+
     def tick(self, now: float, audio: Mapping[str, float] | None = None,
              palette: Sequence[Sequence[float]] = ()) -> bytes:
         """Return a frame on every call, including invalid input or evaluation failure.
 
-        Publish it immediately to DMXOutput; its stale-frame watchdog covers
-        missed calls. last_error exposes failures without retaining hazard output.
+        Publish it immediately with set_frame(frame, expires_at=frame_expires_at).
+        Both clocks must use time.monotonic seconds. The sender enforces the fog
+        deadline and its freshness watchdog independently of missed calls.
+        last_error exposes failures without retaining hazard output.
         """
+        clock_valid = False
         try:
             self.safety.prepare(now)
+            clock_valid = True
             if self.safety.blackout:
                 self.last_error = None
                 return self.safety.zero_frame()
@@ -288,7 +297,7 @@ class Engine:
             return frame
         except Exception as exc:
             self.last_error = f'{type(exc).__name__}: {exc}'
-            return self.safety.zero_frame()
+            return self.safety.zero_frame(credit_cooldown=clock_valid)
 
     def _evaluate(self, now: float, audio: Mapping[str, float] | None = None,
              palette: Sequence[Sequence[float]] = ()) -> bytes:

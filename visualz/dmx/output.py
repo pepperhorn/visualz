@@ -122,6 +122,9 @@ class DMXOutput:
     errors, and last_error. Reconnect retries the same stable device path.
     A stale frame is replaced with zeros after stale_timeout seconds (default
     0.5); the producer must keep calling set_frame even for an unchanged look.
+    expires_at is an optional hard deadline in the same time.monotonic clock;
+    the sender sends zeros at and after it until another frame is published.
+    Reconnection discards cached frames and requires a new set_frame call.
     All serial I/O belongs to the worker; callers only swap an immutable buffer.
     """
 
@@ -145,6 +148,8 @@ class DMXOutput:
             raise ValueError("stale_timeout must be positive and finite")
         self._stale_timeout = stale_timeout
         self._updated = -math.inf
+        self._expires_at = None
+        self._has_connected = False
         self._port = port
         self._protocol = protocol
         self._interval = 1 / fps
@@ -160,10 +165,13 @@ class DMXOutput:
         self._thread = threading.Thread(target=self._run, name="visualz-dmx", daemon=True)
         self._thread.start()
 
-    def set_frame(self, frame: bytes) -> None:
+    def set_frame(self, frame: bytes, expires_at: float | None = None) -> None:
         if not isinstance(frame, bytes) or len(frame) != SLOTS:
             raise ValueError("DMX frame must be exactly 512 bytes, without start code")
+        if expires_at is not None and not math.isfinite(expires_at):
+            raise ValueError("expires_at must be a finite monotonic deadline")
         with self._lock:
+            self._expires_at = expires_at
             self._frame = frame
             self._updated = time.monotonic()
 
@@ -204,6 +212,11 @@ class DMXOutput:
             port.close()
             raise
         with self._lock:
+            if self._has_connected:
+                self._frame = ZERO_FRAME
+                self._updated = -math.inf
+                self._expires_at = None
+            self._has_connected = True
             self._state.update(connected=True, protocol=protocol, last_error=None)
         return backend
 
@@ -224,8 +237,10 @@ class DMXOutput:
                         backend = self._connect()
                         deadline = time.monotonic()
                     with self._lock:
-                        stale = time.monotonic() - self._updated >= self._stale_timeout
-                        frame = ZERO_FRAME if first_frame or stale else self._frame
+                        now = time.monotonic()
+                        stale = now - self._updated >= self._stale_timeout
+                        expired = self._expires_at is not None and now >= self._expires_at
+                        frame = ZERO_FRAME if first_frame or stale or expired else self._frame
                     backend.send_frame(frame)
                     first_frame = False
                     now = time.monotonic()

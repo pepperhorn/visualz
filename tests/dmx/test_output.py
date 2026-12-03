@@ -375,3 +375,78 @@ def test_stale_frame_watchdog_and_refresh(protocol):
 def test_stale_frame_timeout_validation(timeout):
     with pytest.raises(ValueError, match='stale_timeout'):
         DMXOutput(stale_timeout=timeout)
+
+
+def test_fog_off_rearm_and_hard_expiry_across_stalled_producer():
+    from visualz.dmx.engine import Engine, Patch
+    from visualz.dmx.profiles import load_builtin_profiles
+    from visualz.dmx.safety import SafetySettings
+
+    profile = load_builtin_profiles()['f2-beamz-rage1500']
+    engine = Engine([Patch('fog', profile, '6ch', 1)], settings=SafetySettings(
+        smoke_max_burst=0.2, smoke_cooldown=0))
+    assert engine.safety.settings.smoke_cooldown == 1
+    serial = Serial()
+    output = DMXOutput(serial_factory=lambda **kwargs: serial, stale_timeout=2)
+
+    def publish(now):
+        frame = engine.tick(now)
+        output.set_frame(frame, expires_at=engine.frame_expires_at)
+        return frame
+
+    try:
+        wait_for(lambda: bool(serial.writes))
+        engine.fire('fog', now=time.monotonic(), client='phone')
+        publish(time.monotonic())
+        wait_for(lambda: serial.writes[-1][1][5] == 255)
+        now = time.monotonic()
+        engine.release('fog', now=now)
+        assert publish(now)[0] == 0
+        # Both publications can occur before a sender tick, but rearm cannot
+        # replace the off frame because the one-second floor is enforced.
+        assert not engine.fire('fog', now=now, client='phone')
+        assert publish(now)[0] == 0
+        wait_for(lambda: serial.writes[-1][1][5] == 0)
+        wait_for(lambda: time.monotonic() >= now + 1)
+        assert engine.fire('fog', now=time.monotonic(), client='phone')
+        publish(time.monotonic())
+        deadline = engine.frame_expires_at
+        wait_for(lambda: serial.writes[-1][1][5] == 255)
+        wait_for(lambda: time.monotonic() >= deadline - 0.02)
+        publish(time.monotonic())  # Freshness extends beyond the fire deadline.
+        wait_for(lambda: serial.writes[-1][1][5] == 0)
+        stamp, _ = serial.writes[-1]
+        assert deadline <= stamp <= deadline + 0.07
+        assert all(data[5] == 0 for stamp, data in serial.writes if stamp >= deadline)
+    finally:
+        output.close()
+
+
+def test_reconnect_never_replays_fresh_cached_frame():
+    first, second = Serial(), Serial()
+    ports = iter([first, second])
+    output = DMXOutput(serial_factory=lambda **kwargs: next(ports),
+                       reconnect_interval=0.01, stale_timeout=2)
+    frame = bytes([255]) + bytes(511)
+    try:
+        wait_for(lambda: bool(first.writes))
+        output.set_frame(frame)
+        wait_for(lambda: first.writes[-1][1][5:-1] == frame)
+        first.unplugged = True
+        wait_for(lambda: len(second.writes) >= 3)
+        assert all(data[5:-1] == bytes(512) for _, data in second.writes)
+        output.set_frame(frame)
+        wait_for(lambda: second.writes[-1][1][5:-1] == frame)
+    finally:
+        output.close()
+
+
+@pytest.mark.parametrize('deadline', [float('nan'), float('inf')])
+def test_frame_deadline_must_be_finite(deadline):
+    serial = Serial()
+    output = DMXOutput(serial_factory=lambda **kwargs: serial)
+    try:
+        with pytest.raises(ValueError, match='expires_at'):
+            output.set_frame(bytes(512), expires_at=deadline)
+    finally:
+        output.close()

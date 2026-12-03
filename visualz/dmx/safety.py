@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import math
 from typing import Iterable, Protocol
 
-from .profiles import Channel, Mode
+from .profiles import Capability, Channel, Mode, Profile
 
 
 def bounded(value: float, low: float, high: float) -> float:
@@ -47,6 +47,7 @@ class PatchedFixture(Protocol):
     fixture_id: str
     start_address: int
     mode: Mode
+    profile: Profile
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,7 @@ class SafetySettings:
             if not math.isfinite(value) or value <= 0:
                 raise ValueError('cap and maximum burst must be positive and finite')
         bounded(self.smoke_cooldown, 0, float('inf'))
+        object.__setattr__(self, 'smoke_cooldown', max(1.0, self.smoke_cooldown))
 
 
 @dataclass
@@ -89,6 +91,7 @@ class Safety:
         self._ready: dict[str, float] = {}
         self._last_flash = -math.inf
         self._now = -math.inf
+        self.frame_expires_at: float | None = None
 
     @staticmethod
     def _qualify(registry: dict[tuple[str, str], tuple[int, int]],
@@ -168,21 +171,82 @@ class Safety:
             self._awaiting_off.remove(fixture_id)
             self._ready[fixture_id] = now + self.settings.smoke_cooldown
 
-    def zero_frame(self) -> bytes:
+    def zero_frame(self, *, credit_cooldown: bool = True) -> bytes:
         """Cancel active fog and record the returned off boundary, even on error."""
         self._awaiting_off.update(self._fires)
         self._fires.clear()
-        for fixture_id in tuple(self._awaiting_off):
-            self._off_emitted(fixture_id, self._now)
+        self.frame_expires_at = None
+        if credit_cooldown:
+            for fixture_id in tuple(self._awaiting_off):
+                self._off_emitted(fixture_id, self._now)
         return bytes(512)
+
+    @staticmethod
+    def _autonomous(patch: PatchedFixture, channel: Channel, cap: Capability) -> bool:
+        # The shipped Magic1 chart explicitly describes these as static emitter
+        # selectors. Unknown Effect capabilities remain locked conservatively.
+        static_selector = (patch.profile.name == 'BeamZ Magic1 UV Derby Strobe'
+                           and channel.key == 'Effect selection'
+                           and cap.parameters.get('effectName') in {
+                               'All', 'UV', 'White', 'Derby', 'UV + White',
+                               'UV + Derby', 'White + Derby'})
+        return not static_selector and (cap.kind == 'program'
+                                       or bool(cap.parameters.get('soundControlled')))
+
+    def _program_interval(self, patch: PatchedFixture, channel: Channel) -> tuple[int, int] | None:
+        # The PAR chart couples Programs to Program speed. A single-channel
+        # calibration cannot qualify that combination, including later changes.
+        if (patch.profile.name == 'Event Lighting Lite PAR12X12L'
+                and channel.key == 'Programs'
+                and any(ch.key == 'Program speed' for ch in patch.mode.channels)):
+            return None
+        return self._program_ranges.get((patch.fixture_id, channel.key))
+
+    @staticmethod
+    def _qualified(channel: Channel, cap: Capability, interval: tuple[int, int] | None,
+                   value: int) -> int | None:
+        if interval is None:
+            return None
+        shift = 8 * len(channel.fine_offsets)
+        low = interval[0] << shift
+        high = ((interval[1] + 1) << shift) - 1
+        lo, hi = capability_range(channel, cap.dmx_range)
+        if not lo <= low <= high <= hi:
+            return None
+        return max(low, min(value, high))
+
+    def _requires_dark(self, patch: PatchedFixture, frame: bytearray) -> bool:
+        for channel in patch.mode.channels:
+            autonomous = [cap for cap in channel.capabilities if self._autonomous(patch, channel, cap)]
+            if not autonomous:
+                continue
+            static = any(cap.type == 'NoFunction'
+                         or cap.kind in {'intensity', 'colour', 'wheel', 'macro', 'pan', 'tilt'}
+                         or (cap.kind == 'program'
+                         and not self._autonomous(patch, channel, cap))
+                         for cap in channel.capabilities)
+            if static:
+                continue
+            value = read_value(frame, patch.start_address - 1, channel)
+            interval = self._program_interval(patch, channel)
+            if not any(self._qualified(channel, cap, interval, value) is not None
+                       and capability_range(channel, cap.dmx_range)[0] <= value
+                       <= capability_range(channel, cap.dmx_range)[1] for cap in autonomous):
+                return True
+        return False
 
     def apply(self, frame: bytearray, patches: Iterable[PatchedFixture], now: float) -> bytes:
         self.prepare(now)
         if self.blackout:
             return self.zero_frame()
         master = bounded(self.grand_master, 0, 1)
+        self.frame_expires_at = None
         for patch in patches:
             base = patch.start_address - 1
+            if self._requires_dark(patch, frame):
+                frame[base:base + patch.mode.channel_count] = bytes(patch.mode.channel_count)
+                self._off_emitted(patch.fixture_id, now)
+                continue
             for channel in patch.mode.channels:
                 value = read_value(frame, base, channel)
                 if channel.hazard == 'fog':
@@ -190,31 +254,26 @@ class Safety:
                     value = 0 if fire is None else round(fire.value / 255 * maximum(channel))
                     if value == 0:
                         self._off_emitted(patch.fixture_id, now)
+                    else:
+                        if self.frame_expires_at is None or fire.until < self.frame_expires_at:
+                            self.frame_expires_at = fire.until
                 else:
                     for cap in channel.capabilities:
                         lo, hi = capability_range(channel, cap.dmx_range)
                         if not lo <= value <= hi:
                             continue
                         effect = cap.parameters.get('shutterEffect')
-                        registry = None
+                        guarded = False
+                        interval = None
                         if cap.kind == 'strobe' and effect not in ('Open', 'Closed'):
-                            registry = self._strobe_ranges
-                        elif cap.kind == 'program' or cap.parameters.get('soundControlled'):
-                            registry = self._program_ranges
-                        # Preserve the zero startup/off fallback where the manual
-                        # gives no explicit off range.
-                        if registry is not None and value != 0:
-                            interval = registry.get((patch.fixture_id, channel.key))
-                            if interval is not None:
-                                shift = 8 * len(channel.fine_offsets)
-                                low = interval[0] << shift
-                                high = ((interval[1] + 1) << shift) - 1
-                            # Qualification must fit the selected capability;
-                            # an interval on another range never unlocks this one.
-                            if interval is None or not lo <= low <= high <= hi:
-                                value = self._no_strobe(channel)
-                            else:
-                                value = max(low, min(value, high))
+                            guarded = True
+                            interval = self._strobe_ranges.get((patch.fixture_id, channel.key))
+                        elif self._autonomous(patch, channel, cap):
+                            guarded = True
+                            interval = self._program_interval(patch, channel)
+                        if guarded and (value != 0 or self._autonomous(patch, channel, cap)):
+                            qualified = self._qualified(channel, cap, interval, value)
+                            value = self._no_strobe(channel) if qualified is None else qualified
                         elif cap.kind == 'intensity':
                             value = 0 if master == 0 else round(lo + (value - lo) * master)
                         break
