@@ -20,7 +20,7 @@ SERIAL_ERRORS = (OSError, ValueError, termios.error)
 
 
 class Backend(Protocol):
-    def send_frame(self, frame: bytes) -> None: ...
+    def send_frame(self, frame: bytes, expires_at: float | None = None) -> None: ...
     def close(self) -> None: ...
 
 
@@ -28,7 +28,9 @@ def _packet(label, payload):
     return b"\x7e" + bytes([label]) + len(payload).to_bytes(2, "little") + payload + b"\xe7"
 
 
-def _write(port, payload):
+def _write(port, payload, *, expires_at=None, zero_payload=None):
+    if expires_at is not None and time.monotonic() >= expires_at:
+        payload = zero_payload
     if port.write(payload) != len(payload):
         raise OSError("incomplete DMX serial write")
 
@@ -41,8 +43,9 @@ class ProBackend:
         port.baudrate = 57600
         port.bytesize, port.parity, port.stopbits = 8, "N", 1
 
-    def send_frame(self, frame: bytes) -> None:
-        _write(self.port, _packet(6, b"\x00" + frame))
+    def send_frame(self, frame: bytes, expires_at: float | None = None) -> None:
+        _write(self.port, _packet(6, b"\x00" + frame), expires_at=expires_at,
+               zero_payload=_packet(6, b"\x00" + ZERO_FRAME))
 
     def close(self) -> None:
         self.port.close()
@@ -64,7 +67,7 @@ class OpenDMXBackend:
                 raise OSError("DMX serial output did not drain")
             time.sleep(0.001)
 
-    def send_frame(self, frame: bytes) -> None:
+    def send_frame(self, frame: bytes, expires_at: float | None = None) -> None:
         self._drain()
         self.port.break_condition = True
         try:
@@ -72,7 +75,8 @@ class OpenDMXBackend:
         finally:
             self.port.break_condition = False
         time.sleep(0.000012)  # Mark after break, at least 8 microseconds.
-        _write(self.port, b"\x00" + frame)
+        _write(self.port, b"\x00" + frame, expires_at=expires_at,
+               zero_payload=b"\x00" + ZERO_FRAME)
         self._drain()
 
     def close(self) -> None:
@@ -124,7 +128,9 @@ class DMXOutput:
     0.5); the producer must keep calling set_frame even for an unchanged look.
     expires_at is an optional hard deadline in the same time.monotonic clock;
     the sender sends zeros at and after it until another frame is published.
-    Reconnection discards cached frames and requires a new set_frame call.
+    Backends recheck that deadline immediately before starting a payload write,
+    after any queue drain, break, or wait. Reconnection discards cached frames
+    and requires a new set_frame call.
     All serial I/O belongs to the worker; callers only swap an immutable buffer.
     """
 
@@ -241,7 +247,9 @@ class DMXOutput:
                         stale = now - self._updated >= self._stale_timeout
                         expired = self._expires_at is not None and now >= self._expires_at
                         frame = ZERO_FRAME if first_frame or stale or expired else self._frame
-                    backend.send_frame(frame)
+                        expires_at = min(self._updated + self._stale_timeout,
+                                         self._expires_at if self._expires_at is not None else math.inf)
+                    backend.send_frame(frame, expires_at=expires_at)
                     first_frame = False
                     now = time.monotonic()
                     with self._lock:

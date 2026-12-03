@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import re
 from typing import Iterable, Protocol
 
 from .profiles import Capability, Channel, Mode, Profile
@@ -182,25 +183,56 @@ class Safety:
         return bytes(512)
 
     @staticmethod
-    def _autonomous(patch: PatchedFixture, channel: Channel, cap: Capability) -> bool:
+    def _words(text: str) -> set[str]:
+        return {word.removesuffix('s') for word in re.findall(r'[a-z0-9]+', text.casefold())}
+
+    @classmethod
+    def _companion_rate(cls, patch: PatchedFixture, channel: Channel, cap: Capability) -> bool:
+        owner = cls._words(channel.key + ' ' + str(cap.parameters.get('effectName', '')))
+        for other in patch.mode.channels:
+            if other.key == channel.key:
+                continue
+            for rate in other.capabilities:
+                if rate.type not in {'Speed', 'EffectSpeed'}:
+                    continue
+                name = cls._words(other.key) - {'speed', 'rate'}
+                references = cls._words(str(rate.parameters.get('comment', '')))
+                if owner & (name | references) or not (name | references):
+                    return True
+        return False
+
+    @classmethod
+    def _autonomous(cls, patch: PatchedFixture, channel: Channel, cap: Capability) -> bool:
         # The shipped Magic1 chart explicitly describes these as static emitter
         # selectors. Unknown Effect capabilities remain locked conservatively.
         static_selector = (patch.profile.name == 'BeamZ Magic1 UV Derby Strobe'
                            and channel.key == 'Effect selection'
                            and cap.parameters.get('effectName') in {
                                'All', 'UV', 'White', 'Derby', 'UV + White',
-                               'UV + Derby', 'White + Derby'})
-        return not static_selector and (cap.kind == 'program'
-                                       or bool(cap.parameters.get('soundControlled')))
+                               'UV + Derby', 'White + Derby'}
+                           and not cap.parameters.get('soundControlled'))
+        return not static_selector and (
+            cap.kind == 'program' or bool(cap.parameters.get('soundControlled'))
+            or (cap.kind == 'macro' and cls._companion_rate(patch, channel, cap)))
 
-    def _program_interval(self, patch: PatchedFixture, channel: Channel) -> tuple[int, int] | None:
-        # The PAR chart couples Programs to Program speed. A single-channel
-        # calibration cannot qualify that combination, including later changes.
-        if (patch.profile.name == 'Event Lighting Lite PAR12X12L'
-                and channel.key == 'Programs'
-                and any(ch.key == 'Program speed' for ch in patch.mode.channels)):
+    def _program_interval(self, patch: PatchedFixture, channel: Channel,
+                          cap: Capability) -> tuple[int, int] | None:
+        if self._companion_rate(patch, channel, cap):
             return None
         return self._program_ranges.get((patch.fixture_id, channel.key))
+
+    @classmethod
+    def _safe_fallback(cls, patch: PatchedFixture, channel: Channel) -> int | None:
+        static = [cap for cap in channel.capabilities
+                  if not cls._autonomous(patch, channel, cap)
+                  and (cap.type == 'NoFunction'
+                       or cap.parameters.get('shutterEffect') in {'Closed', 'Open'}
+                       or cap.kind in {'intensity', 'colour', 'wheel', 'macro', 'pan', 'tilt', 'program'})]
+        off = next((cap for cap in static if cap.type == 'NoFunction'
+                    or cap.parameters.get('shutterEffect') == 'Closed'), None)
+        if off is not None:
+            return capability_range(channel, off.dmx_range)[0]
+        return capability_range(channel, static[0].dmx_range)[0] if static else None
 
     @staticmethod
     def _qualified(channel: Channel, cap: Capability, interval: tuple[int, int] | None,
@@ -218,19 +250,11 @@ class Safety:
     def _requires_dark(self, patch: PatchedFixture, frame: bytearray) -> bool:
         for channel in patch.mode.channels:
             autonomous = [cap for cap in channel.capabilities if self._autonomous(patch, channel, cap)]
-            if not autonomous:
-                continue
-            static = any(cap.type == 'NoFunction'
-                         or cap.kind in {'intensity', 'colour', 'wheel', 'macro', 'pan', 'tilt'}
-                         or (cap.kind == 'program'
-                         and not self._autonomous(patch, channel, cap))
-                         for cap in channel.capabilities)
-            if static:
+            if not autonomous or self._safe_fallback(patch, channel) is not None:
                 continue
             value = read_value(frame, patch.start_address - 1, channel)
-            interval = self._program_interval(patch, channel)
-            if not any(self._qualified(channel, cap, interval, value) is not None
-                       and capability_range(channel, cap.dmx_range)[0] <= value
+            if not any(self._qualified(channel, cap, self._program_interval(patch, channel, cap), value)
+                       is not None and capability_range(channel, cap.dmx_range)[0] <= value
                        <= capability_range(channel, cap.dmx_range)[1] for cap in autonomous):
                 return True
         return False
@@ -239,14 +263,15 @@ class Safety:
         self.prepare(now)
         if self.blackout:
             return self.zero_frame()
+        patches = tuple(patches)
         master = bounded(self.grand_master, 0, 1)
-        self.frame_expires_at = None
         for patch in patches:
             base = patch.start_address - 1
             if self._requires_dark(patch, frame):
                 frame[base:base + patch.mode.channel_count] = bytes(patch.mode.channel_count)
                 self._off_emitted(patch.fixture_id, now)
                 continue
+            dark = False
             for channel in patch.mode.channels:
                 value = read_value(frame, base, channel)
                 if channel.hazard == 'fog':
@@ -254,9 +279,6 @@ class Safety:
                     value = 0 if fire is None else round(fire.value / 255 * maximum(channel))
                     if value == 0:
                         self._off_emitted(patch.fixture_id, now)
-                    else:
-                        if self.frame_expires_at is None or fire.until < self.frame_expires_at:
-                            self.frame_expires_at = fire.until
                 else:
                     for cap in channel.capabilities:
                         lo, hi = capability_range(channel, cap.dmx_range)
@@ -270,21 +292,30 @@ class Safety:
                             interval = self._strobe_ranges.get((patch.fixture_id, channel.key))
                         elif self._autonomous(patch, channel, cap):
                             guarded = True
-                            interval = self._program_interval(patch, channel)
+                            interval = self._program_interval(patch, channel, cap)
                         if guarded and (value != 0 or self._autonomous(patch, channel, cap)):
                             qualified = self._qualified(channel, cap, interval, value)
-                            value = self._no_strobe(channel) if qualified is None else qualified
+                            if qualified is None:
+                                fallback = self._safe_fallback(patch, channel)
+                                if fallback is None:
+                                    frame[base:base + patch.mode.channel_count] = bytes(patch.mode.channel_count)
+                                    dark = True
+                                    break
+                                value = fallback
+                            else:
+                                value = qualified
                         elif cap.kind == 'intensity':
                             value = 0 if master == 0 else round(lo + (value - lo) * master)
                         break
+                if dark:
+                    break
                 write_value(frame, base, channel, value)
+        # Compute the deadline from the final frame, including fixture-wide locks.
+        self.frame_expires_at = None
+        for patch in patches:
+            for channel in patch.mode.channels:
+                if channel.hazard == 'fog' and read_value(frame, patch.start_address - 1, channel):
+                    until = self._fires[patch.fixture_id].until
+                    if self.frame_expires_at is None or until < self.frame_expires_at:
+                        self.frame_expires_at = until
         return bytes(frame)
-
-    @staticmethod
-    def _no_strobe(channel: Channel) -> int:
-        for cap in channel.capabilities:
-            if cap.type == 'NoFunction' or cap.parameters.get('shutterEffect') == 'Closed':
-                return capability_range(channel, cap.dmx_range)[0]
-        # Some manuals document no off range. Zero is the conservative fallback;
-        # no DMX-to-Hz calibration is inferred from their ranges.
-        return 0

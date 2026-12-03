@@ -345,3 +345,55 @@ def test_undocumented_raw_program_values_do_not_establish_static_state():
     frame = engine.tick(1)
     assert frame[3] == 255
     assert frame[7] == 11
+
+
+def test_imported_static_fallback_never_selects_auto():
+    from visualz.dmx.profiles import load_profile
+
+    profile = load_profile({'name': 'Mixed static mode', 'availableChannels': {
+        'Dimmer': {'capability': {'type': 'Intensity'}},
+        'Mode': {'capabilities': [
+            {'type': 'Effect', 'effectName': 'Auto', 'dmxRange': [0, 127]},
+            {'type': 'ColorPreset', 'dmxRange': [128, 255]}]}},
+        'modes': [{'name': '2ch', 'channels': ['Dimmer', 'Mode']}]})
+    engine = Engine([Patch('mixed', profile, '2ch', 1)])
+    engine.set_control('mixed', 'intensity', 1)
+    assert engine.tick(0)[:2] == bytes([255, 128])
+    engine.set_control('mixed', 'raw', 127, channel='Mode')
+    assert engine.tick(1)[:2] == bytes([255, 128])
+    engine.set_control('mixed', 'macro', 0, channel='Mode')
+    assert engine.tick(2)[:2] == bytes([255, 128])
+    engine.safety.unlock_programs('mixed', 'Mode', (0, 127))
+    engine.set_control('mixed', 'raw', 0, channel='Mode')
+    assert engine.tick(3)[:2] == bytes([255, 0])
+    engine.safety.unlock_programs('mixed', 'Mode', None)
+    assert engine.tick(4)[:2] == bytes([255, 128])
+
+
+def test_f3_colour_jump_companion_speed_cannot_be_partially_qualified(engine):
+    engine.safety.unlock_programs('f3', 'Macro', (232, 255))
+    engine.set_control('f3', 'program', 0, channel='Macro')
+    engine.set_control('f3', 'intensity', 1)
+    assert engine.tick(0)[30:32] == bytes([0, 0])
+    engine.add_route(Route('f3', 'level', kind='raw', channel='Jump speed'))
+    assert engine.tick(1, {'level': 1})[30:32] == bytes([0, 255])
+    # Its static colour preset remains available at any speed value.
+    engine.set_control('f3', 'macro', 0, channel='Macro')
+    assert engine.tick(2, {'level': 1})[30:32] == bytes([8, 255])
+
+
+@pytest.mark.parametrize('type_', ['Effect', 'ColorPreset'])
+def test_imported_companion_pair_comes_from_channel_metadata(type_):
+    from visualz.dmx.profiles import load_profile
+
+    profile = load_profile({'name': 'Imported animation', 'availableChannels': {
+        'Mode': {'capabilities': [
+            {'type': 'NoFunction', 'dmxRange': [0, 9]},
+            {'type': type_, 'effectName': 'Rainbow cycle', 'dmxRange': [10, 255]}]},
+        'Cycle rate': {'capability': {'type': 'Speed'}}},
+        'modes': [{'name': '2ch', 'channels': ['Mode', 'Cycle rate']}]})
+    engine = Engine([Patch('animation', profile, '2ch', 1)])
+    engine.safety.unlock_programs('animation', 'Mode', (10, 255))
+    engine.set_control('animation', 'raw', 10, channel='Mode')
+    engine.add_route(Route('animation', 'level', kind='raw', channel='Cycle rate'))
+    assert engine.tick(0, {'level': 1})[:2] == bytes([0, 255])

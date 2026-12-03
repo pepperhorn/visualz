@@ -28,7 +28,7 @@ Read the [dispatch handoff](2026-12-03-0026-t3-dmx-engine--lead-to-codex.md), [s
 - [x] Fog remains zero through raw, group, look, route, chase and palette paths. Fire, maximum duration, cooldown, release, disconnect and restart are tested.
 - [x] Built-in strobes default to locked; qualified safe intervals and raw attempts on mixed dimmer/strobe ranges are tested.
 - [x] Generated flash timing, blackout and intensity-only grand master are tested.
-- [x] Six fixtures with four routes average 308.0 μs per tick on this host (2,000 ticks).
+- [x] Six fixtures with four routes average 486.9 μs per tick on this host (2,000 ticks).
 - [x] Exact verification passes after cleanup.
 
 ## Verify with
@@ -54,14 +54,14 @@ Lead acknowledges through the ledger.
 ## Return
 - **Outcome:** done
 - **PR:** https://github.com/pepperhorn/visualz/pull/37
-- **Commits:** bd5b1e4 acknowledges dispatch; 939d896 contains the initial implementation; fe97deb contains r1 fixes. Review r2 fixes follow fe97deb on this branch.
+- **Commits:** bd5b1e4 acknowledges dispatch; 939d896 contains the initial implementation; fe97deb contains r1 fixes. 7d331bc contains r2 fixes. Review r3 fixes follow 7d331bc on this branch.
 - **What changed:** Added Engine, Patch, Route and Look models and the final Safety layer. Added engine and safety tests, the pyserial dependency, and a sender-side stale-frame watchdog.
 - **Verification output:**
   ```text
   All checks passed!
-  ====================== 587 passed, 191 skipped in 35.99s =======================
-  6 fixtures / 4 routes: 308.0 us per tick
-  1 passed in 0.67s
+  ====================== 596 passed, 191 skipped in 37.10s =======================
+  6 fixtures / 4 routes: 486.9 us per tick
+  1 passed in 1.04s
   ```
   This is the full command after deslop; the PR body includes the same output.
 - **Decisions made:**
@@ -105,8 +105,24 @@ Read [review r2](https://github.com/pepperhorn/visualz/pull/37#pullrequestreview
 - Configured cooldowns below one second are raised to one second. Invalid-clock ticks cancel fog and return zero, but leave the off-boundary pending; only a later valid-clock frame can start cooldown. The fake-Pro regression queues off and rearm attempts between sends, proves the off state reaches the transport, republishes just before the fire deadline, then stalls the producer and checks independent expiry.
 - A successful reconnect clears cached data and deadlines under the publication lock. The new port receives zero frames until a subsequent set_frame. The short-retry regression keeps the cached frame inside its freshness window and proves no replay.
 - F5 six-channel Auto has no declared static/off state, so the entire fixture remains zero until its active program range is qualified. A lit-look test checks the full frame and relock. The same rule keeps F4 dark while Programs is in its undocumented raw 0..10 range; selecting a documented qualified program enables output. F5's static three-channel RGB mode remains usable without program qualification.
-- F6 Programs remains locked in the eleven-channel mode even after unlock_programs, because a single-channel interval cannot qualify its companion Program speed. Raw routes changing speed and loaded fast looks cannot bypass the lock. Companion qualification is deferred; there is no partial calibration.
+- F6 Programs remains locked in the eleven-channel mode even after unlock_programs, because a single-channel interval cannot qualify its companion Program speed. Raw routes changing speed and loaded fast looks cannot bypass the lock. Companion qualification is deferred; there is no partial calibration. Review r3 derives these dependencies from profile names and capability metadata rather than fixture-specific checks.
 - The known F1 Effect selection capabilities are static emitter selectors, as documented by the shipped chart. They retain normal slot behavior; Derby-only emits byte 111 while the separate Sound program remains locked. Unknown Effect capabilities remain conservative autonomous programs.
 - Deslop simplified the earliest-deadline assignment and added precise helper types. The full verify block was rerun after cleanup; latest output is above and in the PR body.
 
 No hardware was driven. Review r2 is addressed; the lead should arrange a fresh exact-head review.
+
+## Review r3 resolution
+
+Read [review r3](https://github.com/pepperhorn/visualz/pull/37#pullrequestreview-6161755884) in full. Its three adjacent findings apply the existing lead decisions; file scope is unchanged. R2 findings remain resolved.
+
+- Both backend send_frame methods accept the selected frame's expiry. The sender forwards the earlier of hard expiry and the publication freshness deadline. The shared serial-write helper rechecks immediately before port.write, after packet encoding and any Open DMX drain, break or mark wait. An expired payload becomes the protocol's all-zero frame. Fake-clock tests cross expiry during each Open wait and Pro packet encoding; a sender-level fake serial port also pauses across expiry during the break.
+- Lock fallback selection now uses a declared non-autonomous static range, preferring an explicit NoFunction or closed range. It never chooses Auto merely because Auto includes zero. The imported Dimmer + Mode regression checks full dimmer with Auto 0..127 and ColorPreset 128..255: the locked output is [255, 128], including after relock. Without a safe fallback the fixture stays dark. Deadlines are computed from the final frame after fixture-wide locks.
+- Companion-rate detection uses Speed/EffectSpeed channel capabilities, normalized channel/effect names and capability comments. It finds F6 Programs / Program speed and F3 Colour jump / Jump speed, and works on imported profiles with unrelated fixture identities. A generic unnamed speed control is treated conservatively as a dependency. Programs and dynamic macros with a companion rate channel stay locked despite single-channel qualification; static F3 colour presets remain available. Regressions cover raw speed routes and imported Effect and ColorPreset pairs.
+- Deslop removed a duplicate deadline reset and reflowed the transport contract. Full verification was rerun after cleanup; latest output is above and in the PR body.
+
+### Reviewer follow-ups for the lead
+
+- **T5:** Publish every tick and its matching frame_expires_at sequentially on the engine owner thread, using the same monotonic clock for fire, tick and output. Wire control-client disconnects to engine.disconnect(client, now=...) on that owner thread so owned holds release.
+- **T6:** Validate physical fixture darkness and measured flash rates, plus physical fog shutoff latency and dongle behavior during disconnect and process failure. The backend check prevents a new nonzero payload from starting after a checked deadline; it cannot retract bytes already handed to serial I/O or control a stopped sender. No hardware was driven in this task.
+
+Review r3 is addressed; a fresh exact-head review remains required.

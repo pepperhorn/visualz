@@ -450,3 +450,82 @@ def test_frame_deadline_must_be_finite(deadline):
             output.set_frame(bytes(512), expires_at=deadline)
     finally:
         output.close()
+
+
+@pytest.mark.parametrize('stage', ['drain', 'break', 'mark'])
+def test_open_rechecks_deadline_after_serial_waits(monkeypatch, stage):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+
+    class PausingSerial(Serial):
+        @property
+        def out_waiting(self):
+            if stage == 'drain' and not getattr(self, 'drained', False):
+                self.drained = True
+                return 1
+            return 0
+
+        @out_waiting.setter
+        def out_waiting(self, value):
+            pass
+
+        @Serial.break_condition.setter
+        def break_condition(self, value):
+            self.events.append(value)
+            if value and stage == 'break':
+                clock[0] += 0.2
+
+    def sleep(seconds):
+        clock[0] += 0.2 if stage == 'drain' or (stage == 'mark' and seconds == 0.000012) else seconds
+
+    monkeypatch.setattr('visualz.dmx.output.time', SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=sleep))
+    serial = PausingSerial()
+    OpenDMXBackend(serial).send_frame(bytes([255]) + bytes(511), expires_at=0.1)
+    assert clock[0] >= 0.1
+    assert serial.writes[0][1] == bytes(513)
+
+
+def test_pro_rechecks_deadline_after_packet_encoding(monkeypatch):
+    from types import SimpleNamespace
+    from visualz.dmx import output as module
+
+    clock = [0.0]
+    packet = module._packet
+
+    def stalled_packet(label, payload):
+        clock[0] += 0.2
+        return packet(label, payload)
+
+    monkeypatch.setattr(module, '_packet', stalled_packet)
+    monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    serial = Serial()
+    ProBackend(serial).send_frame(bytes([255]) + bytes(511), expires_at=0.1)
+    assert serial.writes[0][1][5:-1] == bytes(512)
+
+
+def test_sender_passes_deadline_through_open_break_stall():
+    class PausingSerial(Serial):
+        pause = False
+
+        @Serial.break_condition.setter
+        def break_condition(self, value):
+            self.events.append(value)
+            if value and self.pause:
+                self.pause = False
+                time.sleep(0.15)
+                self.paused = True
+
+    serial = PausingSerial()
+    output = DMXOutput(protocol='open', serial_factory=lambda **kwargs: serial, stale_timeout=2)
+    try:
+        wait_for(lambda: bool(serial.writes))
+        deadline = time.monotonic() + 0.1
+        serial.pause = True
+        output.set_frame(bytes([255]) + bytes(511), expires_at=deadline)
+        wait_for(lambda: getattr(serial, 'paused', False) and len(serial.writes) >= 2)
+        assert all(data[1:] == bytes(512) for _, data in serial.writes)
+        assert serial.writes[-1][0] >= deadline
+    finally:
+        output.close()
