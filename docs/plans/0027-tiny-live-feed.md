@@ -49,6 +49,13 @@ Build in layers. Each layer can be tested with a fake ffmpeg and fake V4L2:
   - Spec AC4 (library level) and the AC8 clamping and rate-limit tests.
 - **Notes:** the measured Tiny ranges are in the spec. Units for pan and tilt are 1/3600°.
 
+### T7: Recording pre-roll and take offset (added 2026-12-03, before T3)
+- **Depends on:** T1 (#43, #49) merged
+- **Route:** implement (default)
+- **Owns:** `visualz/capture/**`, `tests/capture/**` (new test files, plus existing ones only where the start behaviour changes)
+- **Why:** T3 stopped at AC5 (see `docs/handoffs/2026-12-03-0027-t3-camera-api--codex-to-lead.md` (on branch `orch/0027-t3-camera-api`, draft PR #50: `git fetch origin orch/0027-t3-camera-api && git show FETCH_HEAD:docs/handoffs/2026-12-03-0027-t3-camera-api--codex-to-lead.md`)). A recording waits for the next keyframe, so video can start seconds after the audio take. The human chose a pre-roll buffer.
+- **Acceptance:** spec AC5 (revised), service side. Recording starts from the most recent keyframe at or before the requested start, so there is no pending wait for the next keyframe. The take-start offset is stored with the file and returned to the caller.
+
 ### T3: API, presets and record-with-take
 - **Depends on:** T1, T2, 0030 (#40) merged
 - **Owns:** camera routes in `visualz/server/__init__.py`, wiring in `visualz/__main__.py`, preset storage (6 positions by default) in state, the recorder take hook
@@ -68,4 +75,4 @@ Build in layers. Each layer can be tested with a fake ffmpeg and fake V4L2:
 - **Acceptance:** AC1–AC7
 
 ## Merge order
-T1 ∥ T2 → (#40) T3 → (0024) T4 → (0028) T5 → T6
+T1 ∥ T2 → T7 → (#40) T3 → (0024) T4 → (0028) T5 → T6
