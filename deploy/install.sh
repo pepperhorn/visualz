@@ -116,14 +116,30 @@ check_tls_options() {
     [[ -f $tls_credentials && ! -L $tls_credentials ]] || fail 'TLS requires an existing credentials file'
     [[ $(stat -c '%u:%a' "$tls_credentials") == 0:600 ]] || fail 'credentials must be root-owned mode 0600'
     tls_credentials=$(realpath -- "$tls_credentials")
+    python3 "$source_dir/deploy/tls/check-credentials.py" "$tls_credentials"
 }
 
-install_tls() {
+prepare_tls() {
     [[ -n ${tls_hostname:-} ]] || return 0
     apt-get install -y certbot python3-certbot-dns-cloudflare
     certbot certonly --non-interactive --agree-tos --register-unsafely-without-email \
         --dns-cloudflare --dns-cloudflare-credentials "$tls_credentials" \
         --cert-name "$tls_hostname" -d "$tls_hostname" --keep-until-expiring
+    python3 - "$source_dir" "/etc/letsencrypt/live/$tls_hostname" <<'CHECK_CERT'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from visualz.server import Server
+try:
+    generation = Path(sys.argv[2]).resolve(strict=True)
+    Server(None)._tls_context(generation / "fullchain.pem", generation / "privkey.pem")
+except (OSError, ValueError):
+    sys.exit("visualz install: issued TLS certificate or key is unusable")
+CHECK_CERT
+}
+
+install_tls() {
+    [[ -n ${tls_hostname:-} ]] || return 0
     install -d -m 0755 /etc/visualz /etc/letsencrypt/renewal-hooks/deploy
     printf '%s\n' "$tls_hostname" > /etc/visualz/tls-hostname
     chmod 0644 /etc/visualz/tls-hostname
@@ -185,6 +201,7 @@ check_control_port
 check_tls_options
 [[ $platform != pi ]] || python3 "$source_dir/deploy/configure-pi.py" --check /boot/firmware
 install_packages
+prepare_tls
 [[ $platform != pi ]] || configure_pi
 install_service
 install_tls

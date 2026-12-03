@@ -65,3 +65,35 @@ Spec G4 mentions a link list in the control web page. `web/index.html` currently
 - **orch-deslop:** reviewed the complete diff and prose; removed unused fake-command scaffolding. Fixed failed-listener cleanup and compatibility with existing installer preflight tests. Final full verification passed (660 passed, 94 skipped); ruff, shell syntax and ownership checks passed.
 - **Follow-ups:** deploy only after the lead identifies dev/prod and retrieves the Cloudflare token through shared-env; run the guide's on-device checks. Decide whether to add a separate web link-list task.
 - **For GBrain (lead to promote):** certificate publication uses one atomic symlink and two-second server polling; HTTP never redirects and continues when TLS fails.
+
+
+## Fix round 1 — review on e3c5e12
+
+Review: https://github.com/pepperhorn/visualz/pull/40#pullrequestreview-6162718175
+
+All five requested fixes are implemented within T1 ownership:
+
+1. A standalone stdlib validator accepts exactly one token assignment with an unquoted URL-safe token value, plus optional `#` comments and blank lines. Rejections emit one fixed message without input or parser exceptions. Installer preflight runs it before certbot; the guide now invokes only that checked issuance path. Synthetic malformed-token tests assert no token output and no certbot call.
+2. `load_cert_chain` uses a password callback that raises immediately. Encrypted test keys produce the explicit TLS error and leave HTTP responsive; no OpenSSL terminal prompt can run.
+3. Issuance and certificate/key validation run before `install_service`. Tests simulate failed issuance and successful issuance of unusable files against an existing install and assert that neither service actions nor replacement occur.
+4. The watcher resolves the shared certificate-generation directory once per poll. Fingerprinting, validity/SAN decoding and context loading use that generation's immutable files. Fingerprints include device, inode and ctime as well as size and mtime. Tests rotate `current` during certificate decoding and compare the served certificate with the advertised hostname, then exercise the next rotation. A mode-only change test verifies error reporting with unchanged size/mtime. Polling remains preferable to signals because renewal does not need coordination with the stage main thread.
+5. The deploy hook takes an exclusive `flock` before staging. Each run has its own staging directory/symlink, and cleanup only removes that run's paths. The overlap test pauses one run before publication, starts a second and verifies serialized publication of each run's own pair.
+
+Verification before cleanup: full suite `672 passed, 94 skipped in 329.07s`; focused TLS/deployment checks `155 passed in 17.25s`. Orch-deslop removed string-replacement scaffolding from the fake-certbot fixture. After cleanup, focused checks pass (`155 passed in 18.46s`); ruff, shell syntax and whitespace checks pass. Final verification after cleanup:
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+.venv/bin/pytest
+672 passed, 94 skipped in 308.07s (0:05:08)
+.venv/bin/pytest tests/server/test_https_0030.py deploy -q
+155 passed in 18.46s
+bash -n deploy/install.sh deploy/tls/visualz-deploy
+exit 0
+git diff --stat main...HEAD
+owned files only
+```
+
+Orch-deslop and the required verification rerun are complete. The fix-round commit on this branch contains these results and all five fixes.
+
+No new scope decisions or deployment. The existing G4 web-page ownership gap remains with the lead.

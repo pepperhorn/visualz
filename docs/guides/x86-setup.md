@@ -412,9 +412,6 @@ and close. Do not display the file. Confirm permissions without its contents:
 sudo stat -c '%U:%G %a %n' /etc/visualz/cloudflare.ini
 sudo apt-get update
 sudo apt-get install -y certbot python3-certbot-dns-cloudflare
-sudo certbot certonly --non-interactive --agree-tos --register-unsafely-without-email \
-  --dns-cloudflare --dns-cloudflare-credentials /etc/visualz/cloudflare.ini \
-  --cert-name videopc.creativeranges.org -d videopc.creativeranges.org
 sudo bash deploy/install.sh --tls-hostname videopc.creativeranges.org \
   --tls-credentials /etc/visualz/cloudflare.ini
 sudo systemctl restart visualz
@@ -422,7 +419,10 @@ sudo systemctl restart visualz
 
 These commands accept Let's Encrypt's subscriber agreement. Registration omits
 email; monitor the renewal timer and TLS status rather than relying on email
-expiry notices. The installer reuses a current certificate. It installs the
+expiry notices. The installer validates that the credentials file contains exactly one
+`dns_cloudflare_api_token = <value>` line (plus optional `#` comments or blank lines)
+before invoking certbot. It obtains and validates the certificate before stopping
+or replacing Visualz, and reuses a current certificate. It installs the
 renewal hook, enables `certbot.timer`, and adds a systemd drop-in granting only
 `CAP_NET_BIND_SERVICE`. Without TLS options a fresh install stays HTTP-only;
 an upgrade without these options preserves an existing TLS drop-in.
@@ -445,7 +445,9 @@ sudo certbot renew --dry-run --run-deploy-hooks
 The last command tests DNS renewal and the deploy hook; [Certbot dry-run hooks](https://eff-certbot.readthedocs.io/en/stable/man/certbot.html) use the
 active certificate, not the staging certificate. The hook publishes a complete
 cert/key pair at `/etc/visualz/tls/current`, root:visualz, mode 0640, under 0750
-directories. Visualz polls changes every two seconds and replaces the TLS
+directories. The hook serializes publication with `flock` and uses separate
+staging paths for overlapping calls. Visualz pins that published generation
+for certificate validation and loading; it polls changes every two seconds and replaces the TLS
 listener without restarting the stage. Existing HTTP and websocket connections
 continue. Old certificate directories are retained for operator rollback.
 

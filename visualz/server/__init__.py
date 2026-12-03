@@ -650,13 +650,20 @@ class Server:
         finally:
             self.loop.close()
 
-    def _tls_context(self):
-        if not 1 <= self.tls_port <= 65535:
-            raise ValueError("TLS port must be within 1..65535")
+    def _tls_paths(self):
         if not self.tls_cert or not self.tls_key:
             raise ValueError("TLS needs both a certificate and a key")
+        cert, key = Path(self.tls_cert), Path(self.tls_key)
+        if cert.parent == key.parent:
+            generation = cert.parent.resolve(strict=True)
+            return generation / cert.name, generation / key.name
+        return cert.resolve(strict=True), key.resolve(strict=True)
+
+    def _tls_context(self, cert_path, key_path):
+        if not 1 <= self.tls_port <= 65535:
+            raise ValueError("TLS port must be within 1..65535")
         # CPython's certificate decoder avoids adding a target dependency.
-        cert = ssl._ssl._test_decode_cert(str(self.tls_cert))
+        cert = ssl._ssl._test_decode_cert(str(cert_path))
         expires = ssl.cert_time_to_seconds(cert["notAfter"])
         if expires <= time.time():
             raise ValueError("TLS certificate has expired")
@@ -666,17 +673,23 @@ class Server:
                  if kind == "DNS" and "*" not in value]
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(self.tls_cert, self.tls_key)
+
+        def encrypted_key():
+            raise ValueError("Encrypted TLS keys are not supported")
+
+        context.load_cert_chain(cert_path, key_path, password=encrypted_key)
         return context, expires, names
 
     async def _watch_tls(self, runner):
         site, fingerprint, expires = None, None, 0
         while True:
             try:
-                current = tuple((Path(path).stat().st_mtime_ns, Path(path).stat().st_size)
-                                for path in (self.tls_cert, self.tls_key) if path)
+                paths = self._tls_paths()
+                stats = [path.stat() for path in paths]
+                current = tuple((stat.st_dev, stat.st_ino, stat.st_ctime_ns,
+                                 stat.st_mtime_ns, stat.st_size) for stat in stats)
                 if site is None or current != fingerprint or time.time() >= expires:
-                    context, expires, names = self._tls_context()
+                    context, expires, names = self._tls_context(*paths)
                     if site:
                         await site.stop()
                         site = None
