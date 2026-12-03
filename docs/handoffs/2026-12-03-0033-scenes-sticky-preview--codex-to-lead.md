@@ -1,0 +1,63 @@
+# Handoff: 0033 — Scenes sticky preview (codex → lead)
+
+- **Date:** 2026-12-03
+- **Type:** return
+- **Ledger:** 0033 · **Spec:** [0024](../specs/0024-scene-layers.md) · **Plan:** quick item
+- **Dispatch:** [0033 brief and receiver ack](2026-12-03-0033-scenes-sticky-preview--lead-to-codex.md)
+- **Branch:** orch/0033-scenes-sticky-preview
+- **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-074afdc1-a8e1fa152d1425bb
+- **PR:** pending
+- **Base commit:** df7dbe0
+- **Port:** 5530 (no server started)
+- **Status:** closed
+
+## Goal
+Keep the composite preview visible above scene controls and let the operator hide it without preview traffic. The human expanded the task during implementation: flatten stacked cards, use either sliders or number entries (sliders by default), and arrange fields in two columns on desktop.
+
+## Scope
+- **In / files owned:** Scene builder layout/CSS and preview visibility gates in `web/index.html`; `tests/web/test_scene_sticky_preview.py`; the numeric-entry integration case in `tests/web/test_scene_builder.py`; the 0033 dispatch ack and this return.
+- **Out / do not touch:** Live overlay styling (PR #41), saving, Recall, server and renderer behavior, dependencies, ledger and other docs.
+
+## Acceptance criteria
+- [x] Composite image, elapsed input and Refresh are before the draft controls, sticky below the existing navigation and notices.
+- [x] Preview height capped at 40dvh on phones and 55dvh on desktop; image scales to fit.
+- [x] Native Show/Hide button has aria-expanded and aria-controls; hidden body leaves a slim sticky header.
+- [x] Hidden previews stop debounce/retry scheduling and request dispatch. Showing schedules one fresh request through the existing coalescing pipeline.
+- [x] Device choice uses localStorage with guarded reads/writes, shown by default.
+- [x] Browser tests cover order, scrolling, 375 px width, keyboard/focus, hidden edits, one refresh on show, persistence of both choices, blocked storage and an in-flight 503 retry.
+- [x] Existing revision fences, coalescing, URL cleanup, saving and Recall behavior preserved.
+- [x] Scene fieldsets use flat separators, one column on phones and two columns from 900 px; default sliders and optional number inputs are mutually exclusive, including bounded integer fields. Other pages keep their current controls.
+
+## Verify with
+```bash
+.venv/bin/ruff check . && xvfb-run -a .venv/bin/pytest -q
+git diff --check
+git diff --stat main...HEAD
+```
+
+Final post-deslop command and output:
+```text
+.venv/bin/ruff check .
+All checks passed!
+xvfb-run -a .venv/bin/pytest -x -q --basetemp=/dev/shm/visualz-0033-final-verify
+919 passed, 93 warnings in 440.66s (0:07:20)
+git diff --check
+(no output)
+```
+
+## Known gotchas / decisions already made
+GBrain pages consulted: **Visualz Scene Builder release** (`projects/visualz-scene-builder-pr-36`), **Visualz layered scene rendering and preview** (`projects/visualz-scene-renderer-pr-32`), and **Visualz preview picker for styled choices** (`projects/visualz-preview-picker-pr-31`). Browser tests need Playwright in addition to dev extras. The initial latest-version wheel download failed; dependencies installed in a fresh Python 3.11 venv and the already installed Playwright package from the 0032 worktree supplied the matching cached Chromium driver. No project dependency files changed.
+
+## Open questions
+None. Lead must arrange independent review and any required merge approval. No deployment performed.
+
+## Return
+- **Outcome:** done
+- **Commits:** receiver ack 666985e; implementation ac89ba0; return document follows
+- **What changed:** Scoped sticky preview styles, preview header/body layout, persistent visibility state and request gates; six new browser cases and one existing test selecting number mode.
+- **Verification output:** Ruff clean; full suite before orch-deslop: `919 passed, 93 warnings in 478.26s (0:07:58)`. The post-deslop rerun hit shared `/tmp` disk quota errors (Errno 122) late in fixture teardown and backup tests. Setting TMPDIR globally also caused GL context failures; that run was interrupted. A GL preflight passed with the display environment unchanged and only pytest data moved. Final isolated run passed: `919 passed, 93 warnings in 440.66s (0:07:20)`. Ruff, `git diff --check`, and ownership diff passed. Warnings are pygame pkg_resources deprecation and unavailable regular vsync under Xvfb. The initial suite began before the scope update and retained the old numeric-entry test; selecting number mode fixed it. The first column test parsed a fieldset's CSS serialization; it now checks actual control positions, and both sizes pass.
+- **orch-deslop:** Reviewed the code diff and handoff/PR prose. No code cleanup needed; trimmed the return wording. Whole verification block repeated after the review.
+- **Decisions made:** Use existing `--control-top` to clear both navigation and any notice. Keep the in-flight request allowed to finish; hiding gates later work without changing response publication or revision handling. Use the existing debounce/coalescing path on show. One switch chooses the input style for the whole draft. Scene CSS hides the inactive input labels; the existing handlers retain validation, keyboard behavior and checks for stale edits. Add visible labels to Scene sliders. No ADR needed.
+- **Out-of-scope issues found:** None.
+- **Follow-ups:** PR #41 and #40 landed during verification. `git merge-tree --write-tree HEAD origin/main` returned clean against bd72054; no conflict resolution needed. Tests run on this branch, without those later main changes. Lead should review this head and perform its normal merged-main verification.
+- **For GBrain (lead to promote):** The Scenes preview now remembers visibility per device and hidden drafts do not generate preview requests.
