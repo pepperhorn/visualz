@@ -63,6 +63,7 @@ class ImageDemand:
     expires_at: float = float("-inf")
     seconds: float = 10
     closed: bool = False
+    retiring: bool = False
 
 
 class Runtime:
@@ -72,6 +73,7 @@ class Runtime:
         self._commands = Queue(maxsize=128)
         self._status = {}
         self._images = {}
+        self._image_owners = {}
         self._image_requests = {}
         self._results = OrderedDict()
         self.coerce = JsonCoercer()
@@ -189,6 +191,11 @@ class Runtime:
     def status(self):
         with self._lock:
             snapshot = self._status.copy()
+            if "images" in snapshot:
+                snapshot["images"] = {
+                    name: metadata for name, metadata in snapshot["images"].items()
+                    if self._image_active(name)
+                }
         return deepcopy(snapshot)
 
     def publish_image(self, name, content, content_type="image/jpeg", metadata=None, *, generation=None):
@@ -213,17 +220,25 @@ class Runtime:
         with self._lock:
             if generation is not None and (
                 self._image_requests.get(name) is not generation
-                or (content is not None and generation.closed)
+                or (content is not None and (generation.closed or generation.retiring))
             ):
                 return
             images = self._status.get("images", {}).copy()
             if content is None:
                 self._images.pop(name, None)
+                self._image_owners.pop(name, None)
                 images.pop(name, None)
             else:
                 self._images[name] = (content, content_type)
+                self._image_owners[name] = generation
                 images[name] = metadata
             self._status["images"] = images
+
+    def close_image(self, name, generation):
+        """Serialize final retirement and removal with the publication guard and writes."""
+        with self._lock:
+            generation.closed = True
+            self.publish_image(name, None, generation=generation)
 
     def track_image_demand(self, name, within=10):
         """Return a generation whose deadline the render thread reads lock-free (CPython)."""
@@ -232,9 +247,16 @@ class Runtime:
             self._image_requests[name] = demand
         return demand
 
+    def _image_active(self, name):
+        owner = self._image_owners.get(name)
+        return owner is None or (
+            not owner.closed and not owner.retiring
+            and self._image_requests.get(name) is owner
+        )
+
     def image(self, name):
         with self._lock:
             demand = self._image_requests.get(name)
             if demand is not None:
                 demand.expires_at = time.monotonic() + demand.seconds
-            return self._images.get(name)
+            return self._images.get(name) if self._image_active(name) else None

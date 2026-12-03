@@ -1,6 +1,7 @@
 """Mirror scheduling, worker pressure, and final back-buffer readback."""
 
 from io import BytesIO
+import logging
 import os
 from threading import Event, Thread, get_ident
 import time
@@ -187,11 +188,11 @@ def test_failure_never_joins_or_retries(mirror, monkeypatch, caplog, phase):
         assert mirror.closed
         mirror.context.swap()
         assert swaps == [True, True]
-        assert caplog.text.count("Stage mirror disabled after capture failure") == 1
     finally:
         release.set()
         monkeypatch.undo()
     wait_for(lambda: not mirror.worker.is_alive())
+    assert caplog.text.count("Stage mirror disabled after capture failure") == 1
     assert runtime.image(NAME) is None
 
 
@@ -225,6 +226,116 @@ def test_blocked_publisher_cannot_resurrect_image_after_close(mirror, monkeypatc
         assert visible_after_publication == [None]
     finally:
         release.set()
+
+
+@pytest.mark.parametrize("teardown", ["close", "failure"])
+def test_retirement_after_in_lock_guard_hides_image_and_metadata(mirror, monkeypatch, teardown):
+    mirror, runtime, reader, now = mirror
+    guarded, resume, committed, finish, closed = (Event() for _ in range(5))
+
+    class PausingMetadata(dict):
+        def copy(self):
+            # Runtime calls this inside its lock, immediately after the generation guard.
+            guarded.set()
+            assert resume.wait(2)
+            return super().copy()
+
+    runtime._status["images"] = PausingMetadata()
+    publish = runtime.publish_image
+
+    def paused_after_commit(name, content, *args, **kwargs):
+        publish(name, content, *args, **kwargs)
+        if content is not None:
+            committed.set()
+            assert finish.wait(2)  # Keep final worker cleanup from masking a late write.
+
+    monkeypatch.setattr(runtime, "publish_image", paused_after_commit)
+    runtime.image(NAME)
+    closer = None
+    try:
+        mirror.swap()
+        assert guarded.wait(2)
+        if teardown == "close":
+            def close():
+                mirror.close()
+                closed.set()
+
+            closer = Thread(target=close)
+            closer.start()
+            wait_for(lambda: mirror.closed)
+            assert not closed.is_set()  # Close serializes with the in-flight publication.
+        else:
+            def fail(size):
+                raise RuntimeError("downscale failed")
+
+            reader.downscale = fail
+            now[0] += 0.5
+            started = time.perf_counter()
+            mirror.swap()
+            assert time.perf_counter() - started < 0.1
+            assert mirror.closed
+        resume.set()
+        assert committed.wait(2)
+        if closer:
+            assert closed.wait(2)
+        else:
+            assert runtime._images.get(NAME) is not None  # Late bytes really were assigned.
+        assert runtime.image(NAME) is None
+        assert NAME not in runtime.status().get("images", {})
+    finally:
+        resume.set()
+        finish.set()
+        if closer:
+            closer.join(timeout=2)
+
+
+@pytest.mark.parametrize("phase", ["downscale", "read"])
+def test_blocked_logging_handler_cannot_delay_presentation(mirror, phase):
+    mirror, runtime, reader, now = mirror
+    entered, release, presented = Event(), Event(), Event()
+    logging_threads = []
+
+    class BlockingHandler(logging.Handler):
+        def emit(self, record):
+            logging_threads.append(get_ident())
+            assert presented.is_set()
+            entered.set()
+            assert release.wait(2)
+
+    def fail(*args):
+        raise RuntimeError("GPU capture failed")
+
+    handler = BlockingHandler()
+    logging.getLogger().addHandler(handler)
+    setattr(reader, phase, fail)
+    mirror.original_swap = presented.set
+    runtime.image(NAME)
+    try:
+        started = time.perf_counter()
+        mirror.swap()
+        assert time.perf_counter() - started < 0.1
+        assert presented.is_set()
+        assert entered.wait(2)
+        assert logging_threads == [mirror.worker.ident]
+        mirror.context.swap()
+        assert logging_threads == [mirror.worker.ident]
+    finally:
+        release.set()
+        mirror.worker.join(timeout=2)
+        logging.getLogger().removeHandler(handler)
+
+
+def test_offscreen_context_skips_all_mirror_setup(monkeypatch):
+    import visualz.render.mirror as module
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Offscreen preview must not probe GL or allocate mirror resources")
+
+    monkeypatch.setattr(module, "supported", unexpected)
+    monkeypatch.setattr(module, "Readback", unexpected)
+    assert module.attach(SimpleNamespace(size=SIZE), Runtime(), "high") is None
+    with pytest.raises(AttributeError):
+        module.StageMirror(SimpleNamespace(size=SIZE), Runtime())
 
 
 def test_idle_swap_does_not_take_runtime_lock(mirror):

@@ -3,6 +3,7 @@
 import ctypes
 from io import BytesIO
 import logging
+import sys
 from queue import Empty, Full, Queue
 from threading import Thread
 import time
@@ -77,10 +78,11 @@ class StageMirror:
         self.interval = 1 / min(5, max(0.1, fps))
         self.next_capture = 0
         self.seq = 0
+        self.original_swap = context.swap
         self.readback = readback if readback is not None else Readback(SIZE, context.size)
         self.pending = Queue(maxsize=1)
         self.closed = False
-        self.original_swap = context.swap
+        self.failure = None
         self.demand = runtime.track_image_demand(NAME, DEMAND_SECONDS)
         context.swap = self.swap
         self.worker = Thread(target=self._encode, name="stage-mirror", daemon=True)
@@ -99,6 +101,7 @@ class StageMirror:
         except Exception:
             self._capture_failed()
             self.original_swap()
+            self._offer(None)
             return
         downscale_ms = (time.perf_counter() - started) * 1000
         self.original_swap()
@@ -117,17 +120,17 @@ class StageMirror:
             self._offer((pixels, metadata))
         except Exception:
             self._capture_failed()
+            self._offer(None)
 
     def _capture_failed(self):
         # Disable until restart; do not join the encoder or take Runtime's lock here.
+        self.failure = sys.exc_info()
         self._disable()
-        logging.exception("Stage mirror disabled after capture failure")
 
     def _disable(self):
-        self.closed = self.demand.closed = True
+        self.closed = self.demand.retiring = True
         self.demand.expires_at = float("-inf")
         self.context.swap = self.original_swap
-        self._offer(None)
 
     def _offer(self, frame):
         try:
@@ -155,10 +158,16 @@ class StageMirror:
                 except Exception:
                     logging.exception("Stage mirror JPEG encoding failed")
         finally:
-            self.runtime.publish_image(NAME, None, generation=self.demand)
+            self.runtime.close_image(NAME, self.demand)
+            if self.failure is not None:
+                logging.error("Stage mirror disabled after capture failure", exc_info=self.failure)
+                self.failure = None
 
     def close(self):
         self._disable()
+        self._offer(None)
+        # Serialize explicit teardown with publication; failure disablement never waits here.
+        self.runtime.close_image(NAME, self.demand)
         if self.readback is not None:
             self.readback.close()
             self.readback = None
@@ -173,6 +182,8 @@ def supported(profile):
 
 
 def attach(context, runtime, profile):
+    if not callable(getattr(context, "swap", None)):
+        return None
     try:
         return StageMirror(context, runtime) if supported(profile) else None
     except Exception:
