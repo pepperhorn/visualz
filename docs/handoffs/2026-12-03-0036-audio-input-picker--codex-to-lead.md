@@ -4,7 +4,7 @@
 - Branch: orch/0036-audio-input-picker
 - Worktree: /home/t3box/.t3/worktrees/visualz/t3-7ac003fc-4f201b2bac543597
 - Base: a9ee588 (committed dispatch brief; implementation base 6f3fcc6)
-- PR: pending draft creation
+- PR: https://github.com/pepperhorn/visualz/pull/47
 - Implementation commit: 0c35b054d143e81b60f42bd312fde98e8da7a1f4
 - Port: 5560 (no persistent server started)
 
