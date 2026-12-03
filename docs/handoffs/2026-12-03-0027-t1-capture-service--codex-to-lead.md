@@ -53,14 +53,14 @@ None for T1. Hardware CPU/fps, VAAPI support, Tiny/Zoom format behavior and 30-m
 ## Return
 - **Outcome:** done
 - **PR:** https://github.com/pepperhorn/visualz/pull/43
-- **Commits:** receiver acknowledgement 5b9e0eb; implementation dfee27c, fix round 1 at 431e7e4, fix round 2 at 5d042d1, and fix round 3 on this task branch.
+- **Commits:** receiver acknowledgement 5b9e0eb; implementation dfee27c, fix round 1 at 431e7e4, fix round 2 at 5d042d1, fix round 3 at 10d2238, and fix round 4 on this task branch.
 - **Verification output:**
   ```text
   $ .venv/bin/ruff check . && .venv/bin/pytest
   All checks passed!
-  ================= 709 passed, 251 skipped in 83.42s (0:01:23) ==================
+  ================= 714 passed, 251 skipped in 94.99s (0:01:34) ==================
   ```
-  The skipped tests require optional browser/GL/display or media capabilities. All 41 capture tests ran, including real ffmpeg/ffprobe decoded-frame checks for both formats.
+  The skipped tests require optional browser/GL/display or media capabilities. All 46 capture tests ran, including real ffmpeg/ffprobe decoded-frame checks for both formats.
 - **orch-deslop:** reviewed committed/staged changes and prose; no redundant comments or abstractions to remove. Re-ran full verification.
 - **Out-of-scope issues found:** recorder guard currently supports USB only; 0025 T2 still owns that change.
 - **Follow-ups:** T3 configures service, UUID, microphone and linked-take timestamp; T6 measures startup alignment and performance on videopc.
@@ -113,3 +113,18 @@ All checks passed!
 ================= 709 passed, 251 skipped in 83.42s (0:01:23) ==================
 ```
 All 41 capture tests ran. Reviewed the code and prose under orch-deslop; no redundant comments or abstractions to remove. Only T1-owned files changed. Physical hardware and power-loss qualification remain as listed above.
+
+## Fix round 4
+Review: https://github.com/pepperhorn/visualz/pull/43#pullrequestreview-7481724168 (reviewed 10d2238).
+
+- The capture generation now has one explicit state: `starting`, `online`, `failed`, `closing` or `offline`. All transitions run under the shared lock through one helper. Declaring failure atomically changes state and invalidates header/frame publication; retirement and reaping can follow later. Start and Stop use the same owner-health check, which accepts only `online` and also detects an unreported process exit. Closing no longer depends on a separate set of flags in the recording checks. Status includes `capture_state`.
+- The live-stall regressions SIGSTOP the fake ffmpeg, wait for the real five-second watchdog, and gate the supervisor after the fault transition but before retirement. The process is still alive. Status is non-streaming, Stop retains the stall on an active take, Start refuses before opening a drive, and a new generation recovers to `online`.
+- `RecordingDrive.create()` now rolls back its own exclusive creation when descriptor validation or directory sync fails, while it still owns the descriptor. It uses the inode-checked discard path, closes the descriptor and re-raises the original error; cleanup failures are attached as exception notes. Tests inject both validation and persistent directory-sync failures, verify the same name can be retried after removing the fault, and verify a replacement inode is preserved without hiding the original sync error.
+
+Verification after fixes and orch-deslop:
+```text
+$ .venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+================= 714 passed, 251 skipped in 94.99s (0:01:34) ==================
+```
+All 46 capture tests ran. The earlier Close/setup matrix now accepts the explicit `closing` rejection reason. Reviewed the code and prose under orch-deslop; no unnecessary code or comments to remove. Only T1-owned files changed.

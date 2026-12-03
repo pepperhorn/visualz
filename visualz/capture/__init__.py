@@ -303,6 +303,7 @@ class Service:
         self._stop = Event()
         self._thread = self._process = self._recording = None
         self._frame = self._header = None
+        self._owner_state = "offline"
         self._frame_time = 0
         self._error = None
         self._frames = self._dropped = self._restarts = self._last_read = 0
@@ -374,6 +375,7 @@ class Service:
             if self._thread and self._thread.is_alive():
                 return
             self._stop.clear()
+            self._set_owner_state_locked(self._process, "starting")
             self._thread = Thread(target=self._run, name="camera-capture", daemon=True)
             self._thread.start()
 
@@ -388,7 +390,7 @@ class Service:
                 data.extend(chunk)
             image = Image.frombytes("RGB", self.frame_size, bytes(data))
             with self._lock:
-                if self._process is not owner:
+                if self._process is not owner or self._owner_state not in {"starting", "online"}:
                     return
                 if self._frames > self._last_read:
                     self._dropped += 1
@@ -413,6 +415,7 @@ class Service:
                         bufsize=0,
                     )
                     self._process = process
+                    self._set_owner_state_locked(process, "starting")
                 os.close(write_fd)
                 write_fd = None
                 stream = os.fdopen(read_fd, "rb", buffering=0)
@@ -424,11 +427,15 @@ class Service:
                     with self._lock:
                         if self._stop.is_set():
                             break
-                        error = self._owner_error_locked(process)
-                        if error:
-                            raise OSError(error)
-                        self._header = header
-                        self._error = None
+                        if self._process is not process or self._owner_state not in {
+                            "starting",
+                            "online",
+                        }:
+                            break
+                        code = process.poll()
+                        if code is not None:
+                            raise OSError(f"Camera capture exited ({code})")
+                        self._set_owner_state_locked(process, "online", header=header)
                         recording = self._recording
                         if recording and not recording.end.is_set():
                             if recording.pending:
@@ -451,9 +458,7 @@ class Service:
                         self._fail_owner_locked(process, str(exc))
             finally:
                 with self._lock:
-                    if self._process is process:
-                        self._process = None
-                        self._header = self._frame = None
+                    self._set_owner_state_locked(process, "offline")
                 if write_fd is not None:
                     os.close(write_fd)
                 if process is not None:
@@ -493,14 +498,37 @@ class Service:
             raise ValueError("No current camera frame")
         return image.copy()
 
+    def _set_owner_state_locked(self, owner, state, *, header=None, error=None):
+        if self._process is not owner:
+            return
+        self._owner_state = state
+        if state == "online":
+            self._header, self._error = header, None
+        else:
+            self._header = self._frame = None
+        if error is not None:
+            self._error = error
+        if state == "offline":
+            self._process = None
+
     def _owner_error_locked(self, owner):
         if owner is None or self._process is not owner:
             return "Camera capture generation is offline"
+        if self._owner_state != "online":
+            return (
+                self._error
+                if self._owner_state == "failed"
+                else f"Camera capture is {self._owner_state}"
+            )
         code = owner.poll()
-        return None if code is None else f"Camera capture exited ({code})"
+        if code is not None:
+            error = f"Camera capture exited ({code})"
+            self._fail_owner_locked(owner, error)
+            return error
+        return None
 
     def _fail_owner_locked(self, owner, error):
-        self._error = error
+        self._set_owner_state_locked(owner, "failed", error=error)
         recording = self._recording
         if recording and recording.owner is owner and not recording.end.is_set():
             recording.error = recording.error or error
@@ -527,12 +555,11 @@ class Service:
                 raise ValueError("Camera is already recording")
             self.stop_recording()
             with self._lock:
-                owner, header = self._process, self._header
-                if self._closing or self._stop.is_set() or header is None:
-                    raise ValueError("Camera is not streaming")
+                owner = self._process
                 error = self._owner_error_locked(owner)
                 if error:
-                    raise ValueError(error)
+                    raise ValueError("Camera is not streaming: " + error)
+                header = self._header
             if not self.expected_uuid:
                 raise ValueError("Configure the VZREC filesystem UUID before recording")
             drive = self.drive_factory(self.expected_uuid)
@@ -545,13 +572,13 @@ class Service:
                 fd = drive.create(name)
                 with self._lock:
                     error = self._owner_error_locked(owner)
-                    if error or self._closing or self._stop.is_set():
-                        raise ValueError(error or "Camera is closing")
+                    if error:
+                        raise ValueError(error)
                 recording = _Recording(self, drive, fd, drive.path / name, header, owner)
                 with self._lock:
                     error = self._owner_error_locked(owner)
-                    if error or self._closing or self._stop.is_set():
-                        raise ValueError(error or "Camera is closing")
+                    if error:
+                        raise ValueError(error)
                     if recording.process.poll() is not None:
                         raise OSError("Video recording muxer exited during setup")
                     self._recording = recording
@@ -580,12 +607,12 @@ class Service:
 
     def status(self):
         with self._lock:
+            healthy = self._owner_error_locked(self._process) is None
             recording = self._recording
             result = dict(
                 device=self.device,
-                streaming=(
-                    self._header is not None and not self._owner_error_locked(self._process)
-                ),
+                capture_state=self._owner_state,
+                streaming=healthy,
                 decoder=self._decoder,
                 frames=self._frames,
                 dropped_frames=self._dropped,
@@ -606,6 +633,7 @@ class Service:
                 self._closing = True
                 self._closed.clear()
                 self._end_recording_locked()
+                self._set_owner_state_locked(self._process, "closing")
                 self._stop.set()
                 thread = self._thread
         if already_closing:
@@ -617,5 +645,6 @@ class Service:
             self.stop_recording()
         finally:
             with self._lock:
+                self._set_owner_state_locked(self._process, "offline")
                 self._closing = False
                 self._closed.set()

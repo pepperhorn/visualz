@@ -64,8 +64,13 @@ class RecordingDrive:
         try:
             validate_descriptor(self, fd)
             os.fsync(self.fd)
-        except Exception:
-            os.close(fd)
+        except Exception as error:
+            try:
+                self.discard(name, fd)
+            except OSError as cleanup_error:
+                error.add_note(f"Recording setup cleanup: {cleanup_error}")
+            finally:
+                os.close(fd)
             raise
         return fd
 

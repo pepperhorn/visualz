@@ -272,8 +272,9 @@ def test_no_frame_or_uuid_fails_without_starting_a_process():
         service.start_recording()
     from types import SimpleNamespace
 
-    service._header = b"header"
     service._process = SimpleNamespace(poll=lambda: None)
+    with service._lock:
+        service._set_owner_state_locked(service._process, "online", header=b"header")
     with pytest.raises(ValueError, match="UUID"):
         service.start_recording()
     with pytest.raises(ValueError, match="timestamp"):
@@ -593,7 +594,7 @@ def test_start_rejects_owner_lost_during_setup(capture, monkeypatch, pause_at, c
             assert not closer.is_alive()
     assert not starter.is_alive()
     assert len(outcomes) == 1 and isinstance(outcomes[0], ValueError), outcomes
-    assert "offline" in str(outcomes[0]) or "exited" in str(outcomes[0])
+    assert any(reason in str(outcomes[0]) for reason in ("offline", "exited", "closing"))
     assert service._recording is previous
     assert previous.status()["file"] == previous_status["file"]
     assert not list(drive.path.glob("*offline-start*"))
@@ -622,3 +623,64 @@ def test_start_rejects_muxer_dead_before_commit(capture, monkeypatch):
     assert drives[-1].closed
     assert not list(drives[-1].path.glob("*dead-muxer*"))
     assert service._recording is None
+
+
+@pytest.mark.parametrize("active_take", [False, True])
+def test_stalled_owner_is_unavailable_before_retirement(capture, monkeypatch, active_take):
+    import signal
+    from threading import Event, current_thread
+
+    service, drives = capture
+    if active_take:
+        service.start_recording("before-stall")
+        wait_for(lambda: service.status()["file_size"] > 0)
+    owner = service._process
+    failed, release = Event(), Event()
+    original_lock = service._lock
+
+    class GateAfterFailure:
+        def acquire(self, *args, **kwargs):
+            return original_lock.acquire(*args, **kwargs)
+
+        def release(self):
+            original_lock.release()
+            if (
+                current_thread() is service._thread
+                and not failed.is_set()
+                and service._error == "Camera capture stalled"
+            ):
+                failed.set()
+                assert release.wait(10)
+
+        def __enter__(self):
+            self.acquire()
+            return self
+
+        def __exit__(self, *args):
+            self.release()
+
+    monkeypatch.setattr(service, "_lock", GateAfterFailure())
+    owner.send_signal(signal.SIGSTOP)
+    try:
+        assert failed.wait(10)
+        assert owner.poll() is None
+        owner.send_signal(signal.SIGCONT)
+        status = service.status()
+        assert not status["streaming"]
+        assert status["capture_state"] == "failed"
+        if active_take:
+            result = service.stop_recording()
+            assert "stalled" in result["error"]
+            assert result["video_packets"] > 0
+        before = len(drives)
+        with pytest.raises(ValueError, match="stalled"):
+            service.start_recording("after-stall")
+        assert len(drives) == before
+        if drives:
+            assert not list(drives[-1].path.glob("*after-stall*"))
+    finally:
+        owner.send_signal(signal.SIGCONT)
+        release.set()
+    wait_for(lambda: service._process is not None and service._process is not owner)
+    wait_for(lambda: service.status()["streaming"])
+    assert service.status()["capture_state"] == "online"

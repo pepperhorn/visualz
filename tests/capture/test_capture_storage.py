@@ -121,3 +121,51 @@ def test_discard_setup_file_uses_pinned_directory_and_checks_identity(mount):
     finally:
         os.close(fd)
         drive.close()
+
+
+@pytest.mark.parametrize("failure_stage", ["validation", "sync"])
+def test_create_failure_removes_own_file_and_allows_same_name_retry(
+    mount, monkeypatch, failure_stage
+):
+    _, path = mount
+    drive = RecordingDrive("uuid")
+    failure = OSError("injected setup failure")
+
+    def fail(*args):
+        raise failure
+
+    try:
+        with monkeypatch.context() as fault:
+            if failure_stage == "validation":
+                fault.setattr("visualz.capture.storage.validate_descriptor", fail)
+            else:
+                fault.setattr(os, "fsync", fail)
+            with pytest.raises(OSError) as caught:
+                drive.create("same-take.mp4")
+            assert caught.value is failure
+            assert not (path / "same-take.mp4").exists()
+        fd = drive.create("same-take.mp4")
+        os.close(fd)
+    finally:
+        drive.close()
+
+
+def test_create_rollback_preserves_replacement_and_original_error(mount, monkeypatch):
+    _, path = mount
+    drive = RecordingDrive("uuid")
+    failure = OSError("directory sync failed")
+
+    def replace_then_fail(fd):
+        (path / "take.mp4").unlink()
+        (path / "take.mp4").write_bytes(b"replacement")
+        raise failure
+
+    monkeypatch.setattr(os, "fsync", replace_then_fail)
+    try:
+        with pytest.raises(OSError) as caught:
+            drive.create("take.mp4")
+        assert caught.value is failure
+        assert (path / "take.mp4").read_bytes() == b"replacement"
+        assert any("replaced" in note for note in failure.__notes__)
+    finally:
+        drive.close()
