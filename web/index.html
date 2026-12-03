@@ -896,7 +896,11 @@
             } catch {
               error = message;
             }
-            throw Error(error || `Request failed (${response.status})`);
+            const failure = Error(
+              error || `Request failed (${response.status})`,
+            );
+            failure.status = response.status;
+            throw failure;
           }
           return response.json();
         }
@@ -964,7 +968,9 @@
           sceneConflict = false,
           sceneInputRevision = 0,
           sceneTemplateSelection = "",
-          sceneTemplateRemoved = false,
+          sceneTemplateInvalid = "",
+          sceneTemplateDocument = null,
+          sceneLoadSequence = 0,
           sceneRevision = 0,
           sceneElapsed = 0,
           scenePreviewURL = null,
@@ -973,7 +979,10 @@
           scenePreviewDirty = false,
           sceneSaving = false,
           connectionEpoch = 0,
-          liveSceneSelection = null;
+          liveSceneSelection = null,
+          liveSceneDocument = null,
+          liveSceneInvalid = false,
+          liveSelectionSequence = 0;
         function dismissNotice() {
           clearTimeout(noticeTimer);
           noticeSource = undefined;
@@ -1401,11 +1410,19 @@
         }
         function receive(value) {
           if (
+            liveSceneSelection &&
+            !same(liveSceneDocument, value.scenes[liveSceneSelection])
+          )
+            invalidateLiveSelection();
+          if (
             sceneTemplateSelection &&
-            !value.overlays[sceneTemplateSelection]
+            !same(sceneTemplateDocument, value.overlays[sceneTemplateSelection])
           ) {
+            sceneTemplateInvalid = value.overlays[sceneTemplateSelection]
+              ? "changed"
+              : "removed";
             sceneTemplateSelection = "";
-            sceneTemplateRemoved = true;
+            sceneTemplateDocument = null;
           }
           const generation = value.live_scene.generation;
           for (let i = protectedScopes.length - 1; i >= 0; i--)
@@ -2667,24 +2684,74 @@
           if (!connected)
             throw Error("Stage disconnected. Changes were not sent.");
         }
-        async function recallScene(id) {
+        function invalidateLiveSelection() {
+          liveSceneSelection = "";
+          liveSceneDocument = null;
+          liveSceneInvalid = true;
+          liveSelectionSequence++;
+        }
+        async function recallScene(
+          id,
+          selectedScene = serverState.scenes[id],
+          intent,
+        ) {
           requireConnected();
-          if (!state.scenes[id]) throw Error("Scene no longer exists.");
-          // Recall bypasses unrelated autosaves; their generation guards reject late writes.
-          await client.request(
-            `/api/scenes/${id}/live`,
-            "POST",
-            undefined,
-            undefined,
-            { "If-Scene-Generation": String(state.live_scene.generation) },
-          );
+          const selected = copy(selectedScene),
+            epoch = connectionEpoch,
+            generation = serverState.live_scene.generation;
+          if (!selected || (intent !== undefined && liveSceneInvalid))
+            throw Error("Choose a scene before recalling.");
+          try {
+            const current = await sceneRequest(`/api/scenes/${id}`);
+            if (!connected || epoch !== connectionEpoch)
+              throw Error("Connection changed. Choose the scene again.");
+            if (intent !== undefined && intent !== liveSelectionSequence)
+              throw Error(
+                "Scene selection changed. Choose it again before recalling.",
+              );
+            if (!same(selected, current.scene)) {
+              const error = Error(
+                "Selected scene changed. Choose it again before recalling.",
+              );
+              error.status = 409;
+              throw error;
+            }
+            // Recall bypasses autosaves; both conditions are compared inside its transaction.
+            await client.request(
+              `/api/scenes/${id}/live`,
+              "POST",
+              undefined,
+              undefined,
+              {
+                "If-Scene-Generation": String(generation),
+                "If-Scene-Revision": current.revision,
+              },
+            );
+          } catch (error) {
+            if (
+              intent !== undefined &&
+              intent === liveSelectionSequence &&
+              (error.status === 409 || error.status === 404)
+            ) {
+              invalidateLiveSelection();
+              render();
+            }
+            throw error;
+          }
         }
         function liveScenes(root) {
           const c = card("Scene", root),
             select = el("select");
           select.id = "live-scene";
           select.setAttribute("aria-label", "Live scene");
-          select.append(el("option", "Choose scene"));
+          select.append(
+            el(
+              "option",
+              liveSceneInvalid
+                ? "Scene changed — choose again"
+                : "Choose scene",
+            ),
+          );
           select.firstChild.value = "";
           for (const scene of ordered(state.scenes)) {
             const option = el("option", scene.name);
@@ -2694,11 +2761,21 @@
           select.value = liveSceneSelection ?? state.active_scene ?? "";
           select.onchange = (event) => {
             liveSceneSelection = event.currentTarget.value;
+            liveSceneDocument = copy(serverState.scenes[liveSceneSelection]);
+            liveSceneInvalid = false;
+            liveSelectionSequence++;
+            render();
           };
-          c.append(
-            select,
-            button("Recall scene", () => recallScene($("live-scene").value)),
+          const recall = button("Recall scene", () =>
+            recallScene(
+              $("live-scene").value,
+              liveSceneDocument || serverState.scenes[$("live-scene").value],
+              liveSelectionSequence,
+            ),
           );
+          recall.disabled =
+            liveSceneInvalid || !serverState.scenes[select.value];
+          c.append(select, recall);
           const saved = state.scenes[state.active_scene];
           c.append(el("p", "On air: " + (saved?.name || "No saved scene")));
           if (saved) {
@@ -2757,10 +2834,18 @@
         async function loadScene(id) {
           requireConnected();
           if (sceneSaving) throw Error("Wait for the scene save to finish.");
-          const revision = sceneRevision,
+          const sequence = ++sceneLoadSequence,
+            revision = sceneRevision,
             inputRevision = sceneInputRevision,
             epoch = connectionEpoch;
-          const result = await sceneRequest(`/api/scenes/${id}`);
+          let result;
+          try {
+            result = await sceneRequest(`/api/scenes/${id}`);
+          } catch (error) {
+            if (sequence !== sceneLoadSequence) return;
+            throw error;
+          }
+          if (sequence !== sceneLoadSequence) return;
           if (!connected || epoch !== connectionEpoch)
             throw Error("Connection changed while loading. Try again.");
           if (
@@ -2787,6 +2872,7 @@
             !confirm("Discard unsaved scene edits?")
           )
             return;
+          sceneLoadSequence++;
           releaseScenePreview();
           sceneDraft = copy(value);
           sceneOriginal = copy(value);
@@ -2794,7 +2880,8 @@
           sceneBaseRevision = baseRevision;
           sceneConflict = false;
           sceneTemplateSelection = "";
-          sceneTemplateRemoved = false;
+          sceneTemplateInvalid = "";
+          sceneTemplateDocument = null;
           sceneElapsed = 0;
           sceneRevision++;
           state.scene_draft = sceneDraft;
@@ -2912,8 +2999,12 @@
           ]);
         }
         function copySceneTemplate(id) {
-          const template = copy(serverState.overlays[id]);
-          if (!template) throw Error("Choose a template first.");
+          if (
+            !sceneTemplateDocument ||
+            !same(sceneTemplateDocument, serverState.overlays[id])
+          )
+            throw Error("Template changed. Choose it again before copying.");
+          const template = copy(sceneTemplateDocument);
           const layers = copy(sceneDraft.layers || []),
             animation = template.animation,
             presets = {
@@ -2977,6 +3068,7 @@
               )
                 return;
               sceneDraft = null;
+              sceneLoadSequence++;
               sceneRevision++;
               releaseScenePreview();
               render();
@@ -3109,9 +3201,11 @@
           templates.setAttribute("aria-label", "Reusable template");
           const placeholder = el(
             "option",
-            sceneTemplateRemoved
+            sceneTemplateInvalid === "removed"
               ? "Selected template removed — choose another"
-              : "Choose a reusable template",
+              : sceneTemplateInvalid === "changed"
+                ? "Selected template changed — choose another"
+                : "Choose a reusable template",
           );
           placeholder.value = "";
           templates.append(placeholder);
@@ -3123,7 +3217,10 @@
           templates.value = sceneTemplateSelection;
           templates.onchange = (event) => {
             sceneTemplateSelection = event.currentTarget.value;
-            sceneTemplateRemoved = false;
+            sceneTemplateDocument = copy(
+              serverState.overlays[sceneTemplateSelection],
+            );
+            sceneTemplateInvalid = "";
             render();
           };
           const copyTemplate = button("Copy template into draft", () =>

@@ -18,7 +18,14 @@ async def scene_pages(api):
             window.sockets = [];
             const Socket = WebSocket;
             window.WebSocket = class extends Socket {
-                constructor(...args) { super(...args); window.sockets.push(this); }
+                constructor(...args) {
+                    super(...args);
+                    window.sockets.push(this);
+                    this.addEventListener("message", event => {
+                        if (window.holdStateMessages && JSON.parse(event.data).type === "state")
+                            event.stopImmediatePropagation();
+                    });
+                }
             };
         """)
         pages = [await context.new_page(), await context.new_page()]
@@ -88,7 +95,11 @@ async def test_draft_layers_templates_preview_save_and_recall(api, scene_pages):
     await expect(first.get_by_text("Saved scene recalled", exact=True)).to_have_count(0)
     await second.get_by_role("button", name="Recall scene", exact=True).click()
     await expect(second.get_by_text("Saved scene recalled", exact=True)).to_be_visible()
-    await second.get_by_role("button", name="Recall scene", exact=True).click()
+    async with second.expect_response(lambda r: r.request.method == "POST" and r.url.endswith(f"/api/scenes/{saved['id']}/live")) as repeated:
+        await second.get_by_role("button", name="Recall scene", exact=True).click()
+    repeated_response = await repeated.value
+    assert repeated_response.status == 200
+    assert (await repeated_response.json())["live_scene"]["generation"] == 2
     assert store.get()["live_scene"]["generation"] == 2
     await second.get_by_role("button", name="liquid", exact=True).click()
     await expect(second.get_by_text("Live overrides · saved scene unchanged", exact=True)).to_be_visible()
@@ -581,3 +592,148 @@ async def test_pending_template_survives_broadcast_or_requires_reselection(api, 
     await expect(c.locator(".scene-layer").get_by_label("Text", exact=True).first).to_have_value(template["texts"][0]["text"])
     await expect(c.locator(".scene-layer").get_by_label("Text", exact=True)).to_have_count(len(template["texts"]))
     assert not store.get()["scenes"]
+
+
+@pytest.mark.parametrize("observed", [False, True])
+async def test_recall_selection_invalidates_replaced_scene(api, scene_pages, observed):
+    from playwright.async_api import expect
+
+    client, store = api
+    first, second = scene_pages
+    await seed_cues(api, scene_pages)
+    await first.get_by_label("Live scene").select_option("intended")
+    selected = deepcopy(store.get()["scenes"]["intended"])
+    replacement = {**selected, "name": "Replacement", "mode": "liquid"}
+    if observed:
+        assert (await client.delete("/api/scenes/intended")).status == 200
+        await expect(first.get_by_label("Live scene").locator('option[value="intended"]')).to_have_count(0)
+        await expect(first.get_by_role("button", name="Recall scene", exact=True)).to_be_disabled()
+        assert (await client.post("/api/scenes", json=replacement)).status == 201
+    else:
+        # One publication contains only the final replacement, as in a coalesced broadcast.
+        store.transaction(lambda state: state["scenes"].update(intended=replacement))
+    await expect(first.get_by_label("Live scene").locator('option[value="intended"]')).to_have_text("Replacement")
+    await expect(first.get_by_label("Live scene")).to_have_value("")
+    await expect(first.get_by_label("Live scene").locator("option:checked")).to_have_text("Scene changed — choose again")
+    await expect(first.get_by_role("button", name="Recall scene", exact=True)).to_be_disabled()
+    await expect(first.locator("footer").get_by_role("button", name="Blackout", exact=True)).to_be_enabled()
+    assert store.get()["live_scene"]["generation"] == 0
+    await first.get_by_label("Live scene").select_option("intended")
+    async with first.expect_response(lambda r: r.url.endswith("/api/scenes/intended/live") and r.request.method == "POST") as recalled:
+        await first.get_by_role("button", name="Recall scene", exact=True).click()
+    assert (await recalled.value).status == 200
+    assert store.get()["active_scene"] == "intended"
+    assert store.get()["settings"]["mode"] == "liquid"
+    await expect(second.get_by_text("On air: Replacement", exact=True)).to_be_visible()
+
+
+async def test_recall_replacement_racing_commit_is_rejected_without_deletion_snapshot(api, scene_pages):
+    from playwright.async_api import expect
+
+    client, store = api
+    first, _ = scene_pages
+    await seed_cues(api, scene_pages)
+    await first.get_by_label("Live scene").select_option("intended")
+    original = deepcopy(store.get()["scenes"]["intended"])
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_recall(route):
+        # The browser has fetched its selection token, but this POST has not committed.
+        assert route.request.headers.get("if-scene-revision")
+        entered.set()
+        await asyncio.wait_for(release.wait(), 30)
+        await route.continue_()
+
+    await first.route("**/api/scenes/intended/live", hold_recall)
+    await first.get_by_role("button", name="Recall scene", exact=True).click()
+    await asyncio.wait_for(entered.wait(), 10)
+    await first.evaluate("holdStateMessages = true")
+    assert (await client.delete("/api/scenes/intended")).status == 200
+    assert (await client.post("/api/scenes", json={**original, "name": "Replacement", "mode": "liquid"})).status == 201
+    async with first.expect_response("**/api/scenes/intended/live") as recalled:
+        release.set()
+    assert (await recalled.value).status == 409
+    assert store.get()["live_scene"]["generation"] == 0
+    assert store.get()["active_scene"] is None
+    await expect(first.get_by_role("button", name="Recall scene", exact=True)).to_be_disabled()
+
+
+@pytest.mark.parametrize("reconnect", [False, True])
+async def test_template_replacement_without_absent_snapshot_requires_new_choice(api, scene_pages, reconnect):
+    from playwright.async_api import expect
+
+    client, store = api
+    first, second = scene_pages
+    c = await new_draft(first)
+    picker = c.get_by_label("Reusable template", exact=True)
+    await picker.select_option("title-card")
+    replacement = deepcopy(store.get()["overlays"]["title-card"])
+    replacement["texts"][0]["text"] = "Replacement that was never selected"
+    if reconnect:
+        # Stop the client until the replacement is complete, then connect to the final snapshot.
+        await first.evaluate("holdStateMessages = true; sockets.at(-1).close()")
+        await first.get_by_text("○ Reconnecting…", exact=True).wait_for()
+        assert (await client.delete("/api/overlays/title-card")).status == 200
+        assert (await client.post("/api/overlays", json=replacement)).status == 201
+        await first.evaluate("holdStateMessages = false; sockets.at(-1).close()")
+        await first.get_by_text("● Connected", exact=True).wait_for()
+    else:
+        store.transaction(lambda state: state["overlays"].update({"title-card": replacement}))
+    await expect(picker).to_have_value("")
+    await expect(picker.locator("option:checked")).to_have_text("Selected template changed — choose another")
+    await expect(c.get_by_role("button", name="Copy template into draft", exact=True)).to_be_disabled()
+    await expect(c.locator(".scene-layer")).to_have_count(0)
+    await second.locator("footer").get_by_role("button", name="Blackout", exact=True).click()
+    await expect(first.locator("footer").get_by_role("button", name="Restore stage", exact=True)).to_be_visible()
+    await picker.select_option("title-card")
+    await c.get_by_role("button", name="Copy template into draft", exact=True).click()
+    await expect(c.get_by_label("Text", exact=True)).to_have_value("Replacement that was never selected")
+
+
+@pytest.mark.parametrize("latest_first", [False, True])
+@pytest.mark.parametrize("reload_first", [False, True])
+async def test_latest_edit_request_wins_in_either_response_order(api, scene_pages, latest_first, reload_first):
+    from playwright.async_api import expect
+
+    first = scene_pages[0]
+    await seed_cues(api, scene_pages)
+    await first.get_by_role("button", name="Scenes", exact=True).click()
+    if reload_first:
+        await first.locator("main > .list .card").filter(has=first.get_by_role("heading", name="Current", exact=True)).get_by_role("button", name="Edit", exact=True).click()
+        await api[0].patch("/api/scenes/current", json={"layers": []})
+        async with first.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/api/scenes/current")) as failed:
+            await first.locator("#scene-builder").get_by_role("button", name="Update scene", exact=True).click()
+        assert (await failed.value).status == 409
+    entered = {key: asyncio.Event() for key in ("current", "remote")}
+    release = {key: asyncio.Event() for key in entered}
+
+    async def hold_load(route):
+        identity = route.request.url.rsplit("/", 1)[-1]
+        response = await route.fetch()
+        entered[identity].set()
+        await asyncio.wait_for(release[identity].wait(), 30)
+        await route.fulfill(response=response)
+
+    for identity in entered:
+        await first.route(f"**/api/scenes/{identity}", hold_load)
+    for identity in ("current", "remote"):
+        if reload_first and identity == "current":
+            await first.locator("#scene-builder").get_by_role("button", name="Reload saved scene", exact=True).click()
+        else:
+            await first.locator("main > .list .card").filter(has=first.get_by_role("heading", name=identity.title(), exact=True)).get_by_role("button", name="Edit", exact=True).click()
+        await asyncio.wait_for(entered[identity].wait(), 10)
+    order = ("remote", "current") if latest_first else ("current", "remote")
+    for identity in order:
+        async with first.expect_response(f"**/api/scenes/{identity}") as loaded:
+            release[identity].set()
+        await (await loaded.value).finished()
+        await browser_turn(first)
+        if identity == "current" and not latest_first:
+            if reload_first:
+                await expect(first.locator("#scene-builder").get_by_label("Name", exact=True)).to_have_value("Current")
+            else:
+                await expect(first.locator("#scene-builder")).to_have_count(0)
+    c = first.locator("#scene-builder")
+    await expect(c.get_by_label("Name", exact=True)).to_have_value("Remote")
+    await expect(c.get_by_label("Mode", exact=True)).to_have_value('"liquid"')
+    await expect(first.locator("#notice")).not_to_contain_text("Draft changed while loading")

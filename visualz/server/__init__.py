@@ -251,11 +251,15 @@ def create_app(store, telemetry=None, web_dir=None):
 
     async def live(request):
         name, key = request.match_info["collection"], request.match_info["id"]
-        if name not in ("scenes", "overlays") or key not in store.get()[name]:
+        fenced_scene = name == "scenes" and "If-Scene-Revision" in request.headers
+        if name not in ("scenes", "overlays") or (key not in store.get()[name] and not fenced_scene):
             raise web.HTTPNotFound()
 
         if name == "scenes":
-            return web.json_response(store.recall_scene(key, scene_generation=scene_generation(request)))
+            return web.json_response(store.recall_scene(
+                key, scene_generation=scene_generation(request),
+                expected_revision=request.headers.get("If-Scene-Revision"),
+            ))
         return web.json_response(store.patch({"active_overlay": key}))
 
     async def copy_scene_template(request):

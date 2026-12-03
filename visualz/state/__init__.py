@@ -407,10 +407,15 @@ class Store:
         if generation is not None and state["live_scene"]["generation"] != generation:
             raise ValueError("Scene changed. Review the live controls and try again.")
 
-    def recall_scene(self, key, *, scene_generation=None):
+    def recall_scene(self, key, *, scene_generation=None, expected_revision=None):
         """Publish one independent cue; consumers restart on generation changes."""
         def recall(state):
             self._check_scene_generation(state, scene_generation)
+            current = state["scenes"].get(key)
+            if expected_revision is not None and (
+                current is None or scene_revision(current) != expected_revision
+            ):
+                raise SceneConflict("Selected scene changed. Choose it again before recalling.")
             scene = state["scenes"][key]
             state["active_scene"] = key
             for field in ("mode", "modes", "look", "picture_set", "source_asset"):
