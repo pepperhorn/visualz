@@ -100,3 +100,32 @@ All checks passed!
 
 All 76 capture tests ran. Implementation commit: `acb8787`.
 - **Follow-ups:** T3 should treat `preroll_fallback` and negative offsets as missing take coverage even when pending is already false; T6 still qualifies physical clock accuracy. Only owned capture files and this return handoff changed.
+
+## Fix round 3
+- **Reviewed head:** 5f373688d31b8bc4d132a6014a7a27061635c549; [review r3](https://github.com/pepperhorn/visualz/pull/51#pullrequestreview-6179277202) found that appending a new keyframe during setup could cross the byte cap and discard that usable boundary with the older GOP.
+- **Fix:** byte and time enforcement now share one decodable-suffix selector. Before clearing history, examine every retained keyframe, including the incoming keyframe and later keys inside the same cluster. A candidate must fit the byte cap together with the header and all continuation clusters and must satisfy the time cap. Keep the latest eligible covering keyframe, or the first later fitting keyframe as a fallback. Trim only the prefix before the selected boundary; retain every following cluster. The search keeps at most one eligible and one future candidate, rather than accumulating rewritten cluster copies.
+- **Metadata:** a future fallback retains the negative offset calculated from its actual first frame, plus `byte_limit` or `time_limit` on the setup reservation. A usable buffered boundary after an explicitly older request is now used immediately with `start_before_buffer`, rather than waiting for another GOP. If no boundary plus its continuation fits, history is invalidated and recording remains pending until another usable keyframe. A single oversized boundary is covered by the explicit pending regression.
+
+### Cap/trim audit
+
+| Entry point | Result |
+|---|---|
+| Relay replaces normal history at a new keyframe | Earlier GOP is dropped; all keys within the new boundary cluster remain available for timestamp selection. |
+| Normal history byte cap / time cap | Shared suffix selector retains a fitting newer keyframe instead of clearing usable data. Later keys in the same cluster are reconsidered too. |
+| Setup append / replacement exceeds byte or time cap | The same selector considers the just-appended boundary and all continuation before deciding to remain pending. |
+| Status expiry | Both normal and setup histories use the same selection and cap checks. |
+| Start decision / commit expiry | The same checks run before reserving and publishing; commit can retain a newer fallback already inside the setup reservation. |
+| Active recording after history eviction | Its writer queue still receives full continuation clusters; history eviction does not truncate the active take. Queue overflow remains an explicit recording error. |
+| Owner failure / retirement and setup rollback | Generation invalidation and explicit setup failures still discard unusable history; no media from a retired owner is reused. |
+
+- **Tests:** one eight-row table replays real Matroska clusters remuxed from the existing four-second H.264/AAC fixture through setup byte/time caps, status/commit expiry, normal-history byte/time caps and status expiry, plus an in-bounds control. Each row records for 200 ms, verifies the exact offset and its sign in start/status/sidecar, and decodes video and AAC with `-xerror`. Negative fallback cases preserve their reason; the in-bounds control has a positive offset. The byte-cap reproduction uses an initially full reservation and a new boundary that fits on its own. Unit regressions cover the 32-byte fitting replacement, a 21-byte oversized boundary, and later fitting keys within a byte-limited or time-expired cluster. The original idle-expiry unit test now advances the clock instead of corrupting its cached timestamp. The older-request fallback test now expects immediate decodable media when a newer boundary is already buffered.
+- **orch-deslop:** reviewed the code, tests, cap audit and updated PR body. Replaced the nested cap-reason expression with direct branches. Full verification rerun passed after cleanup.
+- **Verification:**
+
+```text
+All checks passed!
+================= 841 passed, 278 skipped in 183.88s (0:03:03) =================
+```
+
+All 88 capture tests ran. Implementation commit: `a203020`.
+- **Follow-ups:** T3 must retain the negative fallback offsets; physical clock accuracy remains T6. Only owned capture files and this return handoff changed.
