@@ -67,6 +67,7 @@ None. If the clock mapping can't be done reliably from the ffmpeg pipe, for exam
 
 ---
 ## Receiver ack
+I will buffer complete clusters from the latest video keyframe under Service._lock, start takes from that buffer, and persist/return the mapped first-frame time and take offset. Byte/time caps and cold starts retain the pending fallback. Only capture code, permitted capture tests and these task handoffs will change. Timing qualification on videopc remains T6.
 
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)
