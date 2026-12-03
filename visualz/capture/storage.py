@@ -69,5 +69,13 @@ class RecordingDrive:
             raise
         return fd
 
+    def discard(self, name, fd):
+        identity = os.fstat(fd)
+        current = os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+        if (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino):
+            raise OSError("Recording file was replaced during setup")
+        os.unlink(name, dir_fd=self.fd)
+        os.fsync(self.fd)
+
     def close(self):
         os.close(self.fd)

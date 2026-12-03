@@ -73,6 +73,9 @@ class FakeDrive:
     def create(self, name):
         return os.open(self.path / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
 
+    def discard(self, name, fd):
+        (self.path / name).unlink()
+
     def close(self):
         self.closed = True
 
@@ -267,7 +270,10 @@ def test_no_frame_or_uuid_fails_without_starting_a_process():
         service.snapshot()
     with pytest.raises(ValueError, match="not streaming"):
         service.start_recording()
+    from types import SimpleNamespace
+
     service._header = b"header"
+    service._process = SimpleNamespace(poll=lambda: None)
     with pytest.raises(ValueError, match="UUID"):
         service.start_recording()
     with pytest.raises(ValueError, match="timestamp"):
@@ -478,3 +484,141 @@ def test_deliberate_close_does_not_fail_the_take(capture):
     assert result["video_packets"] > 0
     assert not result["recording"]
     assert result["error"] is None
+
+
+def test_stop_observes_dead_owner_before_supervisor_handles_eof(capture, monkeypatch):
+    from threading import Event
+
+    service, _ = capture
+    service.start_recording("dead-before-stop")
+    wait_for(lambda: service.status()["file_size"] > 0)
+    owner = service._process
+    eof, release = Event(), Event()
+    original_read = owner.stdout.read
+
+    def gated_read(size):
+        data = original_read(size)
+        if not data:
+            eof.set()
+            assert release.wait(10)
+        return data
+
+    monkeypatch.setattr(owner.stdout, "read", gated_read)
+    owner.kill()
+    owner.wait(timeout=2)
+    try:
+        assert eof.wait(2)
+        result = service.stop_recording()
+        assert result["video_packets"] > 0
+        assert "Camera capture exited" in result["error"]
+        assert not service.status()["streaming"]
+        with pytest.raises(ValueError, match="exited"):
+            service.start_recording("already-dead")
+    finally:
+        release.set()
+    wait_for(lambda: service._process is not None and service._process is not owner)
+    wait_for(lambda: service.status()["streaming"])
+    assert service.stop_recording()["error"] == result["error"]
+
+
+@pytest.mark.parametrize("close_owner", [False, True])
+@pytest.mark.parametrize("pause_at", ["drive", "muxer", "worker"])
+def test_start_rejects_owner_lost_during_setup(capture, monkeypatch, pause_at, close_owner):
+    from threading import Event, Thread
+
+    service, drives = capture
+    service.start_recording("previous-take")
+    wait_for(lambda: service.status()["file_size"] > 0)
+    previous_status = service.stop_recording()
+    previous = service._recording
+    owner = service._process
+    paused, release = Event(), Event()
+    muxers, outcomes = [], []
+
+    class GatedDrive(FakeDrive):
+        def create(self, name):
+            fd = super().create(name)
+            if pause_at == "drive":
+                paused.set()
+                assert release.wait(10)
+            return fd
+
+    drive = GatedDrive(drives[-1].path)
+    service.drive_factory = lambda uuid: drive
+    original_popen = subprocess.Popen
+
+    def popen(command, **kwargs):
+        process = original_popen(command, **kwargs)
+        if pause_at == "muxer" and "v4l2" not in command:
+            muxers.append(process)
+            paused.set()
+            assert release.wait(10)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    original_thread_start = Thread.start
+
+    def thread_start(thread):
+        original_thread_start(thread)
+        if pause_at == "worker" and thread.name == "camera-recording":
+            paused.set()
+            assert release.wait(10)
+
+    monkeypatch.setattr(Thread, "start", thread_start)
+
+    def start_take():
+        try:
+            outcomes.append(service.start_recording("offline-start"))
+        except Exception as exc:
+            outcomes.append(exc)
+
+    starter = Thread(target=start_take)
+    closer = None
+    starter.start()
+    try:
+        assert paused.wait(2)
+        if close_owner:
+            closer = Thread(target=service.close)
+            closer.start()
+            wait_for(lambda: service._closing)
+        else:
+            owner.kill()
+            owner.wait(timeout=2)
+        wait_for(lambda: service._header is None)
+    finally:
+        release.set()
+        starter.join(5)
+        if closer is not None:
+            closer.join(5)
+            assert not closer.is_alive()
+    assert not starter.is_alive()
+    assert len(outcomes) == 1 and isinstance(outcomes[0], ValueError), outcomes
+    assert "offline" in str(outcomes[0]) or "exited" in str(outcomes[0])
+    assert service._recording is previous
+    assert previous.status()["file"] == previous_status["file"]
+    assert not list(drive.path.glob("*offline-start*"))
+    assert drive.closed
+    assert all(process.poll() is not None for process in muxers)
+
+
+def test_start_rejects_muxer_dead_before_commit(capture, monkeypatch):
+    import visualz.capture as capture_module
+
+    service, drives = capture
+    created = []
+    original = capture_module._Recording
+
+    def dead_muxer(*args, **kwargs):
+        recording = original(*args, **kwargs)
+        recording.process.kill()
+        recording.process.wait(timeout=2)
+        created.append(recording)
+        return recording
+
+    monkeypatch.setattr(capture_module, "_Recording", dead_muxer)
+    with pytest.raises(OSError, match="muxer exited during setup"):
+        service.start_recording("dead-muxer")
+    assert not created[0].thread.is_alive()
+    assert drives[-1].closed
+    assert not list(drives[-1].path.glob("*dead-muxer*"))
+    assert service._recording is None

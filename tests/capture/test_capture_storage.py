@@ -100,3 +100,24 @@ def test_creation_syncs_directory_entry(mount, monkeypatch):
         assert synced == [drive.fd]
     finally:
         drive.close()
+
+
+def test_discard_setup_file_uses_pinned_directory_and_checks_identity(mount):
+    _, path = mount
+    drive = RecordingDrive("uuid")
+    fd = drive.create("setup.mp4")
+    try:
+        drive.discard("setup.mp4", fd)
+        assert not (path / "setup.mp4").exists()
+    finally:
+        os.close(fd)
+    fd = drive.create("replacement.mp4")
+    try:
+        (path / "replacement.mp4").unlink()
+        (path / "replacement.mp4").write_bytes(b"another file")
+        with pytest.raises(OSError, match="replaced"):
+            drive.discard("replacement.mp4", fd)
+        assert (path / "replacement.mp4").read_bytes() == b"another file"
+    finally:
+        os.close(fd)
+        drive.close()

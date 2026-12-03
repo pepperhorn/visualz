@@ -109,7 +109,7 @@ def reap(process, timeout=3):
 
 
 class _Recording:
-    def __init__(self, service, drive, fd, path, header):
+    def __init__(self, service, drive, fd, path, header, owner):
         self.service, self.drive, self.fd, self.path = service, drive, fd, path
         self.queue = Queue(16)
         self.end = Event()
@@ -119,6 +119,7 @@ class _Recording:
         self.free = 0
         self.error = None
         self.header = header
+        self.owner = owner
         self.pending = True
         self.video_packets = 0
         command = [
@@ -154,9 +155,29 @@ class _Recording:
             stderr=subprocess.DEVNULL,
             pass_fds=(fd,),
         )
-        os.set_blocking(self.process.stdin.fileno(), False)
-        self.thread = Thread(target=self._run, name="camera-recording", daemon=True)
-        self.thread.start()
+        self._commit = Event()
+        self._cancelled = False
+        self.thread = None
+        try:
+            os.set_blocking(self.process.stdin.fileno(), False)
+            self.thread = Thread(target=self._await_commit, name="camera-recording", daemon=True)
+            self.thread.start()
+        except Exception:
+            self.abort()
+            raise
+
+    def _await_commit(self):
+        self._commit.wait()
+        if not self._cancelled:
+            self._run()
+
+    def abort(self):
+        self._cancelled = True
+        self._commit.set()
+        if self.thread is not None and self.thread.is_alive():
+            self.thread.join()
+        self.process.stdin.close()
+        reap(self.process)
 
     def _write(self, data):
         data = memoryview(data)
@@ -276,7 +297,6 @@ class Service:
         self.drive_factory = drive_factory
         self.ffprobe = ffprobe
         self._lock, self._lifecycle = Lock(), RLock()
-        self._state_lock = Lock()
         self._closing = False
         self._closed = Event()
         self._closed.set()
@@ -348,7 +368,7 @@ class Service:
         ]
 
     def start(self):
-        with self._state_lock:
+        with self._lock:
             if self._closing:
                 raise ValueError("Capture service is closing")
             if self._thread and self._thread.is_alive():
@@ -357,7 +377,7 @@ class Service:
             self._thread = Thread(target=self._run, name="camera-capture", daemon=True)
             self._thread.start()
 
-    def _read_frames(self, stream):
+    def _read_frames(self, stream, owner):
         size = self.frame_size[0] * self.frame_size[1] * 3
         while not self._stop.is_set():
             data = bytearray()
@@ -368,6 +388,8 @@ class Service:
                 data.extend(chunk)
             image = Image.frombytes("RGB", self.frame_size, bytes(data))
             with self._lock:
+                if self._process is not owner:
+                    return
                 if self._frames > self._last_read:
                     self._dropped += 1
                 self._frame, self._frame_time = image, time.monotonic()
@@ -380,7 +402,7 @@ class Service:
             frames = None
             process = None
             try:
-                with self._state_lock:
+                with self._lock:
                     if self._stop.is_set():
                         break
                     process = subprocess.Popen(
@@ -395,11 +417,16 @@ class Service:
                 write_fd = None
                 stream = os.fdopen(read_fd, "rb", buffering=0)
                 read_fd = None
-                frames = Thread(target=self._read_frames, args=(stream,), daemon=True)
+                frames = Thread(target=self._read_frames, args=(stream, process), daemon=True)
                 frames.start()
                 self._decoder = "vaapi" if hardware else "software"
                 for header, cluster in clusters(process.stdout, timeout=5, stop=self._stop):
                     with self._lock:
+                        if self._stop.is_set():
+                            break
+                        error = self._owner_error_locked(process)
+                        if error:
+                            raise OSError(error)
                         self._header = header
                         self._error = None
                         recording = self._recording
@@ -415,15 +442,18 @@ class Service:
                                 recording.end.set()
                     if self._stop.is_set():
                         break
-                if not self._stop.is_set():
-                    raise OSError(f"Camera capture exited ({process.poll()})")
+                with self._lock:
+                    if not self._stop.is_set():
+                        raise OSError(f"Camera capture exited ({process.poll()})")
             except (OSError, ValueError) as exc:
                 with self._lock:
-                    self._error = str(exc)
-                    recording = self._recording
-                    if recording and not recording.end.is_set() and not self._stop.is_set():
-                        recording.error = recording.error or self._error
+                    if not self._stop.is_set():
+                        self._fail_owner_locked(process, str(exc))
             finally:
+                with self._lock:
+                    if self._process is process:
+                        self._process = None
+                        self._header = self._frame = None
                 if write_fd is not None:
                     os.close(write_fd)
                 if process is not None:
@@ -436,10 +466,7 @@ class Service:
                     stream.close()
                 if read_fd is not None:
                     os.close(read_fd)
-                with self._lock:
-                    self._header = self._frame = None
                 self.stop_recording()
-                self._process = None
             if hardware:
                 hardware = False
             if not self._stop.wait(0.5):
@@ -466,6 +493,27 @@ class Service:
             raise ValueError("No current camera frame")
         return image.copy()
 
+    def _owner_error_locked(self, owner):
+        if owner is None or self._process is not owner:
+            return "Camera capture generation is offline"
+        code = owner.poll()
+        return None if code is None else f"Camera capture exited ({code})"
+
+    def _fail_owner_locked(self, owner, error):
+        self._error = error
+        recording = self._recording
+        if recording and recording.owner is owner and not recording.end.is_set():
+            recording.error = recording.error or error
+
+    def _end_recording_locked(self):
+        recording = self._recording
+        if recording and not recording.end.is_set():
+            error = self._owner_error_locked(recording.owner)
+            if error:
+                self._fail_owner_locked(recording.owner, error)
+            recording.end.set()
+        return recording
+
     def start_recording(self, take_id=None, *, take_timestamp=None):
         """Reuse an audio take's id and YYYY-MM-DD_HH-MM-SS timestamp when linked."""
         if take_timestamp is not None and not re.fullmatch(
@@ -479,32 +527,53 @@ class Service:
                 raise ValueError("Camera is already recording")
             self.stop_recording()
             with self._lock:
-                header = self._header
-            if header is None:
-                raise ValueError("Camera is not streaming")
+                owner, header = self._process, self._header
+                if self._closing or self._stop.is_set() or header is None:
+                    raise ValueError("Camera is not streaming")
+                error = self._owner_error_locked(owner)
+                if error:
+                    raise ValueError(error)
             if not self.expected_uuid:
                 raise ValueError("Configure the VZREC filesystem UUID before recording")
             drive = self.drive_factory(self.expected_uuid)
-            fd = None
+            fd = recording = None
             try:
                 drive.check_space(self.minimum_free_bytes)
                 stamp = take_timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
                 name = stamp + "-" + (take_id or uuid4().hex[:8]) + "-camera"
                 name += ".mp4" if self.input_format == "h264" else ".mkv"
                 fd = drive.create(name)
-                recording = _Recording(self, drive, fd, drive.path / name, header)
                 with self._lock:
+                    error = self._owner_error_locked(owner)
+                    if error or self._closing or self._stop.is_set():
+                        raise ValueError(error or "Camera is closing")
+                recording = _Recording(self, drive, fd, drive.path / name, header, owner)
+                with self._lock:
+                    error = self._owner_error_locked(owner)
+                    if error or self._closing or self._stop.is_set():
+                        raise ValueError(error or "Camera is closing")
+                    if recording.process.poll() is not None:
+                        raise OSError("Video recording muxer exited during setup")
                     self._recording = recording
+                    recording._commit.set()
+                    return recording.status()
             except Exception:
+                if recording is not None:
+                    recording.abort()
                 if fd is not None:
-                    os.close(fd)
-                drive.close()
+                    try:
+                        drive.discard(name, fd)
+                    finally:
+                        os.close(fd)
+                        drive.close()
+                else:
+                    drive.close()
                 raise
-            return recording.status()
 
     def stop_recording(self):
         with self._lifecycle:
-            recording = self._recording
+            with self._lock:
+                recording = self._end_recording_locked()
             if recording:
                 recording.stop()
             return self.status()
@@ -514,7 +583,9 @@ class Service:
             recording = self._recording
             result = dict(
                 device=self.device,
-                streaming=self._header is not None,
+                streaming=(
+                    self._header is not None and not self._owner_error_locked(self._process)
+                ),
                 decoder=self._decoder,
                 frames=self._frames,
                 dropped_frames=self._dropped,
@@ -529,11 +600,12 @@ class Service:
         return result
 
     def close(self):
-        with self._state_lock:
+        with self._lock:
             already_closing = self._closing
             if not already_closing:
                 self._closing = True
                 self._closed.clear()
+                self._end_recording_locked()
                 self._stop.set()
                 thread = self._thread
         if already_closing:
@@ -544,6 +616,6 @@ class Service:
                 thread.join()
             self.stop_recording()
         finally:
-            with self._state_lock:
+            with self._lock:
                 self._closing = False
                 self._closed.set()

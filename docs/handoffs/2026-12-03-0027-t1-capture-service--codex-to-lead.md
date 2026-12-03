@@ -53,14 +53,14 @@ None for T1. Hardware CPU/fps, VAAPI support, Tiny/Zoom format behavior and 30-m
 ## Return
 - **Outcome:** done
 - **PR:** https://github.com/pepperhorn/visualz/pull/43
-- **Commits:** receiver acknowledgement 5b9e0eb; implementation dfee27c, fix round 1 at 431e7e4, and fix round 2 on this task branch.
+- **Commits:** receiver acknowledgement 5b9e0eb; implementation dfee27c, fix round 1 at 431e7e4, fix round 2 at 5d042d1, and fix round 3 on this task branch.
 - **Verification output:**
   ```text
   $ .venv/bin/ruff check . && .venv/bin/pytest
   All checks passed!
-  ================= 700 passed, 251 skipped in 71.99s (0:01:11) ==================
+  ================= 709 passed, 251 skipped in 83.42s (0:01:23) ==================
   ```
-  The skipped tests require optional browser/GL/display or media capabilities. All 32 capture tests ran, including real ffmpeg/ffprobe decoded-frame checks for both formats.
+  The skipped tests require optional browser/GL/display or media capabilities. All 41 capture tests ran, including real ffmpeg/ffprobe decoded-frame checks for both formats.
 - **orch-deslop:** reviewed committed/staged changes and prose; no redundant comments or abstractions to remove. Re-ran full verification.
 - **Out-of-scope issues found:** recorder guard currently supports USB only; 0025 T2 still owns that change.
 - **Follow-ups:** T3 configures service, UUID, microphone and linked-take timestamp; T6 measures startup alignment and performance on videopc.
@@ -97,3 +97,19 @@ All checks passed!
 ================= 700 passed, 251 skipped in 71.99s (0:01:11) ==================
 ```
 All 32 capture tests ran. Reviewed the diff and prose under orch-deslop; no unnecessary code or comments to remove. Only T1-owned files changed.
+
+## Fix round 3
+Review: https://github.com/pepperhorn/visualz/pull/43#pullrequestreview-6165242448 (reviewed 5d042d1).
+
+- Capture publication/retirement, frame publication, recording publication and logical Stop now use one shared state lock. Each recording retains its exact capture-owner process object. Stop polls that owner and latches failure before setting the take's end flag, so a dead owner cannot become a clean operator stop while the supervisor is delayed. Close uses the same logical-stop helper before intentional capture shutdown.
+- Start captures the owner generation with its header, leaves drive/muxer/worker setup outside the frame lock, then rechecks owner identity, process liveness and closing state before committing the take. The prepared recording worker waits on a commit event; it writes nothing until this final check succeeds. A failed setup aborts and reaps the unused muxer/worker, removes the setup file through the pinned directory descriptor and preserves the previous recording object. Discard verifies the exact created inode before unlinking and syncs the directory.
+- The audit also checks owner health before publishing a cluster, retires a generation under the lock before reaping it, rejects stale frame-reader publications, makes streaming status reflect actual owner liveness and rejects a muxer that has already exited during setup. Blocking process waits, file cleanup and drive setup stay outside the shared lock.
+- Deterministic tests gate stdout EOF after confirmed capture death and invoke Stop before supervisor handling; the failure persists after restart. Start tests gate file creation, muxer launch and recording-worker startup, then kill capture or begin Close and wait for retirement. They require synchronous rejection, removal of the empty file, retention of the previous take and child reaping. Another test rejects an already-dead prepared muxer. Storage tests cover setup-file discard and refusal to delete a replacement inode.
+
+Verification after fixes and orch-deslop:
+```text
+$ .venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+================= 709 passed, 251 skipped in 83.42s (0:01:23) ==================
+```
+All 41 capture tests ran. Reviewed the code and prose under orch-deslop; no redundant comments or abstractions to remove. Only T1-owned files changed. Physical hardware and power-loss qualification remain as listed above.
