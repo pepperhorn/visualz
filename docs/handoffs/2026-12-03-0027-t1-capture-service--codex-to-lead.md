@@ -53,14 +53,14 @@ None for T1. Hardware CPU/fps, VAAPI support, Tiny/Zoom format behavior and 30-m
 ## Return
 - **Outcome:** done
 - **PR:** https://github.com/pepperhorn/visualz/pull/43
-- **Commits:** receiver acknowledgement 5b9e0eb; implementation dfee27c and the final PR-link update on the task branch.
+- **Commits:** receiver acknowledgement 5b9e0eb; implementation dfee27c, fix round 1 at 431e7e4, and fix round 2 on this task branch.
 - **Verification output:**
   ```text
   $ .venv/bin/ruff check . && .venv/bin/pytest
   All checks passed!
-  ================= 696 passed, 251 skipped in 71.47s (0:01:11) ==================
+  ================= 700 passed, 251 skipped in 71.99s (0:01:11) ==================
   ```
-  The skipped tests require optional browser/GL/display or media capabilities. All 31 capture tests ran, including real ffmpeg/ffprobe decoded-frame checks for both formats.
+  The skipped tests require optional browser/GL/display or media capabilities. All 32 capture tests ran, including real ffmpeg/ffprobe decoded-frame checks for both formats.
 - **orch-deslop:** reviewed committed/staged changes and prose; no redundant comments or abstractions to remove. Re-ran full verification.
 - **Out-of-scope issues found:** recorder guard currently supports USB only; 0025 T2 still owns that change.
 - **Follow-ups:** T3 configures service, UUID, microphone and linked-take timestamp; T6 measures startup alignment and performance on videopc.
@@ -83,3 +83,17 @@ All checks passed!
 ================= 696 passed, 251 skipped in 71.47s (0:01:11) ==================
 ```
 All 31 capture tests ran. The running-worker test also covers explicit, null and empty device selections. The concurrent stop/close/capture-exit test verifies both capture and recording children are reaped. Diff and prose reviewed under orch-deslop; no redundant code or comments to remove. Only T1-owned files changed.
+
+## Fix round 2
+Reviewed head: 431e7e4. Both findings reproduced with failing regressions before the fixes.
+
+- Unexpected camera-owner exit or stall is now latched on the active recording before finalization. Live capture health can recover independently; restarting capture cannot erase the take's failure. Recording-worker errors preserve an earlier failure. The supervision regression kills capture, waits for the replacement to stream, then checks Stop still reports the interrupted take with verified video packets. A failed new start preserves that failure; a successful new take starts with a clear error. A deliberate service close is separately tested and does not fail a valid take.
+- Discovery exclusion and snapshot ownership compare `os.path.realpath` results. The running-worker regression uses a real symlink as the service device, with picture sets using the canonical node or automatic selection. Discovery never opens the owned canonical node, and still capture uses the service frame. A genuinely different camera retains its old still path.
+
+Verification after fixes and orch-deslop:
+```text
+$ .venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+================= 700 passed, 251 skipped in 71.99s (0:01:11) ==================
+```
+All 32 capture tests ran. Reviewed the diff and prose under orch-deslop; no unnecessary code or comments to remove. Only T1-owned files changed.

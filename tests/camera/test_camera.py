@@ -119,9 +119,10 @@ def test_capture_controls_and_saved_photo_restore(tmp_path, monkeypatch):
         store.close()
 
 
+@pytest.mark.parametrize("service_alias", [False, True])
 @pytest.mark.parametrize("managed_device", [None, "", "/dev/video-owned"])
 def test_running_worker_skips_owned_device_and_preserves_other_camera(
-    tmp_path, monkeypatch, managed_device
+    tmp_path, monkeypatch, managed_device, service_alias
 ):
     from io import BytesIO
     from pathlib import Path
@@ -129,7 +130,13 @@ def test_running_worker_skips_owned_device_and_preserves_other_camera(
     import struct
     from types import SimpleNamespace
 
-    owned, other = "/dev/video-owned", "/dev/video-other"
+    owned, other = str(tmp_path / "video-owned"), str(tmp_path / "video-other")
+    Path(owned).touch()
+    Path(other).touch()
+    alias = tmp_path / "camera-by-id"
+    alias.symlink_to(owned)
+    if managed_device == "/dev/video-owned":
+        managed_device = owned
     opened, grabbed = [], []
     original_open, original_glob = os.open, Path.glob
 
@@ -150,10 +157,10 @@ def test_running_worker_skips_owned_device_and_preserves_other_camera(
         struct.pack_into("II", capability, 84, 1, 0)
 
     class Capture:
-        device = owned
+        device = str(alias) if service_alias else owned
 
         def devices(self):
-            return [dict(id=owned, name="Managed camera")]
+            return [dict(id=self.device, name="Managed camera")]
 
         def snapshot(self):
             return Image.new("RGB", (32, 24), "blue")
@@ -186,7 +193,7 @@ def test_running_worker_skips_owned_device_and_preserves_other_camera(
         assert grabbed == [other]
         assert worker.latest("crowd").size == (32, 24)
         assert worker.latest("other").size == (40, 20)
-        assert worker.devices()[0] == dict(id=owned, name="Managed camera")
+        assert worker.devices()[0] == dict(id=Capture.device, name="Managed camera")
     finally:
         worker.close()
         store.close()

@@ -162,6 +162,20 @@ def test_capture_supervision_finalizes_recording_and_restarts(capture):
     assert not service.status()["recording"]
     assert drives[-1].closed
     assert service._recording.process.poll() == 0
+    stopped = service.stop_recording()
+    assert "Camera capture exited" in stopped["error"]
+    assert stopped["video_packets"] > 0
+    assert stopped["streaming"]
+    # A failed start must not erase the previous take's failure.
+    reserve = service.minimum_free_bytes
+    service.minimum_free_bytes = FakeDrive.free + 1
+    with pytest.raises(OSError, match="reserve"):
+        service.start_recording("failed-start")
+    assert service.stop_recording()["error"] == stopped["error"]
+    service.minimum_free_bytes = reserve
+    assert service.start_recording("next-take")["error"] is None
+    wait_for(lambda: service.status()["file_size"] > 0)
+    assert service.stop_recording()["error"] is None
 
 
 def test_muxer_failure_and_close_reap_children(capture):
@@ -453,3 +467,14 @@ def test_stop_close_and_capture_exit_reap_all_children(capture):
     assert owner.poll() is not None
     assert muxer.poll() is not None
     assert not service._thread.is_alive()
+
+
+def test_deliberate_close_does_not_fail_the_take(capture):
+    service, _ = capture
+    service.start_recording("deliberate-close")
+    wait_for(lambda: service.status()["file_size"] > 0)
+    service.close()
+    result = service.stop_recording()
+    assert result["video_packets"] > 0
+    assert not result["recording"]
+    assert result["error"] is None

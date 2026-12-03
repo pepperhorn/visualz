@@ -16,9 +16,10 @@ from PIL import Image, ImageEnhance, ImageOps
 
 
 def discover_devices(exclude=()):
+    exclude = {os.path.realpath(path) for path in exclude}
     result = []
     for path in sorted(Path("/dev").glob("video*")):
-        if str(path) in exclude:
+        if os.path.realpath(path) in exclude:
             continue
         try:
             descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
@@ -87,7 +88,8 @@ class Worker:
 
     def _capture(self, config):
         if self.capture_service is not None and (
-            not config["device"] or config["device"] == self.capture_service.device
+            not config["device"]
+            or os.path.realpath(config["device"]) == os.path.realpath(self.capture_service.device)
         ):
             image = self.capture_service.snapshot()
         else:

@@ -189,7 +189,7 @@ class _Recording:
                 self._write(data)
                 self.bytes = os.fstat(self.fd).st_size
         except (OSError, ValueError) as exc:
-            self.error = str(exc)
+            self.error = self.error or str(exc)
         finally:
             self.end.set()
             self.process.stdin.close()
@@ -415,9 +415,14 @@ class Service:
                                 recording.end.set()
                     if self._stop.is_set():
                         break
-                raise OSError(f"Camera capture exited ({process.poll()})")
+                if not self._stop.is_set():
+                    raise OSError(f"Camera capture exited ({process.poll()})")
             except (OSError, ValueError) as exc:
-                self._error = str(exc)
+                with self._lock:
+                    self._error = str(exc)
+                    recording = self._recording
+                    if recording and not recording.end.is_set() and not self._stop.is_set():
+                        recording.error = recording.error or self._error
             finally:
                 if write_fd is not None:
                     os.close(write_fd)
