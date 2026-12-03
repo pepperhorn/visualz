@@ -83,3 +83,20 @@ All checks passed!
 
 All 67 capture tests ran, including existing lifecycle races. Implementation commit: `56217c4`.
 - **Decisions / follow-ups:** no hardware accuracy claim changed; T6 still qualifies the fixed per-generation clock mapping on videopc. Only previously owned capture code/tests and this return handoff changed.
+
+## Fix round 2
+- **Reviewed head:** 13b3b42b6c85904e7feea695dc3ec9b80ed8ff62; review r2 found a setup-to-live hand-off gap and first-keyframe selection in multi-keyframe clusters.
+- **Setup hand-off:** every Start now registers a bounded preparation buffer under `Service._lock`, including when history is cold, expired or lacks a covering keyframe. Relay arrivals update this buffer throughout drive/file/muxer setup. If a covering keyframe arrives, select it; otherwise retain the first available decodable fallback boundary and its subsequent clusters. Commit snapshots that buffer, detaches preparation and publishes the recording in the same critical section. Later arrivals go to the recording queue. Slow operations remain outside the lock. Caps still invalidate preparation rather than allow unbounded storage.
+- **Fallback metadata:** a fallback keyframe newer than the request produces a negative offset and preserves the original fallback reason, such as `time_limit`, even when Start returns with playable media already prepared and `pending=False`. A fallback with no retained keyframe still returns pending. New eligible boundaries may improve the selected start during setup without discarding necessary continuation after the selected boundary.
+- **Latest eligible keyframe:** retained boundary clusters keep every independent video block. Start chooses the maximum mapped keyframe PTS at or before `start_at` and passes that exact block to the cluster trimmer. Metadata uses the same selected PTS. The pending path uses the same selector, choosing the first later boundary only when no eligible boundary exists. Retained audio timestamps and block payloads stay unchanged.
+- **Tests:** deterministic keyframe injection during drive setup and prepared muxer creation covers cold and expired history, preserves continuation across publication without gaps or duplicates, verifies negative offset/reason persistence and decodable packet validation. A real four-second H.264/AAC fixture gates expired-history setup until the next boundary, then stops after 200 ms and decodes with `-xerror`. Synthetic all-keyframe MJPEG and multi-keyframe H.264 clusters verify the 43 ms offset instead of 243 ms, exact-boundary selection, exclusion of future keys and audio trimming. The earlier BlockGroup regression now also checks timestamp-aware selection of its retained boundary.
+- **orch-deslop:** reviewed the fix diff, tests, return notes and updated PR body. No further cleanup was needed. Full verification rerun passed after review.
+- **Verification:**
+
+```text
+All checks passed!
+================= 829 passed, 278 skipped in 164.00s (0:02:43) =================
+```
+
+All 76 capture tests ran. Implementation commit: `acb8787`.
+- **Follow-ups:** T3 should treat `preroll_fallback` and negative offsets as missing take coverage even when pending is already false; T6 still qualifies physical clock accuracy. Only owned capture files and this return handoff changed.
