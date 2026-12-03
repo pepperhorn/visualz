@@ -90,5 +90,7 @@ None known. If the recorder take hook needs a cross-process protocol change bigg
 ---
 ## Receiver ack
 
+I understand T3 owns stage wiring, PTZ commands with a dead-man stop, six persisted positions, recording status and the audio-take link. I will change only the declared files. Blocked: AC5 requires actual audio/video starts within 100 ms, but capture starts pending until a future keyframe; the recorder starts audio independently. I will verify this existing behavior and return the scope question before changing the recording protocol or capture design.
+
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)
