@@ -5,7 +5,7 @@
 - **Ledger:** 0027 · **Spec:** [0027](../specs/0027-tiny-live-feed.md) · **Plan:** [T1](../plans/0027-tiny-live-feed.md)
 - **Branch:** orch/0027-t1-capture-service
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-ec8bf0ed-6f752ce955a5f121
-- **PR:** https://github.com/pepperhorn/visualz/pull/43
+- **PR:** https://github.com/pepperhorn/visualz/pull/49 (follow-up; #43 merged at e5c59bd)
 - **Base commit:** 406c626
 - **Port:** 5471 (unused)
 - **Status:** closed
@@ -52,7 +52,7 @@ None for T1. Hardware CPU/fps, VAAPI support, Tiny/Zoom format behavior and 30-m
 
 ## Return
 - **Outcome:** done
-- **PR:** https://github.com/pepperhorn/visualz/pull/43
+- **PR:** https://github.com/pepperhorn/visualz/pull/49 (follow-up; #43 merged at e5c59bd)
 - **Commits:** receiver acknowledgement 5b9e0eb; implementation dfee27c, fix round 1 at 431e7e4, fix round 2 at 5d042d1, fix round 3 at 10d2238, fix round 4 at e5c59bd, and fix round 5 on this task branch.
 - **Verification output:**
   ```text
@@ -130,7 +130,7 @@ All checks passed!
 All 46 capture tests ran. The earlier Close/setup matrix now accepts the explicit `closing` rejection reason. Reviewed the code and prose under orch-deslop; no unnecessary code or comments to remove. Only T1-owned files changed.
 
 ## Fix round 5
-Review: https://github.com/pepperhorn/visualz/pull/43#pullrequestreview-6165660437 (reviewed e5c59bd). Implements the human-approved shared-lock design.
+Review: https://github.com/pepperhorn/visualz/pull/43#pullrequestreview-6165660437 (reviewed e5c59bd). Implements the human-approved shared-lock design. PR #43 was merged at e5c59bd while this fix was underway. The fix is commit 3865eb5, reviewed through follow-up draft PR https://github.com/pepperhorn/visualz/pull/49; it is not part of the original merge.
 
 The parser now only parses bytes. The per-owner input deadline lives in Service, and the supervisor, Start, Stop and status check that same deadline under `Service._lock`. Timeout comparison and failure publication happen in that single critical section. Pipe selection/reads, process/thread spawning, disk operations and all joins/reaping run outside it. Spawn results and prepared recording workers are rechecked under the lock before publication. Capture launch has a per-generation completion event so Close can wait outside the lock even when thread/process creation is paused.
 
