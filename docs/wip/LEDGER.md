@@ -29,7 +29,7 @@ Next ID: 0018
 | 0033 | [quick] Scenes: sticky composite preview at top, controls below, Show/Hide toggle | changes-requested | child 0033-fix-review-2 | implement: codex/gpt-6.1-sol | orch/0033-scenes-sticky-preview | https://github.com/pepperhorn/visualz/pull/45 | — | 0033-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0033-scenes-sticky-preview--lead-to-codex.md) | 2026-12-03 |
 | 0034 | Live stage mirror in the control UI (S26) | changes-requested | child 0034-t1-fix-review-3; T2 UI waits for 0033 | implement: codex/gpt-6.1-sol | orch/0034-t1-stage-mirror | https://github.com/pepperhorn/visualz/pull/44 | — | 0034-t1-impl-r1 | — | — | [T1](../handoffs/2026-12-03-0034-t1-stage-mirror--lead-to-codex.md) | 2026-12-03 |
 | 0035 | [quick] Stage fps sampler off-by-one (S24) | closed | — | implement: codex/gpt-6.1-sol | orch/0035-fps-sampler | https://github.com/pepperhorn/visualz/pull/46 | — | 0035-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0035-fps-sampler--lead-to-codex.md) | 2026-12-03 |
-| 0036 | [quick] Friendly Audio input picker | in-review | review 0036-review-r1 | codex/gpt-6.1-sol | orch/0036-audio-input-picker | https://github.com/pepperhorn/visualz/pull/47 | /home/t3box/.t3/worktrees/visualz/t3-7ac003fc-4f201b2bac543597 | 0036-impl-r1 · 0036-review-r1 | — | — | [quick](../handoffs/2026-12-03-0036-audio-input-picker--lead-to-codex.md) | 2026-12-03 |
+| 0036 | [quick] Friendly Audio input picker | ready | human: approve #47 merge; diff exceeds auto-merge limit | codex/gpt-6.1-sol | orch/0036-audio-input-picker | https://github.com/pepperhorn/visualz/pull/47 | /home/t3box/.t3/worktrees/visualz/t3-7ac003fc-4f201b2bac543597 | 0036-impl-r1 · 0036-review-r1 | — | — | [quick](../handoffs/2026-12-03-0036-audio-input-picker--lead-to-codex.md) | 2026-12-03 |
 
 ## Done / closed
 
@@ -92,6 +92,8 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+
+2026-12-03 0036 ready — R1 approved 77b5722 at https://github.com/pepperhorn/visualz/pull/47. Ruff, diff and 17 targeted Chromium tests passed. Separate 320px verification preserved saved aliases and mono device-only writes. No hardware test or hosted checks. Await merge approval due to size.
 
 2026-12-03 0036 in-review — PR #47 77b5722, 989 tests passed at code-equivalent 8dff5c3. Exact-head Codex reviewer node:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0036-review-r1; thread:delegated-task:command%3Amcp%3A752603e2-f303-47e0-abd3-37af1bb6459a%3Adelegate-task%3A0036-review-r1.
 
