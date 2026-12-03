@@ -40,3 +40,6 @@ The 0025 hardware qualification on videopc (Intel HD 530, HDMI screen whose EDID
 git diff --stat main...HEAD
 ```
 The lead checks on videopc after merge with `curl http://localhost:<port>/api/stage/status` and `sudo grep -m1 "mode:" /sys/kernel/debug/dri/1/state`.
+
+## Receiver ack
+I will resolve auto output size before GL renderer detection, preserve explicit sizes and Pi low output, request vsync with a paced fallback, and research SDL 2.32 progressive-mode selection. I will edit only the owned GL/profile/detection files, tests, and 0031 handoffs; `visualz/__main__.py` stays untouched. SDL interlace selection limits and any required host workaround will be documented in the return handoff.
