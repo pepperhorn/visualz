@@ -9,6 +9,7 @@ from visualz.schema.profiles import profile_defaults, resolve_profile
 from visualz.render.shaders import BODIES, fragment, POST
 from visualz.render.control import Cycle, successor
 from visualz.render.motion import Motion
+from visualz.render.mirror import attach as attach_mirror
 from visualz.render.sources import Sources, ClipClock
 from visualz.overlay.layout import colour as rgba
 
@@ -88,6 +89,7 @@ class Engine:
         store.runtime.register_command("gallery", "next", self.next)
         store.runtime.register_command("gallery", "prev", self.prev)
         store.runtime.publish_status("stage", {"hardware_profile": self.detected})
+        self.mirror = attach_mirror(context, store.runtime, self.detected)
 
     def next(self):
         self.manual = 1
@@ -564,6 +566,8 @@ class Engine:
         self.flipped.draw(self.post)
 
     def close(self):
+        if self.mirror is not None:
+            self.mirror.close()
         self.media.close()
         for resource in [
             *self.programs.values(),

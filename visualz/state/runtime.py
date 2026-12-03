@@ -64,6 +64,7 @@ class Runtime:
         self._commands = Queue(maxsize=128)
         self._status = {}
         self._images = {}
+        self._image_requests = {}
         self._results = OrderedDict()
         self.coerce = JsonCoercer()
 
@@ -211,6 +212,18 @@ class Runtime:
                 images[name] = metadata
             self._status["images"] = images
 
+    def track_image_demand(self, name):
+        """Opt in to fetch tracking, including fetches before the first publication."""
+        with self._lock:
+            self._image_requests.setdefault(name, None)
+
+    def image_demanded(self, name, within=10):
+        with self._lock:
+            requested = self._image_requests.get(name)
+            return requested is not None and time.monotonic() - requested < within
+
     def image(self, name):
         with self._lock:
+            if name in self._image_requests:
+                self._image_requests[name] = time.monotonic()
             return self._images.get(name)
