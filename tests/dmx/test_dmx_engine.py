@@ -17,6 +17,15 @@ def fixture(profiles, number, address=1, mode=-1):
     return Patch(f'f{number}', profile, profile.modes[mode], address, f'Fixture {number}')
 
 
+def qualify_test_rig(engine):
+    # Explicit fake calibration for live-control tests; lock tests omit these.
+    channels = {'f2': ('Strobe',), 'f3': ('XY speed', 'Jump speed'),
+                'f4': ('Strobe',), 'f5': ('Strobe',), 'f6': ('Program speed',)}
+    for fixture_id in engine.patches:
+        for channel in channels.get(fixture_id, ()):
+            engine.safety.qualify_channel(fixture_id, channel, (0, 255))
+
+
 def test_patch_validation_and_startup(profiles):
     patch = fixture(profiles, 6)
     assert Engine([patch]).tick(0) == bytes(512)
@@ -34,6 +43,7 @@ def test_patch_validation_and_startup(profiles):
 
 def test_six_profiles_exact_controls(profiles):
     engine = Engine([fixture(profiles, n, 1 + (n - 1) * 20) for n in range(1, 7)])
+    qualify_test_rig(engine)
     engine.set_colour('f6', (255, 128, 32))
     engine.set_control('f6', 'colour', 0.5, channel='White')
     engine.set_control('f6', 'colour', 1, channel='UV')
@@ -59,6 +69,7 @@ def test_six_profiles_exact_controls(profiles):
 
 def test_groups_looks_fades_and_slots(profiles):
     engine = Engine([fixture(profiles, 6), fixture(profiles, 5, 30), fixture(profiles, 1, 60)])
+    qualify_test_rig(engine)
     engine.safety.unlock_programs('f5', 'Auto', (0, 255))
     engine.set_group('wash', ['f6', 'f5'])
     engine.set_colour('wash', (0, 0, 0))
@@ -86,6 +97,7 @@ def test_groups_looks_fades_and_slots(profiles):
 
 def test_audio_smoothing_and_palette(profiles):
     engine = Engine([fixture(profiles, 6)])
+    qualify_test_rig(engine)
     engine.add_route(Route('f6', 'bass', minimum=0.2, maximum=0.8, depth=0.5,
                            attack=1, release=2))
     engine.tick(0, {'bass': 0})
@@ -101,6 +113,7 @@ def test_audio_smoothing_and_palette(profiles):
 
 def test_beat_chase_sequence_and_cap(profiles):
     engine = Engine([fixture(profiles, 1)])
+    qualify_test_rig(engine)
     engine.add_route(Route('f1', 'beat', action='chase', kind='macro',
                            channel='Derby colours', steps=({'macro': 0}, {'macro': 1})))
     assert engine.tick(0, {'beat_sequence': 0})[2] == 0
@@ -119,6 +132,7 @@ def test_imported_fine_resolution_and_slot_kind(profiles):
             {'type': 'WheelSlot', 'dmxRange': [128, 255]}]}},
         'modes': [{'name': 'fine', 'channels': ['Pan', 'Wheel', 'Pan fine']}]})
     engine = Engine([Patch('fine', profile, 'fine', 1)])
+    qualify_test_rig(engine)
     engine.set_control('fine', 'pan', 0.5)
     engine.set_control('fine', 'wheel', 1)
     assert engine.tick(0)[:3] == bytes([128, 128, 0])
@@ -126,6 +140,7 @@ def test_imported_fine_resolution_and_slot_kind(profiles):
 
 def test_tick_budget(profiles):
     engine = Engine([fixture(profiles, n, 1 + (n - 1) * 20) for n in range(1, 7)])
+    qualify_test_rig(engine)
     engine.set_group('all', list(engine.patches))
     for feature in ('level', 'bass', 'mid', 'treble'):
         engine.add_route(Route('all', feature, attack=0.1, release=0.2))
@@ -149,6 +164,7 @@ def test_invalid_routes(kwargs):
 
 def test_routes_map_full_raw_and_slot_domains(profiles):
     engine = Engine([fixture(profiles, 6), fixture(profiles, 1, 30)])
+    qualify_test_rig(engine)
     engine.add_route(Route('f1', 'level', kind='program', channel='Effect selection'))
     engine.add_route(Route('f6', 'bass', kind='raw', channel='White'))
     frame = engine.tick(0, {'level': 1, 'bass': 0.5})
@@ -158,6 +174,7 @@ def test_routes_map_full_raw_and_slot_domains(profiles):
 
 def test_non_rgb_picker_palette_and_explicit_emitter_off(profiles):
     engine = Engine([fixture(profiles, 1), fixture(profiles, 6, 30)])
+    qualify_test_rig(engine)
     engine.set_control('f1', 'colour', 1, channel='White')
     engine.set_control('f1', 'colour', 1, channel='UV')
     engine.set_colour('f1', (0, 0, 0))

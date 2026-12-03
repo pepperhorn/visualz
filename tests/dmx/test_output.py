@@ -385,6 +385,7 @@ def test_fog_off_rearm_and_hard_expiry_across_stalled_producer():
     profile = load_builtin_profiles()['f2-beamz-rage1500']
     engine = Engine([Patch('fog', profile, '6ch', 1)], settings=SafetySettings(
         smoke_max_burst=0.2, smoke_cooldown=0))
+    engine.safety.qualify_channel('fog', 'Strobe', (0, 255))
     assert engine.safety.settings.smoke_cooldown == 1
     serial = Serial()
     output = DMXOutput(serial_factory=lambda **kwargs: serial, stale_timeout=2)

@@ -11,7 +11,7 @@
 - **Status:** closed
 
 ## Goal
-Deliver a deterministic 512-byte engine with fixture controls, groups, looks, fades, audio routes, palette follow and a final safety pass. Implementation is complete; hardware qualification remains T6.
+Deliver a deterministic 512-byte engine with fixture controls, groups, looks, fades, audio routes, palette follow and a final safety pass. Implementation is complete; hardware qualification remains T6. The human-approved r4 deny-by-default contract below supersedes earlier fallback and calibration descriptions.
 
 ## Context you need
 Read the [dispatch handoff](2026-12-03-0026-t3-dmx-engine--lead-to-codex.md), [spec](../specs/0026-dmx-lighting.md), [plan](../plans/0026-dmx-lighting.md) and [ADR 0002](../decisions/0002-native-renderer.md).
@@ -28,7 +28,7 @@ Read the [dispatch handoff](2026-12-03-0026-t3-dmx-engine--lead-to-codex.md), [s
 - [x] Fog remains zero through raw, group, look, route, chase and palette paths. Fire, maximum duration, cooldown, release, disconnect and restart are tested.
 - [x] Built-in strobes default to locked; qualified safe intervals and raw attempts on mixed dimmer/strobe ranges are tested.
 - [x] Generated flash timing, blackout and intensity-only grand master are tested.
-- [x] Six fixtures with four routes average 486.9 μs per tick on this host (2,000 ticks).
+- [x] Six fixtures with four routes average 367.2 μs per tick on this host (2,000 ticks).
 - [x] Exact verification passes after cleanup.
 
 ## Verify with
@@ -40,7 +40,7 @@ git diff --stat main...HEAD
 
 ## Known gotchas / decisions already made
 - GBrain searched for `visualz DMX`; no DMX-specific keyword page was found. Context pages consulted: “Visualz stage engine merged”, “Visualz five additional modes in Live and Auto-cycle”, and “Visualz System backup ZIP release”. Repository docs govern this task.
-- Profiles remain unverified on hardware. Some manuals provide no strobe-off range; the fallback is zero, with no inferred Hz mapping.
+- Profiles remain unverified on hardware. Some manuals provide no strobe-off range; r4 keeps the entire fixture dark until every such guarded channel is qualified. No numeric Hz mapping is inferred.
 - Python 3.11 venv installed successfully without secrets.
 
 ## Open questions
@@ -54,14 +54,14 @@ Lead acknowledges through the ledger.
 ## Return
 - **Outcome:** done
 - **PR:** https://github.com/pepperhorn/visualz/pull/37
-- **Commits:** bd5b1e4 acknowledges dispatch; 939d896 contains the initial implementation; fe97deb contains r1 fixes. 7d331bc contains r2 fixes. Review r3 fixes follow 7d331bc on this branch.
+- **Commits:** bd5b1e4 acknowledges dispatch; 939d896 contains the initial implementation; fe97deb contains r1 fixes. 7d331bc contains r2 fixes. d2b5f2e contains r3 fixes. Review r4 follows that commit on this branch.
 - **What changed:** Added Engine, Patch, Route and Look models and the final Safety layer. Added engine and safety tests, the pyserial dependency, and a sender-side stale-frame watchdog.
 - **Verification output:**
   ```text
   All checks passed!
-  ====================== 596 passed, 191 skipped in 37.10s =======================
-  6 fixtures / 4 routes: 486.9 us per tick
-  1 passed in 1.04s
+  ====================== 614 passed, 191 skipped in 43.18s =======================
+  6 fixtures / 4 routes: 367.2 us per tick
+  1 passed in 0.81s
   ```
   This is the full command after deslop; the PR body includes the same output.
 - **Decisions made:**
@@ -85,7 +85,7 @@ Read [review r1](https://github.com/pepperhorn/visualz/pull/37#pullrequestreview
 - Added `DMXOutput(stale_timeout=0.5)`. Stale frames become all zeros until refreshed. Tests exercise both Pro and Open DMX senders with a stalled producer and subsequent refresh; the existing default-timeout sender test also checks zero output after a 0.65 s stall.
 - Fog rearm waits for a returned off frame; cooldown starts then. Missed-tick tests cover deadline expiry and disconnect without intervening frames. The engine's emission boundary is its returned frame; callers must publish every result to the sender.
 - Unowned holds raise ValueError. Timed bursts can be unowned and remain bounded.
-- `Safety.unlock_strobe(fixture_id, channel_key, (low, high))` stores a measured safe interval in coarse DMX bytes. Passing None relocks the channel. Qualification must fit the selected capability range, so other ranges stay locked. Review r2 additionally keeps modes without any declared static/off state dark until qualified, and disallows partial calibration of F6 Programs with its companion speed channel. Fast-to-slow F1/F5 tests check lower-bound clamping as well as ascending F3/F6 upper bounds. Zero remains the strobe startup/off fallback where the manual gives no off range; autonomous modes with no static/off range require qualification before any fixture channel can light.
+- `Safety.unlock_strobe(fixture_id, channel_key, (low, high))` stores a measured safe interval in coarse DMX bytes. Passing None relocks the channel. Qualification must fit the selected capability range, so other ranges stay locked. Review r2 additionally keeps modes without any declared static/off state dark until qualified, and disallows partial calibration of F6 Programs with its companion speed channel. Fast-to-slow F1/F5 tests check lower-bound clamping as well as ascending F3/F6 upper bounds. The r4 decision removes the former zero strobe fallback where the manual gives no off range; autonomous modes with no static/off range require qualification before any fixture channel can light.
 - `Safety.unlock_programs` takes the same arguments and independently qualifies an autonomous program interval. Unqualified Effect/sound-controlled capabilities are locked through manual, raw, look, route, chase and flash paths. Selecting a program at a capped chase rate does not qualify its emitted flash rate.
 - Picker and palette updates skip fixtures without all RGB emitters. Explicit zero on an emitter with a NoFunction range selects that off range, including F1 White/UV.
 
@@ -125,4 +125,27 @@ Read [review r3](https://github.com/pepperhorn/visualz/pull/37#pullrequestreview
 - **T5:** Publish every tick and its matching frame_expires_at sequentially on the engine owner thread, using the same monotonic clock for fire, tick and output. Wire control-client disconnects to engine.disconnect(client, now=...) on that owner thread so owned holds release.
 - **T6:** Validate physical fixture darkness and measured flash rates, plus physical fog shutoff latency and dongle behavior during disconnect and process failure. The backend check prevents a new nonzero payload from starting after a checked deadline; it cannot retract bytes already handed to serial I/O or control a stopped sender. No hardware was driven in this task.
 
-Review r3 is addressed; a fresh exact-head review remains required.
+Review r3 is addressed. The r4 policy and its calibration requirements follow.
+
+## Review r4 decision and resolution
+
+Read [review r4](https://github.com/pepperhorn/visualz/pull/37#pullrequestreview-6161853068) in full and the human-approved “Review r4 decision” at main commit 4e15830. Scope is unchanged. Main was neither merged nor rebased.
+
+### Decisions made: current safety contract
+
+- Output remains all zeros until the first successful control, look recall or route registration. Palette-follow selection and an accepted explicit fire are control actions. Patch/group setup, snapshots and Settings qualification alone leave startup disabled. Once enabled, safety evaluates every returned frame.
+- One generic rule handles every guarded strobe, program, macro, effect and speed channel: keep a value only in a declared static/off range or a measured qualified interval, otherwise choose a declared static/off fallback. If neither exists, clear the entire fixture footprint. Byte zero has no exception. The rule runs after grand-master scaling so scaling cannot re-enter an Auto range.
+- The static proof uses capability declarations, including emitter-labelled static selection effects. Unknown effects and unknown raw ranges in guarded channels remain denied. Fixture-specific F1/F6 safety branches and separate program/strobe qualification registries were removed.
+- `Safety.qualify_channel(fixture_id, channel_key, (low, high))` is the Settings API for measured standalone-channel intervals; None relocks it. Existing unlock_strobe and unlock_programs calls delegate to that same registry. A program or macro with a companion rate still cannot be qualified by a single-channel interval.
+- Companion discovery resolves channel names, named effect ranges and one-based mode positions, including fine positions. `Controls channel 1.` links the named position. Out-of-range, unresolved or ambiguous list/range metadata links every program/macro in the mode. A resolved channel reference applies to every program/macro range there; a resolved effect name can identify the dynamic range within a mixed macro channel, preserving F3's static preset.
+- Derived proof metadata is compiled once per validated immutable Mode. Measured intervals are checked at each tick. This keeps six-fixture/four-route ticks below one millisecond without weakening qualification checks.
+- The full F5 footprint stays dark with only Auto qualified, including when Strobe is zero; qualifying Strobe is also required. Other shipped modes with undocumented off ranges need their independent strobe or speed channels qualified too. Existing live-control tests now explicitly configure fake measured intervals for those channels. Lock, rearm and transport regression assertions remain in place; T6 must supply actual measured intervals.
+- Added untouched imported-profile startup checks, activation through controls/looks/routes, zero/one/relock F5 checks, standalone-speed denial, Effect/ColorPreset numbered-reference and unresolved-reference cases, conservative multi-channel linkage, and a final-byte check after grand-master scaling.
+- Orch-deslop removed redundant special-case lock paths and retained one guarded-value rule. Full verification passed after cleanup; latest output is above and in the PR body.
+
+### Reviewer follow-ups for the lead
+
+- **T5:** Publish every tick and its matching frame_expires_at sequentially on the engine owner thread with the same monotonic clock. Wire owned client disconnects to release. Store and apply only explicit Settings qualifications; some fixtures remain dark until those measurements exist.
+- **T6:** Validate physical darkness and flash rates, fog shutoff latency, and dongle behavior during disconnect and process failure. The tests use fake calibration and transports; no hardware was driven.
+
+Review r4 is addressed. A fresh exact-head review remains required.

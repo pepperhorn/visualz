@@ -12,7 +12,13 @@ def engine():
     for n in (2, 3, 6):
         profile = next(p for k, p in profiles.items() if k.startswith(f'f{n}-'))
         patches.append(Patch(f'f{n}', profile, profile.modes[-1], (n - 2) * 20 + 1))
-    return Engine(patches)
+    engine = Engine(patches)
+    # Live safety tests assume these independent channels have been measured.
+    for fixture_id, channels in {'f2': ('Strobe',), 'f3': ('XY speed', 'Jump speed'),
+                                 'f6': ('Program speed',)}.items():
+        for channel in channels:
+            engine.safety.qualify_channel(fixture_id, channel, (0, 255))
+    return engine
 
 
 def test_fog_non_fire_paths(engine):
@@ -72,6 +78,7 @@ def test_settings_override(engine):
 
 
 def test_strobe_locked_and_unlock_interval(engine):
+    engine.safety.unlock_strobe('f2', 'Strobe', None)
     engine.set_control('f6', 'strobe', 1)
     engine.set_control('f3', 'strobe', 1)
     engine.set_control('f2', 'raw', 255, channel='Strobe')
@@ -285,6 +292,7 @@ def test_invalid_clock_does_not_credit_cooldown(engine, invalid):
 def test_fog_deadline_is_earliest_active_fire(engine):
     patch = engine.patches['f2']
     engine.add_patch(Patch('fog2', patch.profile, patch.mode, 120))
+    engine.safety.qualify_channel('fog2', 'Strobe', (0, 255))
     assert engine.fire('f2', now=0, duration=5)
     assert engine.fire('fog2', now=0, duration=2)
     assert engine.tick(0)[0] == 255
@@ -303,6 +311,7 @@ def test_unqualified_no_off_program_mode_keeps_entire_look_dark():
     engine.snapshot('lit')
     engine.recall('lit', now=0)
     assert engine.tick(0) == bytes(512)
+    engine.safety.qualify_channel('bar', 'Strobe', (0, 255))
     engine.safety.unlock_programs('bar', 'Auto', (100, 200))
     assert engine.tick(1)[9:15] == bytes([255, 0, 255, 128, 64, 100])
     engine.safety.unlock_programs('bar', 'Auto', None)
@@ -340,6 +349,7 @@ def test_undocumented_raw_program_values_do_not_establish_static_state():
     engine = Engine([Patch('multi', profile, profile.modes[0], 1)])
     engine.set_control('multi', 'colour', 1, channel='Amber')
     assert engine.tick(0) == bytes(512)  # Programs 0..10 is undocumented raw.
+    engine.safety.qualify_channel('multi', 'Strobe', (0, 255))
     engine.safety.unlock_programs('multi', 'Programs', (11, 200))
     engine.set_control('multi', 'program', 0, channel='Programs')
     frame = engine.tick(1)
@@ -357,8 +367,10 @@ def test_imported_static_fallback_never_selects_auto():
             {'type': 'ColorPreset', 'dmxRange': [128, 255]}]}},
         'modes': [{'name': '2ch', 'channels': ['Dimmer', 'Mode']}]})
     engine = Engine([Patch('mixed', profile, '2ch', 1)])
+    assert engine.tick(0) == bytes(512)
+    assert engine.tick(0.5) == bytes(512)
     engine.set_control('mixed', 'intensity', 1)
-    assert engine.tick(0)[:2] == bytes([255, 128])
+    assert engine.tick(0.5)[:2] == bytes([255, 128])
     engine.set_control('mixed', 'raw', 127, channel='Mode')
     assert engine.tick(1)[:2] == bytes([255, 128])
     engine.set_control('mixed', 'macro', 0, channel='Mode')
@@ -393,7 +405,120 @@ def test_imported_companion_pair_comes_from_channel_metadata(type_):
         'Cycle rate': {'capability': {'type': 'Speed'}}},
         'modes': [{'name': '2ch', 'channels': ['Mode', 'Cycle rate']}]})
     engine = Engine([Patch('animation', profile, '2ch', 1)])
+    engine.safety.qualify_channel('animation', 'Cycle rate', (0, 255))
     engine.safety.unlock_programs('animation', 'Mode', (10, 255))
     engine.set_control('animation', 'raw', 10, channel='Mode')
     engine.add_route(Route('animation', 'level', kind='raw', channel='Cycle rate'))
     assert engine.tick(0, {'level': 1})[:2] == bytes([0, 255])
+
+
+def test_f5_lit_look_requires_strobe_qualification_even_at_zero():
+    profile = load_builtin_profiles()['f5-beamz-lcb803']
+    engine = Engine([Patch('bar', profile, '6ch', 1)])
+    engine.safety.unlock_programs('bar', 'Auto', (100, 150))
+    engine.set_control('bar', 'raw', 100, channel='Auto')
+    engine.set_control('bar', 'intensity', 1)
+    engine.set_colour('bar', (10, 20, 30))
+    assert engine.tick(0) == bytes(512)
+    engine.set_control('bar', 'raw', 1, channel='Strobe')
+    assert engine.tick(1) == bytes(512)
+    engine.safety.unlock_strobe('bar', 'Strobe', (100, 150))
+    assert engine.tick(2)[:6] == bytes([255, 100, 10, 20, 30, 100])
+    engine.safety.unlock_strobe('bar', 'Strobe', None)
+    assert engine.tick(3) == bytes(512)
+
+
+@pytest.mark.parametrize('type_', ['Effect', 'ColorPreset'])
+@pytest.mark.parametrize('reference', ['Controls channel 1.', 'Unresolved companion.', 'Controls channel 99.'])
+def test_numbered_and_unresolved_rate_metadata_cannot_unlock_program(type_, reference):
+    from visualz.dmx.profiles import load_profile
+
+    profile = load_profile({'name': 'Numbered animation', 'availableChannels': {
+        'Mode': {'capabilities': [
+            {'type': 'NoFunction', 'dmxRange': [0, 9]},
+            {'type': type_, 'effectName': 'Rainbow cycle', 'dmxRange': [10, 255]}]},
+        'Speed': {'capability': {'type': 'EffectSpeed', 'comment': reference}}},
+        'modes': [{'name': '2ch', 'channels': ['Mode', 'Speed']}]})
+    engine = Engine([Patch('animation', profile, '2ch', 1)])
+    assert engine.tick(0) == bytes(512)
+    engine.safety.qualify_channel('animation', 'Speed', (0, 255))
+    engine.safety.unlock_programs('animation', 'Mode', (10, 255))
+    # Settings qualification alone is not an output action.
+    assert engine.tick(0) == bytes(512)
+    engine.set_control('animation', 'raw', 10, channel='Mode')
+    engine.add_route(Route('animation', 'level', kind='raw', channel='Speed'))
+    assert engine.tick(1, {'level': 0})[:2] == bytes([0, 0])
+    assert engine.tick(2, {'level': 1})[:2] == bytes([0, 255])
+
+
+@pytest.mark.parametrize('action', ['control', 'look', 'route'])
+def test_startup_gate_before_static_fallback(action):
+    from visualz.dmx.profiles import load_profile
+
+    profile = load_profile({'name': 'Startup mixed', 'availableChannels': {
+        'Dimmer': {'capability': {'type': 'Intensity'}},
+        'Mode': {'capabilities': [
+            {'type': 'Effect', 'effectName': 'Auto', 'dmxRange': [0, 127]},
+            {'type': 'ColorPreset', 'dmxRange': [128, 255]}]}},
+        'modes': [{'name': '2ch', 'channels': ['Dimmer', 'Mode']}]})
+    engine = Engine([Patch('mixed', profile, '2ch', 1)])
+    assert engine.tick(0) == bytes(512)
+    assert engine.tick(1) == bytes(512)
+    if action == 'control':
+        engine.set_control('mixed', 'intensity', 1)
+    elif action == 'look':
+        engine.looks['on'] = Look('on', {'mixed': {'Dimmer': 255}})
+        engine.recall('on', now=1)
+    else:
+        engine.add_route(Route('mixed', 'level'))
+    assert engine.tick(2, {'level': 1})[:2] == bytes([255, 128])
+
+
+@pytest.mark.parametrize('type_', ['Effect', 'ColorPreset'])
+@pytest.mark.parametrize('reference,second', [('Controls channel 1.', 10), ('Unresolved companion.', 0),
+                                           ('Controls channels 1 and 2.', 0)])
+def test_rate_resolution_is_specific_or_blocks_every_program(type_, reference, second):
+    from visualz.dmx.profiles import load_profile
+
+    mode = {'capabilities': [{'type': 'NoFunction', 'dmxRange': [0, 9]},
+                            {'type': type_, 'dmxRange': [10, 255]}]}
+    profile = load_profile({'name': 'Multiple modes', 'availableChannels': {
+        'First': mode, 'Second': mode,
+        'Speed': {'capability': {'type': 'EffectSpeed', 'comment': reference}}},
+        'modes': [{'name': '3ch', 'channels': ['First', 'Second', 'Speed']}]})
+    engine = Engine([Patch('multi', profile, '3ch', 1)])
+    for channel in ('First', 'Second', 'Speed'):
+        engine.safety.qualify_channel('multi', channel, (10, 255) if channel != 'Speed' else (0, 255))
+        engine.set_control('multi', 'raw', 10 if channel != 'Speed' else 255, channel=channel)
+    assert engine.tick(0)[:3] == bytes([0, second, 255])
+
+
+def test_standalone_speed_without_declared_static_range_keeps_fixture_dark():
+    from visualz.dmx.profiles import load_profile
+
+    profile = load_profile({'name': 'Standalone speed', 'availableChannels': {
+        'Dimmer': {'capability': {'type': 'Intensity'}},
+        'Speed': {'capability': {'type': 'Speed'}}},
+        'modes': [{'name': '2ch', 'channels': ['Dimmer', 'Speed']}]})
+    engine = Engine([Patch('speed', profile, '2ch', 1)])
+    engine.set_control('speed', 'intensity', 1)
+    assert engine.tick(0) == bytes(512)
+    engine.safety.qualify_channel('speed', 'Speed', (100, 150))
+    assert engine.tick(1)[:2] == bytes([255, 100])
+    engine.safety.qualify_channel('speed', 'Speed', None)
+    assert engine.tick(2) == bytes(512)
+
+
+def test_guard_checks_the_final_value_after_grand_master_scaling():
+    from visualz.dmx.profiles import load_profile
+
+    profile = load_profile({'name': 'Mixed intensity', 'availableChannels': {
+        'Mode': {'capabilities': [
+            {'type': 'Effect', 'effectName': 'Auto', 'dmxRange': [0, 7]},
+            {'type': 'Intensity', 'dmxRange': [8, 255]}]}},
+        'modes': [{'name': '1ch', 'channels': ['Mode']}]})
+    engine = Engine([Patch('mixed', profile, '1ch', 1)])
+    engine.set_control('mixed', 'intensity', 1)
+    engine.safety.grand_master = 0
+    # Zero selects Auto here, so the final guard must use static intensity 8.
+    assert engine.tick(0)[0] == 8

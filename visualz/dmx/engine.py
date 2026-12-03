@@ -167,6 +167,7 @@ class Engine:
     def set_control(self, target: str, kind: str, value: float, *, channel: str | None = None) -> None:
         self._fade = None
         self._control(self._values, target, kind, value, channel)
+        self.safety.output_enabled = True
 
     def _colour(self, values: dict[str, dict[str, int]], target: str,
                 rgb: Sequence[float]) -> None:
@@ -191,6 +192,7 @@ class Engine:
     def set_colour(self, target: str, rgb: Sequence[float]) -> None:
         self._fade = None
         self._colour(self._values, target, rgb)
+        self.safety.output_enabled = True
 
     def snapshot(self, name: str) -> Look:
         look = Look(name, {f: dict(v) for f, v in self._values.items()})
@@ -207,6 +209,7 @@ class Engine:
         else:
             self._fade = _Fade(now, fade, {f: dict(v) for f, v in self._values.items()}, destination)
             self._advance_fade(now)
+        self.safety.output_enabled = True
 
     def _advance_fade(self, now: float) -> None:
         fade = self._fade
@@ -247,6 +250,7 @@ class Engine:
             self._control(scratch, route.target, kind, value, route.channel,
                           normalized=route.action != 'chase')
         self._routes.append(_RouteState(route))
+        self.safety.output_enabled = True
 
     def clear_routes(self) -> None:
         self._routes.clear()
@@ -257,13 +261,17 @@ class Engine:
                 self._palette.pop(fixture_id, None)
             else:
                 self._palette[fixture_id] = int(bounded(index, 0, 2**31 - 1))
+                self.safety.output_enabled = True
 
     def fire(self, fixture_id: str, *, now: float, duration: float | None = None,
              value: int = 255, client: str | None = None) -> bool:
         patch = self.patches[fixture_id]
         if not any(c.hazard == 'fog' for c in patch.mode.channels):
             raise ValueError('fixture has no fog channel')
-        return self.safety.fire(fixture_id, now, duration=duration, value=value, client=client)
+        accepted = self.safety.fire(fixture_id, now, duration=duration, value=value, client=client)
+        if accepted:
+            self.safety.output_enabled = True
+        return accepted
 
     def release(self, fixture_id: str, *, now: float) -> None:
         self.safety.release(fixture_id, now)
