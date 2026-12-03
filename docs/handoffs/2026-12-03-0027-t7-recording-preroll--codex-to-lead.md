@@ -5,7 +5,7 @@
 - **Ledger:** 0027 · **Spec:** [0027 AC5](../specs/0027-tiny-live-feed.md) · **Plan:** [T7](../plans/0027-tiny-live-feed.md)
 - **Branch:** orch/0027-t7-recording-preroll
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-e8051cb3-8deac7ebb1d597c4
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/51
 - **Base commit:** 25e34d344113e41b363d97b0fd5f25e5955e5e07
 - **Port:** 5477 (unused)
 - **Status:** open
@@ -53,7 +53,7 @@ Lead acknowledges through the ledger.
 
 ## Return
 - **Outcome:** done.
-- **Commits:** acknowledgement d9e0cf9, implementation and return committed separately.
+- **Commits:** acknowledgement d9e0cf9, implementation c5a830c, return 0c62ec0; PR link committed separately.
 - **Verification output:**
 
 ```text
