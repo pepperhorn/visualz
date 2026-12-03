@@ -19,6 +19,7 @@ VIDIOC_QUERYCTRL = 0xC0445624
 VIDIOC_G_CTRL = 0xC008561B
 VIDIOC_S_CTRL = 0xC008561C
 DISABLED, READ_ONLY = 1, 4
+DEVICE_GONE = {errno.ENODEV, errno.ENXIO, errno.ESHUTDOWN, errno.EBADF}
 QUERY = struct.Struct("=II32siiiiIII")
 CONTROL_IDS = {
     "brightness": 0x980900,
@@ -126,6 +127,7 @@ class PTZController:
         self._glide = None
         self._last_write = -math.inf
         self._closed = False
+        self._gone = False
         self._error = None
         self._thread = None
         if autostart:
@@ -177,7 +179,10 @@ class PTZController:
                 ptz=self.has_ptz,
                 message=None if self.has_ptz else "no PTZ",
                 controls={name: asdict(c) for name, c in self.controls.items()},
-                moving=bool(self._glide or self._active_speeds or self._stop_pending),
+                moving=None
+                if self._gone
+                else bool(self._glide or self._active_speeds or self._stop_pending),
+                gone=self._gone,
                 pending=bool(self._pending or self._stop_pending),
                 stop_pending=sorted(self._stop_pending),
                 closing=self._closing,
@@ -201,6 +206,7 @@ class PTZController:
                     self._pending.pop(name, None)
                 if self._active_speeds:
                     self._request_stop()
+                    self._check_open()
             elif any(name in SPEEDS for name in values):
                 for name in POSITIONS:
                     self._pending.pop(name, None)
@@ -237,6 +243,9 @@ class PTZController:
             try:
                 self._write(name, 0)
             except OSError as exc:
+                if exc.errno in DEVICE_GONE:
+                    self._device_gone(exc)
+                    return
                 self._error = str(exc)
                 error = error or exc
             else:
@@ -244,7 +253,20 @@ class PTZController:
         if error:
             raise error
 
+    def _device_gone(self, exc):
+        self._gone = True
+        self._error = str(exc)
+        self._cancel_motion()
+        self._pending.clear()
+        self._stop_pending.clear()
+        self._active_speeds.clear()
+        self._closing = False
+        self._finish_close()
+
     def _motion_error(self, exc):
+        if exc.errno in DEVICE_GONE:
+            self._device_gone(exc)
+            return
         self._error = str(exc)
         self._pending.clear()
         try:
@@ -276,6 +298,7 @@ class PTZController:
             self._cancel_motion()
             if self._active_speeds:
                 self._request_stop()
+                self._check_open()
             starts = {name: self._read(name) for name in targets}
             self._glide = (self._clock(), duration, starts, targets)
             self._condition.notify()
@@ -291,7 +314,7 @@ class PTZController:
                 if self._stop_pending:
                     if now - self._last_stop_attempt >= self.interval:
                         self._retry_stop()
-                    if self._stop_pending:
+                    if self._stop_pending or self._closed:
                         return
                 if self._closing:
                     self._finish_close()
@@ -310,6 +333,9 @@ class PTZController:
                     value = self._pending.pop(name)
                     self._write(name, value)
             except OSError as exc:
+                if exc.errno in DEVICE_GONE:
+                    self._device_gone(exc)
+                    return
                 if self._stop_pending:
                     self._cancel_motion()
                     self._pending.clear()
@@ -329,7 +355,11 @@ class PTZController:
 
     def _finish_close(self):
         if self._owned:
-            os.close(self.fd)
+            try:
+                os.close(self.fd)
+            except OSError as exc:
+                if not (self._gone and exc.errno == errno.EBADF):
+                    raise
         self._closed = True
         self._condition.notify_all()
 
@@ -338,6 +368,8 @@ class PTZController:
 
         On failure the descriptor remains open, status stays stop-pending, and
         the worker continues retrying until it can zero every axis and close.
+        Device removal instead closes immediately; status reports gone=True
+        and moving=None because the stop could not be confirmed.
         With autostart=False, call tick() or close() again to retry.
         """
         error = None

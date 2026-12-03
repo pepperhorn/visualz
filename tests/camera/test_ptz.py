@@ -29,6 +29,7 @@ class FakeV4L2:
         self.writes = []
         self.now = 0.0
         self.fail = set()
+        self.device_error = None
         self.read_fail = set()
         self.stop_failures = {}
         self.attempts = []
@@ -40,6 +41,8 @@ class FakeV4L2:
         if cid not in self.names:
             raise OSError(errno.EINVAL, "Unsupported control")
         name = self.names[cid]
+        if self.device_error:
+            raise OSError(self.device_error, "Device unavailable")
         if request == ptz.VIDIOC_QUERYCTRL:
             low, high, step = self.specs[name]
             data[:] = ptz.QUERY.pack(
@@ -457,3 +460,74 @@ def test_active_hold_updates_coalesce_without_stopping_and_release_wins():
         fake.advance(camera)
     assert fake.writes == stopped
     assert all(fake.values[name] == 0 for name in ptz.SPEEDS)
+
+
+@pytest.mark.parametrize("device_error", [errno.ENODEV, errno.ENXIO, errno.ESHUTDOWN, errno.EBADF])
+@pytest.mark.parametrize("owned", [True, False])
+def test_unplug_during_hold_closes_without_retrying_or_confirming_stop(
+    monkeypatch, device_error, owned
+):
+    fake = FakeV4L2()
+    monkeypatch.setattr(ptz.os, "open", lambda *a: 12)
+    closed = []
+    monkeypatch.setattr(ptz.os, "close", closed.append)
+    camera = ptz.PTZController("/dev/video0" if owned else 12, ioctl=fake)
+    camera.hold(pan_speed=100)
+    deadline = time.monotonic() + 2
+    while fake.values["pan_speed"] != 100 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert fake.values["pan_speed"] == 100
+    fake.device_error = device_error
+    camera.close()
+    assert closed == ([12] if owned else [])
+    assert not camera._thread.is_alive()
+    status = camera.status()
+    assert status["gone"] and status["closed"]
+    assert status["moving"] is None
+    assert "Device unavailable" in status["error"]
+    assert not status["stop_pending"] and not status["pending"]
+    camera.close()
+    camera.tick()
+    assert closed == ([12] if owned else [])
+
+
+@pytest.mark.parametrize("device_error", [errno.EBUSY, errno.EAGAIN, errno.EINTR])
+def test_recoverable_stop_errors_still_retry(device_error):
+    fake = FakeV4L2()
+    camera = fake.controller()
+    camera.hold(pan_speed=100)
+    camera.tick()
+    fake.device_error = device_error
+    with pytest.raises(OSError):
+        camera.stop()
+    assert camera.status()["stop_pending"] == sorted(ptz.SPEEDS)
+    assert not camera.status()["gone"] and not camera.status()["closed"]
+    fake.device_error = None
+    fake.advance(camera)
+    assert fake.values["pan_speed"] == 0
+    assert not camera.status()["stop_pending"]
+    camera.close()
+
+
+@pytest.mark.parametrize("action", ["read", "write", "retry"])
+def test_removal_detected_outside_close_also_ends_controller(action):
+    fake = FakeV4L2()
+    camera = fake.controller()
+    camera.hold(pan_speed=100)
+    camera.tick()
+    if action == "retry":
+        fake.device_error = errno.EBUSY
+        with pytest.raises(OSError):
+            camera.stop()
+    elif action == "write":
+        camera.hold(pan_speed=80)
+    fake.device_error = errno.ENODEV
+    if action == "read":
+        with pytest.raises(OSError):
+            camera.get("pan_absolute")
+    else:
+        fake.advance(camera)
+    assert camera.status()["gone"] and camera.status()["closed"]
+    assert camera.status()["moving"] is None
+    assert not camera.status()["pending"]
+    camera.close()

@@ -17,7 +17,7 @@ Deliver the standalone V4L2 PTZ library for task T2. Implementation is complete;
 - [Dispatch and receiver acknowledgement](2026-12-03-0027-t2-ptz-control--lead-to-codex.md).
 - [Native renderer ADR](../decisions/0002-native-renderer.md).
 - `PTZController(device)` accepts a path or a borrowed integer descriptor. A path opens a control-only handle; neither form configures or claims capture buffers.
-- `controls` exposes discovered ranges, steps, flags and defaults. `get(name)` reads the current value. `status()` reports capabilities, pending work, failed zero-write axes in `stop_pending`, shutdown progress in `closing`, and the last device error.
+- `controls` exposes discovered ranges, steps, flags and defaults. `get(name)` reads the current value. `status()` reports capabilities, pending work, failed zero-write axes in `stop_pending`, shutdown progress in `closing`, and the last device error. A terminally unavailable descriptor reports `gone=True`, `closed=True` and `moving=None`; this does not confirm a physical stop.
 - `set(**values)` and `hold(**speeds)` queue commands; hold updates change only the supplied axes in place through the same limiter; `stop()` cancels motion and immediately attempts zeros for every writable speed control. Failed axes remain `stop_pending` and retry on worker ticks; new motion is rejected until all zeros succeed. Call `stop()` on release and `close()` on shutdown.
 - `glide(position, duration=1.0)` accepts a mapping keyed by `pan_absolute`, `tilt_absolute`, `zoom_absolute`. It normalizes targets and interpolates absolute values from the device's current values. It does not store presets.
 
@@ -54,12 +54,12 @@ For the lead: acknowledge through the ledger; do not edit this branch's handoff.
 ## Return
 - **Outcome:** done
 - **Commits:** receiver acknowledgement `b311e0a`, followed by the PTZ implementation and this handoff.
-- **What changed:** standalone threaded PTZ controller and 23 tests using packed V4L2 ioctl fakes.
+- **What changed:** standalone threaded PTZ controller and 37 tests using packed V4L2 ioctl fakes.
 - **Verification output:**
 
 ```text
 All checks passed!
-================= 685 passed, 251 skipped in 61.43s (0:01:01) ==================
+====================== 699 passed, 251 skipped in 54.33s =======================
 ```
 
 - **Decisions made:** Interpolated absolute glides use reported units and avoid assuming a speed-to-degrees calibration. Three axes share the global 20 Hz budget, so the final queued targets may drain just after the requested duration. Stops bypass this limit for prompt release, including when switching from a hold to absolute positioning. Stop attempts all available axes even if one ioctl fails, retains failed axes, and retries them before any ordinary write. Read failures trigger the same cleanup. Idle and glide-to-glide requests issue no immediate writes; their absolute targets share the normal limiter. Borrowed descriptors are never closed; callers must keep them valid until controller shutdown.
@@ -72,7 +72,7 @@ All checks passed!
 - **Reviewed head:** `279d2c0cd2874552c3e471ac68e6486ff0438086`.
 - **Root causes:** public G_CTRL failures did not run motion cleanup, failed zeros were dropped, and every glide request unconditionally issued three immediate zeros.
 - **Changes:** read and worker-write errors cancel motion and request all speed zeros. Each failed axis stays stop-pending until a successful zero; retry passes run before ordinary writes. Switching from a live hold to absolute positioning stops it and removes its queued speed axes. Idle/glide supersession performs no redundant zeros and replaces old targets.
-- **Shutdown:** close makes up to three synchronous stop passes. If any zero still fails, it raises, retains the descriptor and keeps the worker retrying. Once zeros succeed the worker closes the owned descriptor and exits. With `autostart=False`, tick or close must be called again for recovery. A permanent device failure remains visible as stop-pending; physical stopping cannot be confirmed until an ioctl succeeds.
+- **Shutdown:** close makes up to three synchronous stop passes. If any zero still fails, it raises, retains the descriptor and keeps the worker retrying. Once zeros succeed the worker closes the owned descriptor and exits. With `autostart=False`, tick or close must be called again for recovery. Persistent recoverable errors remain visible as stop-pending; physical stopping cannot be confirmed until a zero ioctl succeeds. Terminal device-removal handling is described in fix round 3.
 - **Regression coverage:** nonzero holds followed by read/write errors, transient stop failures across all axes, partial failures, failed hold replacement with queued motion, failed glide reads, shutdown retry/recovery, and 50-request idle and superseding glide bursts using a speed-capable fake.
 - **orch-deslop:** reviewed the full owned diff and return prose; removed duplicate cancellation calls and retained the motion state required for these failures. Full verification rerun passed: Ruff clean, 684 passed and 251 skipped.
 
@@ -83,3 +83,12 @@ All checks passed!
 - **Regression:** 10 ms hold updates with 1 ms ticks issue at most 20 ordinary writes per second, with no intermediate zero. An explicit stop clears a queued update and prevents it from restarting motion. The two existing supersession-error tests now use a hold-to-absolute transition so they continue testing stop-error recovery rather than ordinary speed updates.
 - **orch-deslop:** reviewed the two-line implementation removal, regression and prose; no further cleanup needed. Verification rerun recorded in the Return section. The default shared `/tmp` run hit EDQUOT in 12 unrelated state tests (673 passed, 251 skipped); a second run hit EDQUOT writing its log to `/tmp`. The final rerun uses `TMPDIR=/var/tmp` with its log also under `/var/tmp`, without source changes.
 - **Final verification:** `.venv/bin/ruff check . && TMPDIR=/var/tmp .venv/bin/pytest` passed: Ruff clean; 685 passed, 251 skipped in 61.43s. Only the owned PTZ files and return handoff changed.
+
+## Fix round 3
+- **Reviewed head:** `e48c52c6e93cf47ad0361f71723bb01253e7bcb0`.
+- **Root cause:** stop retries treated removal of the device as recoverable, leaving an unusable owned descriptor and worker alive forever.
+- **Change:** `ENODEV`, `ENXIO`, `ESHUTDOWN` and `EBADF` end the controller. Pending motion and stop retries are cancelled, only an owned descriptor is released, and the worker exits. Status retains the device error and reports `gone=True`, `closed=True`, `moving=None` rather than claiming a confirmed stop. Close does not raise for a removed device. Read/write and retry paths also detect removal. Motion commands cannot queue work after a terminal stop result.
+- **Recoverable errors:** `EBUSY`, `EAGAIN`, `EINTR` and other nonterminal failures still keep failed zeros pending for retry.
+- **Regression coverage:** unplug during a nonzero hold for both owned and borrowed descriptors across all four terminal errors; recoverable stop errors followed by recovery; removal detected during reads, writes and stop retries.
+- **orch-deslop:** reviewed code, tests and prose; no unrelated changes. Full verification rerun recorded in the Return section.
+- **Final verification:** Ruff clean; 699 passed, 251 skipped in 54.33s with `TMPDIR=/var/tmp`. The 37 PTZ cases pass. Only the owned PTZ module, its tests and this return handoff changed in this round.
