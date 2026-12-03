@@ -2303,6 +2303,87 @@
           };
           return fill(value, schema);
         }
+        function audioEndpoint(id) {
+          const match =
+            /^(hw|plughw|sysdefault|front):(?:CARD=)?([^,]+)(?:,(?:DEV=)?(\d+))?$/.exec(
+              id,
+            );
+          if (!match) return null;
+          return { kind: match[1], card: match[2], device: match[3] || "0" };
+        }
+        function audioDeviceLabel(device) {
+          const endpoint = audioEndpoint(device.id);
+          const name =
+            device.name && device.name !== device.id
+              ? device.name
+              : {
+                  XUSB: "Behringer X-USB",
+                  Tiny: "OBSBOT Tiny mic",
+                  PCH: "Built-in audio",
+                }[endpoint?.card] ||
+                endpoint?.card ||
+                device.id;
+          const count = device.channels;
+          return (
+            name +
+            (Number.isInteger(count) && count > 0
+              ? ` · ${count} channel${count === 1 ? "" : "s"}`
+              : "")
+          );
+        }
+        function audioDeviceOptions(input, value, advanced) {
+          const devices = status.audio?.devices || [];
+          const endpoints = new Map();
+          const ranks = { hw: 0, plughw: 1, sysdefault: 2, front: 3 };
+          for (const device of devices) {
+            const endpoint = audioEndpoint(device.id);
+            if (!endpoint) continue;
+            const key = JSON.stringify([endpoint.card, endpoint.device]);
+            const previous = endpoints.get(key);
+            if (
+              !previous ||
+              ranks[endpoint.kind] < ranks[audioEndpoint(previous.id).kind]
+            )
+              endpoints.set(key, device);
+          }
+          const physical = new Set(
+            [...endpoints.values()].map((device) => device.id),
+          );
+          input.replaceChildren();
+          const add = (parent, id, text) => {
+            const option = el("option", text);
+            option.value = JSON.stringify(id);
+            parent.append(option);
+          };
+          add(input, null, "None / automatic");
+          for (const device of endpoints.values()) {
+            const endpoint = audioEndpoint(device.id);
+            const sameCard =
+              [...endpoints.values()].filter(
+                (other) => audioEndpoint(other.id).card === endpoint.card,
+              ).length > 1;
+            add(
+              input,
+              device.id,
+              audioDeviceLabel(device) +
+                (sameCard ? ` · Input ${Number(endpoint.device) + 1}` : ""),
+            );
+          }
+          const aliases = el("optgroup");
+          aliases.label = "Advanced inputs";
+          for (const device of devices) {
+            if (!physical.has(device.id) && (advanced || device.id === value))
+              add(
+                aliases,
+                device.id,
+                audioDeviceLabel(device) + ` · ${device.id} (Advanced)`,
+              );
+          }
+          if (aliases.children.length) input.append(aliases);
+          if (value !== null && !devices.some((device) => device.id === value))
+            add(input, value, `${value} (unavailable)`);
+          input.value = JSON.stringify(value);
+        }
         function inputField(schema, value, path) {
           const wrap = el("div");
           wrap.dataset.key = JSON.stringify(path);
@@ -2463,6 +2544,7 @@
           const intervalTrigger = triggerPath.length
             ? at(state, triggerPath)
             : undefined;
+          const audioDevice = path.join("/") === "settings/audio/device";
           let input;
           const finishDraft = (node) => {
             const draft = drafts.get(node);
@@ -2557,8 +2639,8 @@
             input.onclick = (event) => openPicker(event.currentTarget);
           } else if (audioChannel || opts?.length) {
             input = el("select");
-            const options = [...opts];
-            if (!options.includes(value)) options.push(value);
+            const options = audioDevice ? [] : [...opts];
+            if (!audioDevice && !options.includes(value)) options.push(value);
             options.forEach((v) => {
               const o = el(
                 "option",
@@ -2572,6 +2654,12 @@
               if (audioChannel && !opts.includes(v)) o.disabled = true;
               input.append(o);
             });
+            if (audioDevice)
+              audioDeviceOptions(
+                input,
+                value,
+                disclosures.get("audio-inputs") ?? false,
+              );
             input.value = JSON.stringify(value);
             input.onchange = run((event) =>
               save(JSON.parse(event.currentTarget.value), event.currentTarget),
@@ -2642,6 +2730,18 @@
           input.setAttribute("aria-label", label(path.at(-1)));
           field.append(input);
           wrap.append(field);
+          if (audioDevice) {
+            const advanced = el("label", undefined, "field check");
+            const toggle = el("input");
+            toggle.type = "checkbox";
+            toggle.checked = disclosures.get("audio-inputs") ?? false;
+            toggle.onchange = (event) => {
+              disclosures.set("audio-inputs", event.currentTarget.checked);
+              render();
+            };
+            advanced.append(toggle, el("span", "Advanced inputs"));
+            wrap.append(advanced);
+          }
           if (
             path[0] === "overlays" &&
             path[2] === "animation" &&
