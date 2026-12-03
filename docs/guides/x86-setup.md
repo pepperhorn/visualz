@@ -383,3 +383,76 @@ Upgrades refuse recorder configuration or another listener on 3502 before making
 changes; move the recorder using the recording guide’s rollback and reinstall
 steps with its original options plus `--port 5212` (or another free port), or
 free the other listener’s port, then retry.
+
+## HTTPS on 443 (optional, videopc)
+
+Use `videopc.creativeranges.org` on the same LAN as the box. Its Cloudflare
+A record is DNS-only, currently `192.168.86.53`, TTL 300. Keep that address
+reserved in the router and update the record yourself if it changes. There is
+no dynamic DNS. DNS-01 issuance needs outbound internet, but no inbound public
+ports. Allow TCP 443 and 3502 on the trusted LAN if using a firewall.
+
+The lead must identify dev or prod and follow shared-env before retrieving the
+Cloudflare API token. Use a token scoped to Zone:DNS:Edit for
+`creativeranges.org` only ([Cloudflare plugin permissions](https://certbot-dns-cloudflare.readthedocs.io/en/stable/)). Never put the token in a shell command, git, chat,
+logs or the state backup. Prepare the root-only file on videopc:
+
+```bash
+sudo install -d -m 0755 /etc/visualz
+sudo test -e /etc/visualz/cloudflare.ini || sudo install -o root -g root -m 0600 /dev/null /etc/visualz/cloudflare.ini
+sudo chown root:root /etc/visualz/cloudflare.ini
+sudo chmod 0600 /etc/visualz/cloudflare.ini
+sudo nano /etc/visualz/cloudflare.ini
+```
+
+Enter `dns_cloudflare_api_token = ` followed by the token in the editor; save
+and close. Do not display the file. Confirm permissions without its contents:
+
+```bash
+sudo stat -c '%U:%G %a %n' /etc/visualz/cloudflare.ini
+sudo apt-get update
+sudo apt-get install -y certbot python3-certbot-dns-cloudflare
+sudo certbot certonly --non-interactive --agree-tos --register-unsafely-without-email \
+  --dns-cloudflare --dns-cloudflare-credentials /etc/visualz/cloudflare.ini \
+  --cert-name videopc.creativeranges.org -d videopc.creativeranges.org
+sudo bash deploy/install.sh --tls-hostname videopc.creativeranges.org \
+  --tls-credentials /etc/visualz/cloudflare.ini
+sudo systemctl restart visualz
+```
+
+These commands accept Let's Encrypt's subscriber agreement. Registration omits
+email; monitor the renewal timer and TLS status rather than relying on email
+expiry notices. The installer reuses a current certificate. It installs the
+renewal hook, enables `certbot.timer`, and adds a systemd drop-in granting only
+`CAP_NET_BIND_SERVICE`. Without TLS options a fresh install stays HTTP-only;
+an upgrade without these options preserves an existing TLS drop-in.
+
+Check `nslookup videopc.creativeranges.org` from the phone's network. It must
+return the box's current LAN address. If the router filters public names that
+resolve to private IPs (DNS rebinding protection), allow this hostname in the
+router's DNS settings. Then, on both iPhone and Android, open
+`https://videopc.creativeranges.org/control`: require no certificate warning,
+live meters, and a working control change. Browser developer tools should show
+`wss://videopc.creativeranges.org/ws`. Stage status lists HTTPS first when active:
+
+```bash
+curl http://localhost:3502/api/stage/status
+sudo systemctl show visualz -p User -p AmbientCapabilities
+sudo systemctl status certbot.timer
+sudo certbot renew --dry-run --run-deploy-hooks
+```
+
+The last command tests DNS renewal and the deploy hook; [Certbot dry-run hooks](https://eff-certbot.readthedocs.io/en/stable/man/certbot.html) use the
+active certificate, not the staging certificate. The hook publishes a complete
+cert/key pair at `/etc/visualz/tls/current`, root:visualz, mode 0640, under 0750
+directories. Visualz polls changes every two seconds and replaces the TLS
+listener without restarting the stage. Existing HTTP and websocket connections
+continue. Old certificate directories are retained for operator rollback.
+
+Unplug internet and verify `http://videopc.local:3502/control` (or the numeric
+LAN IP) still works. Public DNS may be unavailable offline; HTTP never redirects.
+Missing, unreadable or expired certificates disable HTTPS and appear under
+`stage.tls.error`; the stage and HTTP continue. Correct the files and HTTPS
+recovers within two seconds. To disable TLS entirely, remove
+`/etc/systemd/system/visualz.service.d/tls.conf`, run `sudo systemctl daemon-reload`
+and restart Visualz. Keep the credentials root-only for future renewal.

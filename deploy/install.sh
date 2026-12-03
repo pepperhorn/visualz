@@ -4,6 +4,7 @@ set -euo pipefail
 usage() {
     cat <<'HELP'
 Usage: sudo bash deploy/install.sh [--wifi-ssid NAME]
+       [--tls-hostname HOST --tls-credentials /path/to/cloudflare.ini]
 Install this checkout on Raspberry Pi OS Lite Bookworm (32-bit, Pi 2/3)
 or Ubuntu Server 24.04+ (x86-64). Enables visualz for the next boot.
 Optional Wi-Fi uses NetworkManager's interactive password prompt.
@@ -14,11 +15,17 @@ HELP
 fail() { echo "visualz install: $*" >&2; exit 1; }
 
 wifi_ssid=''
+tls_hostname=''
+tls_credentials=''
 while (($#)); do
     case "$1" in
         --wifi-ssid)
             (($# >= 2)) && [[ -n $2 ]] || fail '--wifi-ssid needs a name'
             wifi_ssid=$2
+            shift 2 ;;
+        --tls-hostname|--tls-credentials)
+            (($# >= 2)) && [[ -n $2 ]] || fail "$1 needs a value"
+            if [[ $1 == --tls-hostname ]]; then tls_hostname=$2; else tls_credentials=$2; fi
             shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
@@ -102,6 +109,37 @@ except (OSError, subprocess.CalledProcessError) as exc:
 CHECK_PORT
 }
 
+check_tls_options() {
+    [[ -n ${tls_hostname:-} || -n ${tls_credentials:-} ]] || return 0
+    [[ $platform == ubuntu ]] || fail 'TLS installation is supported on Ubuntu only'
+    [[ $tls_hostname =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ && $tls_hostname == *.* ]] || fail 'invalid TLS hostname'
+    [[ -f $tls_credentials && ! -L $tls_credentials ]] || fail 'TLS requires an existing credentials file'
+    [[ $(stat -c '%u:%a' "$tls_credentials") == 0:600 ]] || fail 'credentials must be root-owned mode 0600'
+    tls_credentials=$(realpath -- "$tls_credentials")
+}
+
+install_tls() {
+    [[ -n ${tls_hostname:-} ]] || return 0
+    apt-get install -y certbot python3-certbot-dns-cloudflare
+    certbot certonly --non-interactive --agree-tos --register-unsafely-without-email \
+        --dns-cloudflare --dns-cloudflare-credentials "$tls_credentials" \
+        --cert-name "$tls_hostname" -d "$tls_hostname" --keep-until-expiring
+    install -d -m 0755 /etc/visualz /etc/letsencrypt/renewal-hooks/deploy
+    printf '%s\n' "$tls_hostname" > /etc/visualz/tls-hostname
+    chmod 0644 /etc/visualz/tls-hostname
+    install -m 0755 "$source_dir/deploy/tls/visualz-deploy" /etc/letsencrypt/renewal-hooks/deploy/visualz
+    RENEWED_LINEAGE="/etc/letsencrypt/live/$tls_hostname" /etc/letsencrypt/renewal-hooks/deploy/visualz
+    install -d -m 0755 /etc/systemd/system/visualz.service.d
+    cat > /etc/systemd/system/visualz.service.d/tls.conf <<'TLS_UNIT'
+[Service]
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+ExecStart=
+ExecStart=/usr/bin/python3 -m visualz --data-dir /var/lib/visualz/data --port 3502 --tls-cert /etc/visualz/tls/current/fullchain.pem --tls-key /etc/visualz/tls/current/privkey.pem --tls-port 443
+TLS_UNIT
+    systemctl daemon-reload
+    systemctl enable --now certbot.timer
+}
+
 install_packages() {
     apt-get update
     apt-get install -y python3 python3-aiohttp python3-jsonschema python3-pil \
@@ -144,10 +182,12 @@ install_service() {
 
 # Run read-only preflights before apt or other target changes.
 check_control_port
+check_tls_options
 [[ $platform != pi ]] || python3 "$source_dir/deploy/configure-pi.py" --check /boot/firmware
 install_packages
 [[ $platform != pi ]] || configure_pi
 install_service
+install_tls
 if [[ -n $wifi_ssid ]]; then
     nmcli --ask device wifi connect "$wifi_ssid"
 fi

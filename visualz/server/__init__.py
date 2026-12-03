@@ -16,6 +16,8 @@ import asyncio
 import json
 import logging
 import math
+import ssl
+import time
 from copy import deepcopy
 import sysconfig
 import threading
@@ -600,8 +602,10 @@ def create_app(store, telemetry=None, web_dir=None):
 class Server:
     """Server thread lifecycle. start() reports bind failures; close() joins cleanly."""
 
-    def __init__(self, store, port=DEFAULT_PORT, telemetry=None):
+    def __init__(self, store, port=DEFAULT_PORT, telemetry=None, *,
+                 tls_cert=None, tls_key=None, tls_port=443):
         self.store, self.port, self.telemetry = store, port, telemetry
+        self.tls_cert, self.tls_key, self.tls_port = tls_cert, tls_key, tls_port
         self.loop = None
         self.error = None
         self.ready = threading.Event()
@@ -621,8 +625,17 @@ class Server:
             try:
                 await runner.setup()
                 await web.TCPSite(runner, "0.0.0.0", self.port).start()
+                tls_task = None
+                if self.tls_cert or self.tls_key:
+                    self.http_urls = self.store.runtime.status().get("stage", {}).get("control_urls", [])
+                    tls_task = asyncio.create_task(self._watch_tls(runner))
                 self.ready.set()
-                await self.stop.wait()
+                try:
+                    await self.stop.wait()
+                finally:
+                    if tls_task:
+                        tls_task.cancel()
+                        await asyncio.gather(tls_task, return_exceptions=True)
             finally:
                 await runner.cleanup()
 
@@ -636,6 +649,56 @@ class Server:
             self.ready.set()
         finally:
             self.loop.close()
+
+    def _tls_context(self):
+        if not 1 <= self.tls_port <= 65535:
+            raise ValueError("TLS port must be within 1..65535")
+        if not self.tls_cert or not self.tls_key:
+            raise ValueError("TLS needs both a certificate and a key")
+        # CPython's certificate decoder avoids adding a target dependency.
+        cert = ssl._ssl._test_decode_cert(str(self.tls_cert))
+        expires = ssl.cert_time_to_seconds(cert["notAfter"])
+        if expires <= time.time():
+            raise ValueError("TLS certificate has expired")
+        if ssl.cert_time_to_seconds(cert["notBefore"]) > time.time():
+            raise ValueError("TLS certificate is not yet valid")
+        names = [value for kind, value in cert.get("subjectAltName", ())
+                 if kind == "DNS" and "*" not in value]
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(self.tls_cert, self.tls_key)
+        return context, expires, names
+
+    async def _watch_tls(self, runner):
+        site, fingerprint, expires = None, None, 0
+        while True:
+            try:
+                current = tuple((Path(path).stat().st_mtime_ns, Path(path).stat().st_size)
+                                for path in (self.tls_cert, self.tls_key) if path)
+                if site is None or current != fingerprint or time.time() >= expires:
+                    context, expires, names = self._tls_context()
+                    if site:
+                        await site.stop()
+                        site = None
+                    site = web.TCPSite(runner, "0.0.0.0", self.tls_port, ssl_context=context)
+                    await site.start()
+                    fingerprint = current
+                    port = "" if self.tls_port == 443 else f":{self.tls_port}"
+                    self.store.runtime.publish_status("stage", {
+                        "tls": {"active": True, "port": self.tls_port, "error": None},
+                        "control_urls": [f"https://{name}{port}/control" for name in names]
+                        + self.http_urls,
+                    })
+            except (OSError, ValueError) as exc:
+                if site:
+                    await site.stop()
+                    site = None
+                message = f"TLS unavailable: {type(exc).__name__}: {exc}"
+                self.store.runtime.publish_status("stage", {
+                    "tls": {"active": False, "port": self.tls_port, "error": message},
+                    "control_urls": self.http_urls,
+                })
+            await asyncio.sleep(2)
 
     def close(self):
         if self.loop and self.thread.is_alive():
