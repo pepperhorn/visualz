@@ -69,6 +69,13 @@ Layers 4 and 5 touch `visualz/schema/**` and `web/index.html`, which 0024 (scene
   - *Autonomous programs.* Sound-active and auto programs that may flash are locked like built-in strobes: not reachable from chases, flashes, routes, looks or raw until unlocked per fixture in Settings during T6.
   - *Colour on non-RGB fixtures.* The RGB picker and palette follow apply only to fixtures with RGB emitters. An explicit emitter-off maps into the channel's declared off range.
 
+- **Review r2 decisions (lead, 2026-12-03; the human can change them):**
+  - *Fog hard expiry.* `DMXOutput.set_frame` takes an optional monotonic `expires_at`. After it, the sender sends zeros until a newer frame arrives. The engine passes the fire deadline whenever any fog byte is non-zero, so a stalled producer can't carry fog past the burst maximum.
+  - *Fog off boundary.* Cooldown has a floor of 1 s (a configured 0 is raised to 1 s), so the off state spans many sends and can't be coalesced away. Ticks with an invalid clock never start or credit cooldown.
+  - *Reconnect.* After a reconnect the sender sends zeros until the next `set_frame` call. Cached frames are never replayed onto a new port.
+  - *Modes with no safe static state.* If an autonomous program channel has no declared off or static range (F5 six-channel Auto), that fixture outputs all zeros in that mode until it is qualified in T6.
+  - *Programs with companion channels.* A program whose speed or rate comes from another channel (F6 Programs + speed) stays locked until qualification can cover the companion channel too. No partial qualification.
+  - *Static selectors aren't programs.* Static emitter or effect selectors (F1 Effect: All/Derby/...) stay normal slot controls. Only autonomous, sound-active or auto-running programs are locked.
 ### T4 — Persistence and backup
 - **Depends on:** T3, and 0024 merged (schema v4)
 - **Owns:** `visualz/schema/**` (DMX additions and the migration), backup inclusion in `visualz/server/backup.py`, and their tests
