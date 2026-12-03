@@ -47,3 +47,12 @@ git diff --stat main...HEAD
 
 ## Notes
 - T2, later, adds the control-page view: a sticky, collapsible "Stage" thumbnail polling `/api/stage/image/stage-mirror` while visible. It's not in this task. Note anything T2 needs in your return handoff.
+
+## Receiver ack
+I will capture the final stage framebuffer immediately before Context.swap, publish
+480×270 JPEGs as stage-mirror through Runtime, and keep encoding in a bounded
+worker. Runtime.image() will record demand even on the initial missing-image
+fetch. I will change only render files, a small runtime addition, the assigned
+new test, and this task's handoffs. Pi capture will be disabled unless its
+readback cost can be qualified; Intel timing and vsync require hardware evidence.
+GBrain read: Visualz stage engine merged; Visualz overlay renderer merged.
