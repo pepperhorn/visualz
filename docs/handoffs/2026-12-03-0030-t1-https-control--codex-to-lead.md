@@ -125,3 +125,38 @@ owned files only
 ```
 
 Orch-deslop and its verification rerun are complete. On-device AC1–AC3 and the G4 web-page ownership gap remain with the lead. No real credentials or live installation were accessed.
+
+
+## Fix round 3 — review on 407e9eb
+
+Review: https://github.com/pepperhorn/visualz/pull/40#pullrequestreview-6163172507
+
+Implemented the lead's canonical-path and final-unit-commit decisions:
+
+- The operator's file is checked in preflight, copied into a root-0600 staging file, checked again as copied, and atomically promoted to `/etc/visualz/cloudflare.ini`. This is the only credentials path supplied to certbot.
+- A fixed `visualz` lineage lives in the dedicated certbot config directory `/etc/visualz/letsencrypt`; work/log directories are `/var/lib/visualz-certbot` and `/var/log/visualz-certbot`. Isolation prevents the system-wide certbot timer from renewing this lineage without Visualz's validation gate. The saved renewal configuration is repaired atomically before issuance and renewal, so a kept certificate cannot retain a retired credentials path.
+- Visualz owns `visualz-certbot-renew.service` and `.timer`. The wrapper validates the canonical file, repairs the selected lineage and renews only `--cert-name visualz`; it accepts only quiet/dry-run/deploy-hook test flags. The installer removes its former override of global `certbot.service` and its former global deploy hook. Unrelated lineages, overrides and the vendor certbot timer are untouched.
+- TLS publication and the dedicated timer are prepared while the old service is running. The TLS drop-in is committed only after code installation and other service setup succeed; its daemon-reload is last. A failed final reload restores the previous TLS drop-in (or removes the new one on an HTTP-only install).
+- The saved-lineage regression begins with malformed retired file A and a current certificate, installs from valid file B, and checks that issuance and renewal read only the canonical promoted file. Other overrides are retained. The timer-failure regression now parses the effective unchanged command with synthetic old installed code accepting only HTTP flags. Final-reload rollback is also covered. All earlier failure and concurrency tests remain.
+
+Verification before cleanup: focused TLS/deployment checks `162 passed in 26.93s`; full suite `679 passed, 94 skipped in 358.43s`. Orch-deslop restored the original HTTP-only daemon-reload ordering while keeping TLS activation last. Focused verification after cleanup passes (`162 passed in 26.91s`); final full verification passed (`679 passed, 94 skipped in 350.52s`).
+
+```text
+TMPDIR=/home/t3box/.cache/visualz-0030-tests
+.venv/bin/ruff check .
+All checks passed!
+.venv/bin/pytest
+679 passed, 94 skipped in 350.52s (0:05:50)
+.venv/bin/pytest tests/server/test_https_0030.py deploy -q
+162 passed in 26.91s
+bash -n deploy/install.sh deploy/tls/visualz-deploy deploy/tls/visualz-certbot-renew
+exit 0
+systemd-analyze calendar '*-*-* 00,12:00:00'
+Normalized form: *-*-* 00,12:00:00
+git diff --stat main...HEAD
+owned files only
+```
+
+Orch-deslop and the final verification rerun are complete. Ruff, shell syntax and whitespace checks pass. `/tmp` hit a per-user quota before one verification launch; completed task-owned pytest directories were removed, reusable pip cache was cleared, and subsequent tests use `TMPDIR=/home/t3box/.cache/visualz-0030-tests` with logs there. Source imports still come from this checkout under Python 3.11. No production credentials or live app were accessed.
+
+Lead follow-ups remain AC1–AC3 on videopc and G4 web ownership. The dedicated config directory/timer supersedes the earlier handoff sections describing the vendor timer override.

@@ -122,10 +122,21 @@ check_tls_options() {
 prepare_tls() {
     [[ -n ${tls_hostname:-} ]] || return 0
     apt-get install -y certbot python3-certbot-dns-cloudflare
+    install -d -m 0755 /etc/visualz
+    credentials_stage=$(mktemp /etc/visualz/.cloudflare-XXXXXXXX)
+    install -o root -g root -m 0600 "$tls_credentials" "$credentials_stage"
+    if ! python3 "$source_dir/deploy/tls/check-credentials.py" "$credentials_stage"; then
+        rm -f "$credentials_stage"
+        return 1
+    fi
+    mv -f "$credentials_stage" /etc/visualz/cloudflare.ini
+    python3 "$source_dir/deploy/tls/configure-lineage.py" \
+        /etc/visualz/letsencrypt/renewal/visualz.conf /etc/visualz/cloudflare.ini
     certbot certonly --non-interactive --agree-tos --register-unsafely-without-email \
-        --dns-cloudflare --dns-cloudflare-credentials "$tls_credentials" \
-        --cert-name "$tls_hostname" -d "$tls_hostname" --keep-until-expiring
-    python3 - "$source_dir" "/etc/letsencrypt/live/$tls_hostname" <<'CHECK_CERT'
+        --dns-cloudflare --dns-cloudflare-credentials /etc/visualz/cloudflare.ini \
+        --cert-name visualz -d "$tls_hostname" --keep-until-expiring \
+        --config-dir /etc/visualz/letsencrypt --work-dir /var/lib/visualz-certbot --logs-dir /var/log/visualz-certbot
+    python3 - "$source_dir" "/etc/visualz/letsencrypt/live/visualz" <<'CHECK_CERT'
 import sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
@@ -140,30 +151,50 @@ CHECK_CERT
 
 install_tls() {
     [[ -n ${tls_hostname:-} ]] || return 0
-    install -d -m 0755 /etc/visualz /etc/letsencrypt/renewal-hooks/deploy
-    printf '%s\n' "$tls_hostname" > /etc/visualz/tls-hostname
-    chmod 0644 /etc/visualz/tls-hostname
-    install -m 0755 "$source_dir/deploy/tls/visualz-deploy" /etc/letsencrypt/renewal-hooks/deploy/visualz
-    RENEWED_LINEAGE="/etc/letsencrypt/live/$tls_hostname" /etc/letsencrypt/renewal-hooks/deploy/visualz
+    install -d -m 0755 /etc/visualz/letsencrypt/renewal-hooks/deploy
+    install -m 0755 "$source_dir/deploy/tls/visualz-deploy" /etc/visualz/letsencrypt/renewal-hooks/deploy/visualz
+    RENEWED_LINEAGE=/etc/visualz/letsencrypt/live/visualz /etc/visualz/letsencrypt/renewal-hooks/deploy/visualz
+    install -d -m 0755 /usr/local/lib/visualz /usr/local/sbin /etc/systemd/system
+    install -m 0644 "$source_dir/deploy/tls/check-credentials.py" /usr/local/lib/visualz/check-credentials.py
+    install -m 0755 "$source_dir/deploy/tls/visualz-certbot-renew" /usr/local/sbin/visualz-certbot-renew
+    install -m 0644 "$source_dir/deploy/tls/configure-lineage.py" /usr/local/lib/visualz/configure-lineage.py
+    install -m 0644 "$source_dir/deploy/tls/visualz-certbot-renew.service" /etc/systemd/system/visualz-certbot-renew.service
+    install -m 0644 "$source_dir/deploy/tls/visualz-certbot-renew.timer" /etc/systemd/system/visualz-certbot-renew.timer
+    rm -f /etc/systemd/system/certbot.service.d/visualz.conf
+    rm -f /etc/letsencrypt/renewal-hooks/deploy/visualz
+    systemctl daemon-reload
+    systemctl enable --now visualz-certbot-renew.timer
+}
+
+commit_tls_unit() {
+    [[ -n ${tls_hostname:-} ]] || return 0
     install -d -m 0755 /etc/systemd/system/visualz.service.d
-    cat > /etc/systemd/system/visualz.service.d/tls.conf <<'TLS_UNIT'
+    unit_stage=$(mktemp /etc/systemd/system/visualz.service.d/.tls-XXXXXXXX)
+    cat > "$unit_stage" <<'TLS_UNIT'
 [Service]
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 ExecStart=
 ExecStart=/usr/bin/python3 -m visualz --data-dir /var/lib/visualz/data --port 3502 --tls-cert /etc/visualz/tls/current/fullchain.pem --tls-key /etc/visualz/tls/current/privkey.pem --tls-port 443
 TLS_UNIT
-    install -d -m 0755 /usr/local/lib/visualz /usr/local/sbin /etc/systemd/system/certbot.service.d
-    install -m 0644 "$source_dir/deploy/tls/check-credentials.py" /usr/local/lib/visualz/check-credentials.py
-    install -m 0755 "$source_dir/deploy/tls/visualz-certbot-renew" /usr/local/sbin/visualz-certbot-renew
-    printf '%s\n' "$tls_credentials" > /etc/visualz/tls-credentials
-    chmod 0600 /etc/visualz/tls-credentials
-    cat > /etc/systemd/system/certbot.service.d/visualz.conf <<'RENEW_UNIT'
-[Service]
-ExecStart=
-ExecStart=/usr/local/sbin/visualz-certbot-renew -q
-RENEW_UNIT
-    systemctl daemon-reload
-    systemctl enable --now certbot.timer
+    chmod 0644 "$unit_stage"
+    old_unit=$(mktemp /etc/systemd/system/visualz.service.d/.old-tls-XXXXXXXX)
+    had_tls=false
+    if [[ -f /etc/systemd/system/visualz.service.d/tls.conf ]]; then
+        cp /etc/systemd/system/visualz.service.d/tls.conf "$old_unit"
+        had_tls=true
+    fi
+    mv -f "$unit_stage" /etc/systemd/system/visualz.service.d/tls.conf
+    if ! systemctl daemon-reload; then
+        if [[ $had_tls == true ]]; then
+            mv -f "$old_unit" /etc/systemd/system/visualz.service.d/tls.conf
+        else
+            rm -f /etc/systemd/system/visualz.service.d/tls.conf
+        fi
+        rm -f "$old_unit"
+        systemctl daemon-reload || true
+        return 1
+    fi
+    rm -f "$old_unit"
 }
 
 install_packages() {
@@ -202,9 +233,15 @@ install_service() {
     done
     install -d -o visualz -g visualz -m 0750 /var/lib/visualz
     install -m 0644 "$source_dir/deploy/visualz.service" /etc/systemd/system/visualz.service
-    systemctl daemon-reload
-    systemctl enable visualz.service
-    systemctl enable --now avahi-daemon.service
+    if [[ -n ${tls_hostname:-} ]]; then
+        systemctl enable visualz.service
+        systemctl enable --now avahi-daemon.service
+        commit_tls_unit
+    else
+        systemctl daemon-reload
+        systemctl enable visualz.service
+        systemctl enable --now avahi-daemon.service
+    fi
 }
 
 # Run read-only preflights before apt or other target changes.

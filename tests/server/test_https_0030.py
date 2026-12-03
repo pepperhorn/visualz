@@ -200,7 +200,11 @@ def tls_sandbox(tmp_path, certificate):
     source = tmp_path / 'source/deploy/tls'
     source.mkdir(parents=True)
     (source / 'visualz-deploy').write_text(hook)
-    (source / 'check-credentials.py').write_text((DEPLOY / 'tls/check-credentials.py').read_text())
+    for name in ('check-credentials.py', 'configure-lineage.py',
+                 'visualz-certbot-renew.service', 'visualz-certbot-renew.timer'):
+        body = (DEPLOY / 'tls' / name).read_text().replace('/usr/local/', f'{tmp_path}/usr/local/')
+        (source / name).write_text(body)
+    (tmp_path / 'cloudflare.ini').write_text('dns_cloudflare_api_token = synthetic_default\n')
     wrapper = (DEPLOY / 'tls/visualz-certbot-renew').read_text().replace(
         '/etc/', f'{tmp_path}/etc/').replace('/usr/local/', f'{tmp_path}/usr/local/').replace(
         '/usr/bin/certbot', str(tmp_path / 'fake-certbot'))
@@ -226,9 +230,9 @@ def tls_sandbox(tmp_path, certificate):
         systemctl() { printf 'systemctl %s\n' "$*"; }
         certbot() {
             printf 'certbot %s\n' "$*"
-            mkdir -p "$test_root/etc/letsencrypt/live/stage.test"
-            cat "$issued_cert" > "$test_root/etc/letsencrypt/live/stage.test/fullchain.pem"
-            cat "$issued_key" > "$test_root/etc/letsencrypt/live/stage.test/privkey.pem"
+            mkdir -p "$test_root/etc/visualz/letsencrypt/live/visualz"
+            cat "$issued_cert" > "$test_root/etc/visualz/letsencrypt/live/visualz/fullchain.pem"
+            cat "$issued_key" > "$test_root/etc/visualz/letsencrypt/live/visualz/privkey.pem"
         }
     '''
     cert, key = certificate('issued')
@@ -239,12 +243,12 @@ def tls_sandbox(tmp_path, certificate):
 
 def test_tls_install_and_renewal_hook_with_fake_certbot(tmp_path, tls_sandbox):
     functions, prefix = tls_sandbox
-    result = subprocess.run(['bash', '-euc', functions + prefix + '\nprepare_tls\ninstall_tls',
+    result = subprocess.run(['bash', '-euc', functions + prefix + '\nprepare_tls\ninstall_tls\ncommit_tls_unit',
                              'fixture', str(tmp_path)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert 'apt install -y certbot python3-certbot-dns-cloudflare' in result.stdout
     assert '--dns-cloudflare-credentials' in result.stdout
-    assert 'systemctl enable --now certbot.timer' in result.stdout
+    assert 'systemctl enable --now visualz-certbot-renew.timer' in result.stdout
     current = tmp_path / 'etc/visualz/tls/current'
     first_pair = current.resolve()
     assert (current / 'privkey.pem').stat().st_mode & 0o777 == 0o640
@@ -255,8 +259,8 @@ def test_tls_install_and_renewal_hook_with_fake_certbot(tmp_path, tls_sandbox):
     assert '--tls-port 443' in unit
     renewal = subprocess.run([
         'bash', '-euc', prefix + '\nRENEWED_LINEAGE="' + str(tmp_path)
-        + '/etc/letsencrypt/live/stage.test" "' + str(tmp_path)
-        + '/etc/letsencrypt/renewal-hooks/deploy/visualz"', 'fixture', str(tmp_path),
+        + '/etc/visualz/letsencrypt/live/visualz" "' + str(tmp_path)
+        + '/etc/visualz/letsencrypt/renewal-hooks/deploy/visualz"', 'fixture', str(tmp_path),
     ], capture_output=True, text=True)
     assert renewal.returncode == 0, renewal.stderr
     assert current.resolve() != first_pair
@@ -323,9 +327,9 @@ def test_failed_issuance_does_not_touch_running_install(tmp_path, tls_sandbox, f
     if failure == 'unusable':
         stubs += '''
             certbot() {
-                mkdir -p "$test_root/etc/letsencrypt/live/stage.test"
-                echo invalid > "$test_root/etc/letsencrypt/live/stage.test/fullchain.pem"
-                echo invalid > "$test_root/etc/letsencrypt/live/stage.test/privkey.pem"
+                mkdir -p "$test_root/etc/visualz/letsencrypt/live/visualz"
+                echo invalid > "$test_root/etc/visualz/letsencrypt/live/visualz/fullchain.pem"
+                echo invalid > "$test_root/etc/visualz/letsencrypt/live/visualz/privkey.pem"
             }
         '''
     result = subprocess.run(['bash', '-euc', functions + prefix + stubs + upgrade,
@@ -335,10 +339,7 @@ def test_failed_issuance_does_not_touch_running_install(tmp_path, tls_sandbox, f
         assert result.stderr.strip() == 'visualz install: issued TLS certificate or key is unusable'
     assert unit.read_text() == 'existing running install'
     assert not (tmp_path / 'service-actions').exists()
-    if failure == 'issuance':
-        assert not (tmp_path / 'etc').exists()
-    else:
-        assert not (tmp_path / 'etc/systemd').exists()
+    assert not (tmp_path / 'etc/systemd').exists()
 
 
 async def test_rotation_during_decode_pins_one_generation(tmp_path, certificate, running, monkeypatch):
@@ -410,8 +411,8 @@ def test_overlapping_hooks_publish_their_own_pairs(tmp_path, tls_sandbox):
         }
         export -f mv
         export RUN test_root
-        RENEWED_LINEAGE="$test_root/etc/letsencrypt/live/stage.test" \\
-            "$test_root/etc/letsencrypt/renewal-hooks/deploy/visualz"
+        RENEWED_LINEAGE="$test_root/etc/visualz/letsencrypt/live/visualz" \\
+            "$test_root/etc/visualz/letsencrypt/renewal-hooks/deploy/visualz"
     '''
     first = subprocess.Popen(['bash', '-euc', prefix + '\nRUN=first\n' + barrier,
                               'fixture', str(tmp_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -457,7 +458,7 @@ printf '%s\\n' "$*" > "{tmp_path / 'certbot-called'}"
 """)
     fake.chmod(0o755)
     wrapper = str(tmp_path / 'usr/local/sbin/visualz-certbot-renew')
-    unit = (tmp_path / 'etc/systemd/system/certbot.service.d/visualz.conf').read_text()
+    unit = (tmp_path / 'etc/systemd/system/visualz-certbot-renew.service').read_text()
     if invocation == 'scheduled':
         command = shlex.split(next(line.removeprefix('ExecStart=') for line in unit.splitlines()
                                    if line.startswith('ExecStart=') and line != 'ExecStart='))
@@ -466,9 +467,9 @@ printf '%s\\n' "$*" > "{tmp_path / 'certbot-called'}"
         command = [wrapper, '--dry-run', '--run-deploy-hooks']
     valid = subprocess.run(command, capture_output=True, text=True)
     assert valid.returncode == 0, valid.stderr
-    assert (tmp_path / 'certbot-called').read_text().strip() == 'renew ' + ' '.join(command[1:])
+    assert (tmp_path / 'certbot-called').read_text().strip() == 'renew --cert-name visualz --config-dir ' + str(tmp_path / 'etc/visualz/letsencrypt') + ' --work-dir /var/lib/visualz-certbot --logs-dir /var/log/visualz-certbot ' + ' '.join(command[1:])
     (tmp_path / 'certbot-called').unlink()
-    credentials.write_text('SYNTHETIC_ROTATED_TOKEN_NEVER_PRINT\n')
+    (tmp_path / 'etc/visualz/cloudflare.ini').write_text('SYNTHETIC_ROTATED_TOKEN_NEVER_PRINT\n')
     invalid = subprocess.run(command, capture_output=True, text=True)
     assert invalid.returncode != 0
     assert not (tmp_path / 'certbot-called').exists()
@@ -485,7 +486,11 @@ def test_tls_deployment_failure_keeps_existing_service_running(tmp_path, tls_san
         '/opt/', f'{tmp_path}/opt/').replace('/var/', f'{tmp_path}/var/')
     unit = tmp_path / 'etc/systemd/system/visualz.service'
     unit.parent.mkdir(parents=True)
-    unit.write_text('existing service')
+    old_unit = '[Service]\nExecStart=/usr/bin/python3 -m visualz --data-dir /var/lib/visualz/data --port 3502\n'
+    unit.write_text(old_unit)
+    old_main = tmp_path / 'opt/visualz/visualz/__main__.py'
+    old_main.parent.mkdir(parents=True)
+    old_main.write_text('import argparse\np=argparse.ArgumentParser()\np.add_argument("--port")\np.add_argument("--data-dir")\np.parse_args()\n')
     udev = tmp_path / 'source/deploy/udev'
     udev.mkdir()
     (udev / '99-visualz-dmx.rules').write_text('test rule')
@@ -500,7 +505,7 @@ def test_tls_deployment_failure_keeps_existing_service_running(tmp_path, tls_san
             if [[ "$*" == 'stop visualz.service' ]]; then touch "$test_root/stopped"; fi
     '''
     if failure == 'timer':
-        stubs += "        if [[ \"$*\" == 'enable --now certbot.timer' ]]; then return 42; fi\n"
+        stubs += "        if [[ \"$*\" == 'enable --now visualz-certbot-renew.timer' ]]; then return 42; fi\n"
     stubs += '        return 0\n    }\n'
     if failure == 'hook':
         (tmp_path / 'source/deploy/tls/visualz-deploy').write_text('#!/bin/bash\nexit 42\n')
@@ -508,7 +513,12 @@ def test_tls_deployment_failure_keeps_existing_service_running(tmp_path, tls_san
                              + '\nprepare_tls\ninstall_service', 'fixture', str(tmp_path)],
                             capture_output=True, text=True)
     assert result.returncode == 42, result.stderr
-    assert unit.read_text() == 'existing service'
+    assert unit.read_text() == old_unit
+    dropin = tmp_path / 'etc/systemd/system/visualz.service.d/tls.conf'
+    assert not dropin.exists()
+    command = shlex.split(unit.read_text().split('ExecStart=', 1)[1].strip())
+    parsed = subprocess.run([sys.executable, str(old_main), *command[3:]], capture_output=True)
+    assert parsed.returncode == 0, parsed.stderr
     assert not (tmp_path / 'stopped').exists()
     if (tmp_path / 'service-actions').exists():
         assert 'stop visualz.service' not in (tmp_path / 'service-actions').read_text()
@@ -537,3 +547,72 @@ def test_symlink_loop_reports_error_and_recovers_on_python311(tmp_path, certific
     current.symlink_to(generation, target_is_directory=True)
     wait_for(lambda: store.runtime.status()['stage']['tls']['active'])
     assert http_status(server)['tls']['error'] is None
+
+
+def test_kept_lineage_uses_promoted_credentials_for_issuance_and_renewal(tmp_path, tls_sandbox):
+    functions, prefix = tls_sandbox
+    old = tmp_path / 'retired.ini'
+    old.write_text('SYNTHETIC_UNCHECKED_TOKEN_NEVER_PRINT\n')
+    lineage = tmp_path / 'etc/visualz/letsencrypt/renewal/visualz.conf'
+    lineage.parent.mkdir(parents=True)
+    saved = f'version = 2.9.0\n[renewalparams]\nauthenticator = dns-cloudflare\ndns_cloudflare_credentials = {old}\n'
+    lineage.write_text(saved)
+    generation = tmp_path / 'etc/visualz/letsencrypt/live/visualz'
+    generation.mkdir(parents=True)
+    (generation / 'fullchain.pem').write_bytes((tmp_path / 'issued.pem').read_bytes())
+    (generation / 'privkey.pem').write_bytes((tmp_path / 'issued.key').read_bytes())
+    canonical = tmp_path / 'etc/visualz/cloudflare.ini'
+    global_overrides = tmp_path / 'etc/systemd/system/certbot.service.d'
+    global_overrides.mkdir(parents=True)
+    (global_overrides / 'visualz.conf').write_text('old Visualz override')
+    (global_overrides / 'other.conf').write_text('unrelated override')
+    calls = tmp_path / 'calls'
+    fake = tmp_path / 'fake-certbot'
+    fake.write_text(f'''#!{sys.executable}
+import configparser
+from pathlib import Path
+import sys
+config = configparser.ConfigParser(interpolation=None)
+config.read_string('[lineage]\\n' + Path({str(lineage)!r}).read_text())
+path = config.get('renewalparams', 'dns_cloudflare_credentials')
+assert path == {str(canonical)!r}
+assert Path(path).read_text().startswith('dns_cloudflare_api_token = ')
+assert sys.argv[sys.argv.index('--cert-name') + 1] == 'visualz'
+assert sys.argv[sys.argv.index('--config-dir') + 1] == {str(tmp_path / 'etc/visualz/letsencrypt')!r}
+with Path({str(calls)!r}).open('a') as output:
+    output.write(path + '\\n')
+''')
+    fake.chmod(0o755)
+    # An existing, not-due certificate returns without saving new plugin options.
+    prefix += '\ncertbot() { "$test_root/fake-certbot" "$@"; }\n'
+    result = subprocess.run(['bash', '-euc', functions + prefix + '\nprepare_tls\ninstall_tls',
+                             'fixture', str(tmp_path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert canonical.read_text() == (tmp_path / 'cloudflare.ini').read_text()
+    assert canonical.stat().st_mode & 0o777 == 0o600
+    assert calls.read_text().splitlines() == [str(canonical)]
+    assert 'SYNTHETIC_UNCHECKED_TOKEN_NEVER_PRINT' not in result.stdout + result.stderr
+    # Even an old config restored during rollback is repaired before manual renewal.
+    lineage.write_text(saved)
+    renewed = subprocess.run([str(tmp_path / 'usr/local/sbin/visualz-certbot-renew'), '--dry-run'],
+                             capture_output=True, text=True)
+    assert renewed.returncode == 0, renewed.stderr
+    assert calls.read_text().splitlines() == [str(canonical)] * 2
+    assert 'SYNTHETIC_UNCHECKED_TOKEN_NEVER_PRINT' not in renewed.stdout + renewed.stderr
+    assert not (global_overrides / 'visualz.conf').exists()
+    assert (global_overrides / 'other.conf').read_text() == 'unrelated override'
+    timer = (tmp_path / 'etc/systemd/system/visualz-certbot-renew.timer').read_text()
+    assert 'OnCalendar=' in timer
+    assert 'Unit=certbot.service' not in timer
+
+
+def test_tls_unit_reload_failure_restores_previous_dropin(tmp_path, tls_sandbox):
+    functions, prefix = tls_sandbox
+    target = tmp_path / 'etc/systemd/system/visualz.service.d/tls.conf'
+    target.parent.mkdir(parents=True)
+    target.write_text('[Service]\nExecStart=old command\n')
+    result = subprocess.run(['bash', '-euc', functions + prefix
+                             + '\nsystemctl() { return 42; }\ncommit_tls_unit',
+                             'fixture', str(tmp_path)], capture_output=True, text=True)
+    assert result.returncode == 1, result.stderr
+    assert target.read_text() == '[Service]\nExecStart=old command\n'

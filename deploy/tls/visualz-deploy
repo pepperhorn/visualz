@@ -1,8 +1,7 @@
 #!/bin/bash
 # Certbot deploy hook. Publish a complete pair through one atomic symlink change.
 set -euo pipefail
-read -r hostname < /etc/visualz/tls-hostname
-[[ ${RENEWED_LINEAGE:-} == "/etc/letsencrypt/live/$hostname" ]] || exit 0
+[[ ${RENEWED_LINEAGE:-} == "/etc/visualz/letsencrypt/live/visualz" ]] || exit 0
 install -d -o root -g visualz -m 0750 /etc/visualz/tls
 exec 9>/etc/visualz/tls/deploy.lock
 flock -x 9

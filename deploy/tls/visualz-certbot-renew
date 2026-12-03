@@ -1,5 +1,11 @@
 #!/bin/bash
 set -euo pipefail
-read -r credentials < /etc/visualz/tls-credentials
-/usr/bin/python3 /usr/local/lib/visualz/check-credentials.py "$credentials"
-exec /usr/bin/certbot renew "$@"
+for argument in "$@"; do
+    case "$argument" in
+        --dry-run|--run-deploy-hooks|-q) ;;
+        *) echo 'visualz: unsupported renewal option' >&2; exit 2 ;;
+    esac
+done
+/usr/bin/python3 /usr/local/lib/visualz/check-credentials.py /etc/visualz/cloudflare.ini
+/usr/bin/python3 /usr/local/lib/visualz/configure-lineage.py /etc/visualz/letsencrypt/renewal/visualz.conf /etc/visualz/cloudflare.ini
+exec /usr/bin/certbot renew --cert-name visualz --config-dir /etc/visualz/letsencrypt --work-dir /var/lib/visualz-certbot --logs-dir /var/log/visualz-certbot "$@"

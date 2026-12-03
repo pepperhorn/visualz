@@ -423,10 +423,11 @@ expiry notices. The installer validates that the credentials file contains exact
 `dns_cloudflare_api_token = <value>` line (plus optional `#` comments or blank lines)
 before invoking certbot. It obtains and validates the certificate before stopping
 or replacing Visualz, and reuses a current certificate. It installs the
-renewal hook, routes `certbot.service` through the same credentials validator
-using `/usr/local/sbin/visualz-certbot-renew`, enables `certbot.timer`, and adds
-a systemd drop-in granting only
-`CAP_NET_BIND_SERVICE`. Without TLS options a fresh install stays HTTP-only;
+renewal hook and a dedicated `visualz-certbot-renew.service` / `.timer`.
+Both scheduled and manual renewals use `/usr/local/sbin/visualz-certbot-renew`.
+The TLS drop-in, granting only
+`CAP_NET_BIND_SERVICE`, is installed last, after the TLS-capable code and
+renewal timer are ready. Without TLS options a fresh install stays HTTP-only;
 an upgrade without these options preserves an existing TLS drop-in.
 
 Check `nslookup videopc.creativeranges.org` from the phone's network. It must
@@ -440,13 +441,22 @@ live meters, and a working control change. Browser developer tools should show
 ```bash
 curl http://localhost:3502/api/stage/status
 sudo systemctl show visualz -p User -p AmbientCapabilities
-sudo systemctl status certbot.timer
+sudo systemctl status visualz-certbot-renew.timer
 sudo /usr/local/sbin/visualz-certbot-renew --dry-run --run-deploy-hooks
 ```
 
 Use the wrapper for every manual renewal, including after rotating the token.
 It rejects malformed replacements before certbot runs, without printing input.
-The timer uses this same wrapper; do not call `certbot renew` directly.
+The Visualz timer uses this same wrapper; do not call `certbot renew` directly.
+Issuance and renewal use only the fixed `visualz` lineage, with certbot state
+in `/etc/visualz/letsencrypt`, work files in `/var/lib/visualz-certbot`, and logs
+in `/var/log/visualz-certbot`. The system-wide certbot timer and other lineages
+are unchanged. The installer removes its former override of `certbot.service`.
+The operator file is checked, then atomically installed as
+`/etc/visualz/cloudflare.ini` (root 0600). That is the only credentials path
+passed to certbot. Any saved Visualz renewal configuration using another path
+is repaired before issuance or renewal, including when a current certificate
+is kept. Token rotations must keep this canonical file in the documented format.
 TLS publication and timer setup finish before the installer stops Visualz, so
 a failure in those steps leaves the running stage and HTTP available.
 
