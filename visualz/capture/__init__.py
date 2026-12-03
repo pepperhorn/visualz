@@ -25,33 +25,23 @@ CLUSTER = b"\x1f\x43\xb6\x75"
 MAX_CLUSTER = 16 * 1024 * 1024
 
 
-def clusters(stream, timeout=None, stop=None):
-    """Retain Matroska track headers, then yield complete, bounded clusters.
+class ClusterParser:
+    def __init__(self):
+        self.buffer = bytearray()
+        self.header = None
 
-    ffmpeg emits finite clusters even with an unknown-length live Segment.
-    New recording muxers receive the header plus the next complete cluster.
-    """
-    buffer = bytearray()
-    header = None
-    last_data = time.monotonic()
-    while stop is None or not stop.is_set():
-        if timeout is not None and not select.select([stream], [], [], min(timeout, 0.1))[0]:
-            if time.monotonic() - last_data >= timeout:
-                raise OSError("Camera capture stalled")
-            continue
-        last_data = time.monotonic()
-        chunk = stream.read(65536)
-        if not chunk:
-            return
-        buffer.extend(chunk)
-        if header is None:
+    def feed(self, chunk):
+        self.buffer.extend(chunk)
+        buffer = self.buffer
+        if self.header is None:
             position = buffer.find(CLUSTER)
             if position < 0:
                 if len(buffer) > MAX_CLUSTER:
                     raise ValueError("Capture header exceeds limit")
-                continue
-            header = bytes(buffer[:position])
+                return []
+            self.header = bytes(buffer[:position])
             del buffer[:position]
+        result = []
         while len(buffer) >= 5:
             if buffer[:4] != CLUSTER:
                 raise ValueError("Invalid capture cluster")
@@ -67,8 +57,15 @@ def clusters(stream, timeout=None, stop=None):
             total = 4 + length + size
             if len(buffer) < total:
                 break
-            yield header, bytes(buffer[:total])
+            result.append((self.header, bytes(buffer[:total])))
             del buffer[:total]
+        return result
+
+
+def clusters(stream):
+    parser = ClusterParser()
+    while chunk := stream.read(65536):
+        yield from parser.feed(chunk)
 
 
 def ebml_value(data, offset, *, identifier=False):
@@ -168,12 +165,15 @@ class _Recording:
 
     def _await_commit(self):
         self._commit.wait()
-        if not self._cancelled:
+        with self.service._lock:
+            cancelled = self._cancelled
+        if not cancelled:
             self._run()
 
     def abort(self):
-        self._cancelled = True
-        self._commit.set()
+        with self.service._lock:
+            self._cancelled = True
+            self._commit.set()
         if self.thread is not None and self.thread.is_alive():
             self.thread.join()
         self.process.stdin.close()
@@ -183,8 +183,11 @@ class _Recording:
         data = memoryview(data)
         deadline = time.monotonic() + 1
         while data:
-            if time.monotonic() > deadline:
-                raise OSError("Video recording writer stalled")
+            with self.service._lock:
+                if time.monotonic() > deadline:
+                    self.error = self.error or "Video recording writer stalled"
+                    self.end.set()
+                    raise OSError(self.error)
             _, writable, _ = select.select([], [self.process.stdin], [], 0.1)
             if writable:
                 try:
@@ -197,9 +200,13 @@ class _Recording:
         try:
             self._write(self.header)
             while not self.end.is_set() or not self.queue.empty():
-                self.free = self.drive.check_space(self.service.minimum_free_bytes)
-                if self.process.poll() is not None:
-                    raise OSError("Video recording muxer exited")
+                free = self.drive.check_space(self.service.minimum_free_bytes)
+                with self.service._lock:
+                    self.free = free
+                    if self.process.poll() is not None:
+                        self.error = self.error or "Video recording muxer exited"
+                        self.end.set()
+                        raise OSError(self.error)
                 if time.monotonic() - synced >= 1:
                     os.fsync(self.fd)
                     synced = time.monotonic()
@@ -208,15 +215,21 @@ class _Recording:
                 except Empty:
                     continue
                 self._write(data)
-                self.bytes = os.fstat(self.fd).st_size
+                size = os.fstat(self.fd).st_size
+                with self.service._lock:
+                    self.bytes = size
         except (OSError, ValueError) as exc:
-            self.error = self.error or str(exc)
+            with self.service._lock:
+                self.error = self.error or str(exc)
+                self.end.set()
         finally:
-            self.end.set()
+            with self.service._lock:
+                self.end.set()
             self.process.stdin.close()
             reap(self.process)
-            if self.process.returncode and not self.error:
-                self.error = f"Video recording muxer exited ({self.process.returncode})"
+            with self.service._lock:
+                if self.process.returncode and not self.error:
+                    self.error = f"Video recording muxer exited ({self.process.returncode})"
             try:
                 os.fsync(self.fd)
                 probe = subprocess.run(
@@ -239,21 +252,30 @@ class _Recording:
                     check=True,
                 )
                 streams = json.loads(probe.stdout)["streams"]
-                self.video_packets = sum(int(v.get("nb_read_packets", 0)) for v in streams)
-                if not self.video_packets:
-                    raise ValueError("Recording contains no video packets")
+                packets = sum(int(v.get("nb_read_packets", 0)) for v in streams)
+                with self.service._lock:
+                    self.video_packets = packets
+                    if not packets:
+                        self.error = self.error or "Recording contains no video packets"
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-                self.error = self.error or f"Video recording validation failed: {exc}"
-            self.bytes = os.fstat(self.fd).st_size
+                with self.service._lock:
+                    self.error = self.error or f"Video recording validation failed: {exc}"
+            size = os.fstat(self.fd).st_size
             os.close(self.fd)
             self.drive.close()
-            self.finished = time.monotonic()
+            with self.service._lock:
+                self.bytes, self.finished = size, time.monotonic()
 
     def stop(self):
-        self.end.set()
+        with self.service._lock:
+            self.end.set()
         self.thread.join()
 
     def status(self):
+        with self.service._lock:
+            return self._status_locked()
+
+    def _status_locked(self):
         return dict(
             recording=self.thread.is_alive() and not self.end.is_set(),
             pending=self.pending and not self.end.is_set(),
@@ -304,6 +326,9 @@ class Service:
         self._thread = self._process = self._recording = None
         self._frame = self._header = None
         self._owner_state = "offline"
+        self._owner_deadline = None
+        self._capture_started = Event()
+        self._capture_started.set()
         self._frame_time = 0
         self._error = None
         self._frames = self._dropped = self._restarts = self._last_read = 0
@@ -372,12 +397,22 @@ class Service:
         with self._lock:
             if self._closing:
                 raise ValueError("Capture service is closing")
-            if self._thread and self._thread.is_alive():
+            if self._thread and (self._thread.is_alive() or not self._capture_started.is_set()):
                 return
             self._stop.clear()
             self._set_owner_state_locked(self._process, "starting")
-            self._thread = Thread(target=self._run, name="camera-capture", daemon=True)
-            self._thread.start()
+            thread = Thread(target=self._run, name="camera-capture", daemon=True)
+            started = Event()
+            self._thread, self._capture_started = thread, started
+        try:
+            thread.start()
+        except Exception:
+            with self._lock:
+                self._set_owner_state_locked(self._process, "offline")
+                self._thread = None
+            raise
+        finally:
+            started.set()
 
     def _read_frames(self, stream, owner):
         size = self.frame_size[0] * self.frame_size[1] * 3
@@ -407,54 +442,73 @@ class Service:
                 with self._lock:
                     if self._stop.is_set():
                         break
-                    process = subprocess.Popen(
-                        self.command(write_fd, hardware),
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL,
-                        pass_fds=(write_fd,),
-                        bufsize=0,
-                    )
+                    self._set_owner_state_locked(self._process, "starting")
+                process = subprocess.Popen(
+                    self.command(write_fd, hardware),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    pass_fds=(write_fd,),
+                    bufsize=0,
+                )
+                with self._lock:
+                    if self._stop.is_set() or self._closing:
+                        break
                     self._process = process
                     self._set_owner_state_locked(process, "starting")
+                    self._decoder = "vaapi" if hardware else "software"
                 os.close(write_fd)
                 write_fd = None
                 stream = os.fdopen(read_fd, "rb", buffering=0)
                 read_fd = None
                 frames = Thread(target=self._read_frames, args=(stream, process), daemon=True)
                 frames.start()
-                self._decoder = "vaapi" if hardware else "software"
-                for header, cluster in clusters(process.stdout, timeout=5, stop=self._stop):
+                parser = ClusterParser()
+                while True:
+                    try:
+                        readable = select.select([process.stdout], [], [], 0.1)[0]
+                        chunk = process.stdout.read(65536) if readable else None
+                        io_error = None
+                    except OSError as exc:
+                        chunk, io_error = None, exc
                     with self._lock:
                         if self._stop.is_set():
                             break
-                        if self._process is not process or self._owner_state not in {
-                            "starting",
-                            "online",
-                        }:
-                            break
-                        code = process.poll()
-                        if code is not None:
-                            raise OSError(f"Camera capture exited ({code})")
-                        self._set_owner_state_locked(process, "online", header=header)
-                        recording = self._recording
-                        if recording and not recording.end.is_set():
-                            if recording.pending:
-                                if not video_keyframe(cluster):
-                                    continue
-                                recording.pending = False
-                            try:
-                                recording.queue.put_nowait(cluster)
-                            except Full:
-                                recording.error = "Video recording queue overflow"
-                                recording.end.set()
-                    if self._stop.is_set():
-                        break
-                with self._lock:
-                    if not self._stop.is_set():
-                        raise OSError(f"Camera capture exited ({process.poll()})")
+                        error = self._owner_error_locked(process, allow_starting=True)
+                        if error:
+                            raise OSError(error)
+                        if io_error is not None:
+                            self._fail_owner_locked(process, str(io_error))
+                            raise io_error
+                        if chunk is None:
+                            continue
+                        if not chunk:
+                            error = f"Camera capture exited ({process.poll()})"
+                            self._fail_owner_locked(process, error)
+                            raise OSError(error)
+                        try:
+                            decoded = parser.feed(chunk)
+                        except ValueError as exc:
+                            self._fail_owner_locked(process, str(exc))
+                            raise
+                        self._owner_deadline = time.monotonic() + 5
+                        for header, cluster in decoded:
+                            self._set_owner_state_locked(process, "online", header=header)
+                            recording = self._recording
+                            if recording and not recording.end.is_set():
+                                if recording.pending:
+                                    if not video_keyframe(cluster):
+                                        continue
+                                    recording.pending = False
+                                try:
+                                    recording.queue.put_nowait(cluster)
+                                except Full:
+                                    recording.error = (
+                                        recording.error or "Video recording queue overflow"
+                                    )
+                                    recording.end.set()
             except (OSError, ValueError) as exc:
                 with self._lock:
-                    if not self._stop.is_set():
+                    if not self._stop.is_set() and self._owner_state != "failed":
                         self._fail_owner_locked(process, str(exc))
             finally:
                 with self._lock:
@@ -475,7 +529,8 @@ class Service:
             if hardware:
                 hardware = False
             if not self._stop.wait(0.5):
-                self._restarts += 1
+                with self._lock:
+                    self._restarts += 1
 
     def latest_frame(self):
         if not self._lock.acquire(blocking=False):
@@ -502,6 +557,10 @@ class Service:
         if self._process is not owner:
             return
         self._owner_state = state
+        if state == "starting":
+            self._owner_deadline = time.monotonic() + 5
+        elif state not in {"online", "starting"}:
+            self._owner_deadline = None
         if state == "online":
             self._header, self._error = header, None
         else:
@@ -511,10 +570,12 @@ class Service:
         if state == "offline":
             self._process = None
 
-    def _owner_error_locked(self, owner):
+    def _owner_error_locked(self, owner, *, allow_starting=False):
         if owner is None or self._process is not owner:
             return "Camera capture generation is offline"
-        if self._owner_state != "online":
+        if self._owner_state != "online" and not (
+            allow_starting and self._owner_state == "starting"
+        ):
             return (
                 self._error
                 if self._owner_state == "failed"
@@ -523,6 +584,10 @@ class Service:
         code = owner.poll()
         if code is not None:
             error = f"Camera capture exited ({code})"
+            self._fail_owner_locked(owner, error)
+            return error
+        if self._owner_deadline is not None and time.monotonic() >= self._owner_deadline:
+            error = "Camera capture stalled"
             self._fail_owner_locked(owner, error)
             return error
         return None
@@ -583,7 +648,7 @@ class Service:
                         raise OSError("Video recording muxer exited during setup")
                     self._recording = recording
                     recording._commit.set()
-                    return recording.status()
+                    return recording._status_locked()
             except Exception:
                 if recording is not None:
                     recording.abort()
@@ -620,11 +685,11 @@ class Service:
                 recording=False,
                 error=self._error,
             )
-        if recording:
-            capture_error = result["error"]
-            result.update(recording.status())
-            result["error"] = result["error"] or capture_error
-        return result
+            if recording:
+                capture_error = result["error"]
+                result.update(recording._status_locked())
+                result["error"] = result["error"] or capture_error
+            return result
 
     def close(self):
         with self._lock:
@@ -635,12 +700,13 @@ class Service:
                 self._end_recording_locked()
                 self._set_owner_state_locked(self._process, "closing")
                 self._stop.set()
-                thread = self._thread
+                thread, started = self._thread, self._capture_started
         if already_closing:
             self._closed.wait()
             return
         try:
-            if thread:
+            started.wait()
+            if thread and thread.ident is not None:
                 thread.join()
             self.stop_recording()
         finally:
