@@ -70,7 +70,7 @@ sudo bash deploy/recorder-install.sh --hardware hw:XUSB,0 --channels 32 --rate 4
 
 Replace `/mnt/takes` with the actual mount point; do not create an empty directory
 as a substitute for a mounted stick. Use the same flags on both commands.
-`--port` defaults to 5212 and must be an unprivileged port other than 5211.
+`--port` defaults to 5212 and must be an unprivileged port other than 3502.
 Preflight checks the mount, USB ancestry, UUID, write access and the exact
 full-width S32_LE hardware parameters before installing anything. Missing
 hardware/drive, read-only volumes and an SD destination fail without changes.
@@ -107,7 +107,7 @@ count and rate as the recorder. If the PCM is not listed, check `arecord -L` and
 As an alternative, set only the device through the existing API:
 
 ```bash
-curl -X PATCH -H 'Content-Type: application/json' --data '{"settings":{"audio":{"device":"visualz_capture"}}}' http://localhost:5211/api/state
+curl -X PATCH -H 'Content-Type: application/json' --data '{"settings":{"audio":{"device":"visualz_capture"}}}' http://localhost:3502/api/state
 ```
 
 Do not select the direct `hw:` PCM while the recorder is running.

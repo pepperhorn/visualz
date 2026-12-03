@@ -36,3 +36,6 @@ Don't touch old handoffs, specs or the ledger.
 git grep -n 5211 -- ':!docs/handoffs' ':!docs/specs' ':!docs/wip'
 git diff --stat main...HEAD
 ```
+
+## Receiver ack
+I will move the control UI/API defaults, service, installer URL, current guides and tests to 3502. I will share one Python default between the CLI and server, retain recorder port 5212 and its control-port rejection, and confirm installer reruns overwrite the service unit. I own only the listed files and my 0029 handoffs. No open questions.

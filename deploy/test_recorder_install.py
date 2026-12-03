@@ -88,7 +88,7 @@ def test_native_profiles(tmp_path, monkeypatch, channels, rate, hardware):
         dict(rate=0),
         dict(hardware="plughw:XUSB,0"),
         dict(hardware='hw:X"USB,0'),
-        dict(port=5211),
+        dict(port=3502),
         dict(port=80),
         dict(port=65536),
         dict(record_dir="relative"),
@@ -407,3 +407,54 @@ def test_package_refuses_alias_or_overwrite(package_paths, tree, kind):
     assert result.returncode != 0
     assert "refusing" in result.stderr
     assert (destination / "web/index.html").read_text() == "existing Visualz UI"
+
+
+@pytest.mark.parametrize(
+    "recorder,listener,visualz_pid,conflict",
+    [
+        ("LoadState=not-found\n", "", "0", None),
+        ("LoadState=loaded\nExecStart=python3 -m visualz.recorder --port 5212\n", "", "0", None),
+        ("LoadState=loaded\nExecStart=python3 -m visualz.recorder --port 3502\n", "", "0", "configured"),
+        ("LoadState=loaded\nExecStart={ argv[]=python3 -m visualz.recorder --port=3502 ; }\n", "", "0", "configured"),
+        ("LoadState=not-found\n", 'LISTEN 0 128 *:3502 *:* users:(("python3",pid=123,fd=7))', "123", None),
+        ("LoadState=not-found\n", 'LISTEN 0 128 *:3502 *:* users:(("python3",pid=456,fd=7))', "123", "listener"),
+        ("LoadState=not-found\n", "LISTEN 0 128 *:3502 *:*", "123", "listener"),
+    ],
+)
+def test_control_port_upgrade_preflight(tmp_path, recorder, listener, visualz_pid, conflict):
+    installer = (DEPLOY / "install.sh").read_text()
+    function = installer.split("check_control_port() {\n", 1)[1].split("\ninstall_packages()", 1)[0]
+    # Execute the production preflight and upgrade sequence with all mutations faked.
+    upgrade = installer.split("# Run read-only preflights", 1)[1].split('if [[ -n $wifi_ssid ]]', 1)[0]
+    upgrade = upgrade[upgrade.index("check_control_port\n"):]
+    commands = tmp_path / "bin"
+    commands.mkdir()
+    for name, body in {
+        "systemctl": 'case "$2" in visualz-recorder.service) printf "%s" "$RECORDER";; *) printf "LoadState=loaded\\nMainPID=%s\\n" "$VISUALZ_PID";; esac',
+        "ss": 'printf "%s" "$LISTENER"',
+    }.items():
+        command = commands / name
+        command.write_text("#!/bin/bash\n" + body + "\n")
+        command.chmod(0o755)
+    changed = tmp_path / "changed"
+    result = subprocess.run(
+        [
+            "bash", "-euc",
+            "check_control_port() {\n" + function
+            + '\ninstall_packages() { echo packages >> "$CHANGED"; }'
+            + '\ninstall_service() { echo service >> "$CHANGED"; }'
+            + '\nplatform=ubuntu\n' + upgrade,
+        ],
+        env={**os.environ, "PATH": f"{commands}:{os.environ['PATH']}", "RECORDER": recorder,
+             "LISTENER": listener, "VISUALZ_PID": visualz_pid, "CHANGED": str(changed)},
+        capture_output=True, text=True,
+    )
+    if conflict:
+        assert result.returncode != 0
+        assert conflict in result.stderr
+        assert "deploy/recorder-install.sh" in result.stderr
+        assert "--port <other>" in result.stderr
+        assert not changed.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert changed.read_text() == "packages\nservice\n"

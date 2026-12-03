@@ -21,8 +21,8 @@ def parameters(args):
         raise ValueError("hardware must be hw:CARD_ID,DEVICE (no plug/resampling)")
     if args.channels not in (18, 32) or args.rate not in (44100, 48000):
         raise ValueError("use full width: XR18=18 or X32=32, actual rate 44100 or 48000")
-    if not 1024 <= args.port <= 65535 or args.port == 5211:
-        raise ValueError("choose an unprivileged port other than Visualz's 5211")
+    if not 1024 <= args.port <= 65535 or args.port == 3502:
+        raise ValueError("choose an unprivileged port other than Visualz's 3502")
     path = Path(args.record_dir)
     if (
         not re.fullmatch(r"/[A-Za-z0-9_./-]+", args.record_dir)
