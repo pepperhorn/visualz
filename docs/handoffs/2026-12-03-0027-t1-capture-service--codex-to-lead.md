@@ -5,7 +5,7 @@
 - **Ledger:** 0027 · **Spec:** [0027](../specs/0027-tiny-live-feed.md) · **Plan:** [T1](../plans/0027-tiny-live-feed.md)
 - **Branch:** orch/0027-t1-capture-service
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-ec8bf0ed-6f752ce955a5f121
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/43
 - **Base commit:** 406c626
 - **Port:** 5471 (unused)
 - **Status:** closed
@@ -52,8 +52,8 @@ None for T1. Hardware CPU/fps, VAAPI support, Tiny/Zoom format behavior and 30-m
 
 ## Return
 - **Outcome:** done
-- **PR:** pending creation
-- **Commits:** receiver acknowledgement 5b9e0eb; implementation and this return on the task branch.
+- **PR:** https://github.com/pepperhorn/visualz/pull/43
+- **Commits:** receiver acknowledgement 5b9e0eb; implementation dfee27c and the final PR-link update on the task branch.
 - **Verification output:**
   ```text
   $ .venv/bin/ruff check . && .venv/bin/pytest
