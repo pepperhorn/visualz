@@ -7,7 +7,7 @@
 - **PR:** —
 - **Base commit:** ef9d403
 - **Port (if running a server):** 5462
-- **Status:** open
+- **Status:** closed
 
 ## Goal
 Visualz can load fixture profiles in an Open Fixture Library (OFL) JSON subset, and ships checked profiles for the band's six fixtures. Build visualz/dmx/profiles.py (jsonschema-validated loader that maps capabilities to control kinds) and visualz/dmx/fixtures/*.json for F1–F6, each citing its source. No output, engine, UI or schema work.
