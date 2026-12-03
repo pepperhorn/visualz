@@ -17,7 +17,7 @@ Deliver the Scenes draft editor and Live recall over the existing atomic scene a
 
 ## What changed and acceptance
 
-Scenes opens an inline draft from a saved preset or **New scene from live**. Editing changes only the local draft. Save scene creates a preset; Update scene replaces it. Use current live values copies the running settings/background/layers into the draft, still requiring Save/Update. Closing or replacing an edited draft asks before discarding it. Unrelated broadcasts and reconnects retain the draft; page reload does not retain an unsaved draft. An explicit update replaces the complete preset only if it still matches the base token fetched when opening/reloading the draft. Conflicts preserve local edits and offer a confirmed reload; this is not a collaborative merge.
+Scenes opens an inline draft from a saved preset or **New scene from live**. Editing changes only the local draft. Save scene creates a preset; Update scene replaces it. Use current live values and New scene from live both copy settings/background/layers from one deep copy of the latest authoritative socket snapshot, excluding optimistic and protected projections, still requiring Save/Update. Closing or replacing an edited draft asks before discarding it. Unrelated broadcasts and reconnects retain the draft; page reload does not retain an unsaved draft. An explicit update replaces the complete preset only if it still matches the base token fetched when opening/reloading the draft. Conflicts preserve local edits and offer a confirmed reload; this is not a collaborative merge.
 
 The builder includes generator/fixed-image/solid/legacy background selection, mode/look/palette/source settings, ordered back-to-front text/image/credits layers, independent visibility, add/remove and moves in both directions. Layers retain IDs when reordered. Template copies become independent local text/image layers and preserve the T1 legacy timing mapping. Text has multiline blocks, styling/variables, separate seven-choice entry and exit selectors and durations, stay/once/loop, hold and post-exit gap. Credits has multiline styled text, speed, once/loop and gap; images expose their positioning/size/margin/opacity. There is no fixed UI layer-count cap. Missing legacy background/layers remain absent until configured; explicit empty layers are distinct and persist as `[]`.
 
@@ -33,7 +33,11 @@ The browser guards recall and live mode/look/source writes with the generation i
 
 Saved-scene responses from POST `/api/scenes` and GET/PUT/PATCH `/api/scenes/{id}` add `Scene-Revision: <opaque content token>`, without changing the JSON body. The browser fetches the scene and token together when opening/reloading a saved scene. PUT `/api/scenes/{id}` accepts optional `If-Scene-Revision: <token>`. `Store.replace_scene` hashes and compares the current saved scene inside the transaction before replacing it. A changed or deleted scene returns 409 JSON with `Saved scene changed. Your draft was kept. Reload the saved scene before updating.` and commits nothing. The token is a SHA-256 of sorted JSON including all scene fields; clients treat it as opaque. Identical content yields the same token, including after a restart; this is a content condition rather than an incrementing persisted revision. No migration or schema change is needed. PUT without the header retains the legacy replacement contract. Other legacy write paths remain unfenced.
 
-On 409, the browser preserves the entire draft and original token and shows a persistent conflict message and **Reload saved scene**. Reload fetches the current document/token, then confirms before discarding unsaved edits; cancel retains the draft. New edits to that reloaded base can be updated normally. Reload responses are checked against the local draft revision and connection epoch before they can replace a draft.
+On 409, the browser preserves the entire draft and original token and shows a persistent conflict message and **Reload saved scene**. Reload fetches the current document/token, then confirms before discarding unsaved edits; cancel retains the draft. New edits to that reloaded base can be updated normally. Reload responses are checked against the committed draft revision, a separate revision for every local input event (including unblurred buffers), and the connection epoch before they can replace a draft. Input during a pending load invalidates it and preserves the focused text. Another reload requires confirmation before discarding committed or buffered edits.
+
+Cue-owned pending jobs and protected scopes carry their authored cue generation. On a different authoritative generation, only those superseded projections are retired. Already committed writes are not rolled back or replayed. A late acknowledgement cannot restore an old projection, mark the new cue as failed, or cancel array work authored for a newer cue. Other pending/protected resources and normal autosave dispatch remain intact. Both capture actions use the authoritative snapshot rather than this projected view.
+
+The reusable-template picker retains an explicit pending ID in per-draft UI state. Broadcasts preserve that ID. If its template is removed, the picker clears to a visible removed-template placeholder and Copy is disabled until the user selects again. Recreating the same ID does not restore the old intent. Template options and copies come from the authoritative template library, and copies remain local independent scene layers.
 
 Only the current WebSocket publishes live state. Recall HTTP responses are acknowledgements, and Save uses only its returned scene/token for its draft baseline; it does not fetch/publish a full HTTP state snapshot. Late recall/save responses cannot replace newer live state. Closed/replaced sockets are cleared/ignored, including delayed messages after reconnect. Existing protected-scope refresh reads retain their abort/invalidation checks and do not publish a full state snapshot.
 
@@ -99,3 +103,29 @@ LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a .venv/bin/pytest -q
 No skipped tests; real Chromium and software-GL stage/preview coverage ran. Only the existing pygame/pkg_resources deprecation warning. Delivery head includes this updated return; code/tests are unchanged after the verified commit. No general queue, renderer, schema, dependency, Pi, merge, watch or child work.
 
 R1 orch-deslop reviewed the fix diff, tests, wire contract and PR prose. Removed the obsolete HTTP state publication paths rather than adding a second live-state ordering scheme. Kept the preset condition scene-only and reused the Store transaction; no general revision store or merge engine. Removed formatter changes outside the edited script. Ruff, diff and full software-GL Chromium/Xvfb run on the cleaned diff.
+
+
+## Review round 2
+
+[Review 6161390103](https://github.com/pepperhorn/visualz/pull/36#pullrequestreview-6161390103) requested changes at `430407ded81d26eb2d3fe4d32ca79e4c3e517302`. Addressed together as Scene Builder intent/state correctness in implementation commit `2a1aa5ec26e58b227e9680defafe42acf276c351`:
+
+1. Superseded cue-generation projections are retired without clearing unrelated queued/protected edits. New scene from live and Use current live values share a capture helper that copies one authoritative socket snapshot. Two-client tests hold an already committed brightness PATCH response across a remote cue and exercise each capture action. The saved background, stack and all scene-owned settings match that cue, brightness stays at 1 rather than the superseded 0.4, and an unrelated queued band-name edit remains visible and eventually commits. Releasing the old success response cannot reintroduce the old Look.
+2. A separate local-input revision invalidates an in-flight scene load even before text blurs into the draft model. The browser test starts from an unchanged text-layer draft, removes the saved layer remotely, gets 409, holds the real reload GET and types without blurring. Releasing the response retains the layer, text and focus with explicit retry feedback. Canceling the next discard confirmation retains the text; accepting a subsequent confirmation reloads the current empty stack. Draft replacement/close checks include buffered controls as well as committed edits.
+3. Template selection is retained across broadcasts. A second-client Blackout cannot switch Title Card to another template. Deletion invalidates the choice and requires reselection, including after recreation under the same ID. Browser tests cover both unchanged selection and deletion/reselection and compare copied text content/block counts to the chosen template.
+
+The earlier Save regression now holds the actual successful 201 POST response, rather than waiting for an incidental state GET. It tests delivery across a remote cue with and without reconnect, bounds request-start/hold waits, and confirms the final Recall by its real 200 response, expected generation header and resulting generation 2. R1 safeguards and independent show transport remain covered.
+
+Focused real Chromium/API/protocol verification: `43 passed in 34.89s`. Final full software-GL Chromium/Xvfb verification after cleanup on implementation commit `2a1aa5ec26e58b227e9680defafe42acf276c351`:
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+git diff --check
+passed
+LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a .venv/bin/pytest -q
+649 passed, 1 warning in 339.94s (0:05:39)
+```
+
+No skips. Only the existing pygame/pkg_resources deprecation warning. The delivery head adds this return documentation without changing verified code/tests. Only web UI, its browser tests and this return changed in R2; no Store/API contract, schema, renderer, dependency, general queue refactor, Pi, merge, watch or children.
+
+R2 orch-deslop reviewed code/tests and this prose. Shared the authoritative capture helper between both actions, removed the duplicate connection check and retained only scene-generation-specific projection retirement. Restored unrelated formatter changes. The full suite runs after cleanup on the committed code/test diff.
