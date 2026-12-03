@@ -594,6 +594,49 @@ async def test_pending_template_survives_broadcast_or_requires_reselection(api, 
     assert not store.get()["scenes"]
 
 
+async def test_reordered_document_keys_preserve_recall_and_template_selection(api, scene_pages):
+    from playwright.async_api import expect
+
+    _, store = api
+    first, second = scene_pages
+    await seed_cues(api, scene_pages)
+    scene_picker = first.get_by_label("Live scene")
+    await scene_picker.select_option("intended")
+    draft = await new_draft(second)
+    template_picker = draft.get_by_label("Reusable template", exact=True)
+    await template_picker.select_option("title-card")
+
+    def reorder(value):
+        if isinstance(value, dict):
+            return {key: reorder(value[key]) for key in reversed(value)}
+        if isinstance(value, list):
+            return [reorder(item) for item in value]
+        return value
+
+    def publish(state):
+        state["scenes"]["intended"] = reorder(state["scenes"]["intended"])
+        state["overlays"]["title-card"] = reorder(state["overlays"]["title-card"])
+        state["settings"]["blackout"]["enabled"] = True
+
+    store.transaction(publish)
+    await expect(first.locator("footer").get_by_role("button", name="Restore stage", exact=True)).to_be_visible()
+    await expect(second.locator("footer").get_by_role("button", name="Restore stage", exact=True)).to_be_visible()
+    await expect(scene_picker).to_have_value("intended")
+    await expect(template_picker).to_have_value("title-card")
+
+    async def reorder_scene_response(route):
+        response = await route.fetch()
+        await route.fulfill(response=response, json=reorder(await response.json()))
+
+    await first.route("**/api/scenes/intended", reorder_scene_response)
+    async with first.expect_response("**/api/scenes/intended/live") as recalled:
+        await first.get_by_role("button", name="Recall scene", exact=True).click()
+    assert (await recalled.value).status == 200
+    assert store.get()["active_scene"] == "intended"
+    await draft.get_by_role("button", name="Copy template into draft", exact=True).click()
+    await expect(draft.locator(".scene-layer")).to_have_count(1)
+
+
 @pytest.mark.parametrize("observed", [False, True])
 async def test_recall_selection_invalidates_replaced_scene(api, scene_pages, observed):
     from playwright.async_api import expect

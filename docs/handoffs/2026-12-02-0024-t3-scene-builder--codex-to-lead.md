@@ -157,3 +157,11 @@ LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a .venv/bin/pytest -q
 No skips. Only the existing pygame/pkg_resources deprecation warning. The final delivery head adds this return documentation without changing verified code/tests. Owned changes: UI, scene recall Store/API precondition, corresponding server/browser tests and this return. No deployment, Pi, merge, watch or children.
 
 R3 orch-deslop reviewed code/tests and prose. Reused the existing scene content token for recall rather than adding a schema/incarnation store, and retained only selected template content rather than copying whichever document now owns its ID. Kept load sequence separate from input revision. Removed unrelated formatter changes. Full verification runs after cleanup on the committed implementation.
+
+## Review round 4 — document key order
+
+[Review 6161948125](https://github.com/pepperhorn/visualz/pull/36#pullrequestreview-6161948125) confirmed the three R3 fixes. It found that equivalent JSON with reordered object keys could invalidate Recall or Copy.
+
+The selection guards now compare JSON values structurally. Object key order is ignored, array order is preserved, and the server still checks scene revision at recall commit. Other UI equality and reconciliation paths are unchanged. A Chromium regression failed on the previous code and passed after the fix. It verifies both selections across a reordered WebSocket snapshot and sends a reordered GET response before a successful guarded Recall.
+
+Ruff and diff checks passed. The focused browser/server run passed 53 tests. Full software-GL Chromium/Xvfb verification after cleanup passed all 661 tests, with one existing pygame deprecation warning. No host was changed.

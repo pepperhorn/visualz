@@ -1097,6 +1097,19 @@
           return value;
         }
         const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+        function sameDocument(a, b) {
+          if (a === b) return true;
+          if (!a || !b || typeof a !== "object" || typeof b !== "object")
+            return false;
+          if (Array.isArray(a) !== Array.isArray(b)) return false;
+          const keys = Object.keys(a);
+          return (
+            keys.length === Object.keys(b).length &&
+            keys.every(
+              (key) => Object.hasOwn(b, key) && sameDocument(a[key], b[key]),
+            )
+          );
+        }
         function arrayContext(path) {
           for (let i = 1; i <= path.length; i++) {
             const prefix = path.slice(0, i),
@@ -1411,12 +1424,15 @@
         function receive(value) {
           if (
             liveSceneSelection &&
-            !same(liveSceneDocument, value.scenes[liveSceneSelection])
+            !sameDocument(liveSceneDocument, value.scenes[liveSceneSelection])
           )
             invalidateLiveSelection();
           if (
             sceneTemplateSelection &&
-            !same(sceneTemplateDocument, value.overlays[sceneTemplateSelection])
+            !sameDocument(
+              sceneTemplateDocument,
+              value.overlays[sceneTemplateSelection],
+            )
           ) {
             sceneTemplateInvalid = value.overlays[sceneTemplateSelection]
               ? "changed"
@@ -2709,7 +2725,7 @@
               throw Error(
                 "Scene selection changed. Choose it again before recalling.",
               );
-            if (!same(selected, current.scene)) {
+            if (!sameDocument(selected, current.scene)) {
               const error = Error(
                 "Selected scene changed. Choose it again before recalling.",
               );
@@ -3001,7 +3017,7 @@
         function copySceneTemplate(id) {
           if (
             !sceneTemplateDocument ||
-            !same(sceneTemplateDocument, serverState.overlays[id])
+            !sameDocument(sceneTemplateDocument, serverState.overlays[id])
           )
             throw Error("Template changed. Choose it again before copying.");
           const template = copy(sceneTemplateDocument);
