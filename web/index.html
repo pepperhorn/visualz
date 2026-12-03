@@ -962,6 +962,9 @@
           sceneNew = false,
           sceneBaseRevision = null,
           sceneConflict = false,
+          sceneInputRevision = 0,
+          sceneTemplateSelection = "",
+          sceneTemplateRemoved = false,
           sceneRevision = 0,
           sceneElapsed = 0,
           scenePreviewURL = null,
@@ -1065,7 +1068,13 @@
           for (let i = protectedScopes.length - 1; i >= 0; i--)
             if (prefixOf(scope, protectedScopes[i].path))
               protectedScopes.splice(i, 1);
-          protectedScopes.push({ path: scope, value });
+          protectedScopes.push({
+            path: scope,
+            value,
+            sceneGeneration: sceneSetting(scope)
+              ? serverState.live_scene.generation
+              : null,
+          });
           mutationGeneration++;
         }
         function confirmedView() {
@@ -1102,7 +1111,9 @@
           path.reduceRight((v, key) => ({ [key]: v }), value);
         function project() {
           for (const id of ["save-status", "editor-save-status"])
-            $(id).textContent = pendingEdits.some((job) => !job.acknowledged)
+            $(id).textContent = pendingEdits.some(
+              (job) => !job.acknowledged && !job.superseded,
+            )
               ? "Saving…"
               : saveFailed
                 ? "Save failed"
@@ -1111,7 +1122,12 @@
           state = copy(confirmedState);
           state.scene_draft = sceneDraft;
           for (const job of pendingEdits) {
-            if (job.cancelled || !resourceExists(state, job.path)) continue;
+            if (
+              job.cancelled ||
+              job.superseded ||
+              !resourceExists(state, job.path)
+            )
+              continue;
             state = updateAt(state, job.path, () => job.preview);
           }
         }
@@ -1269,6 +1285,7 @@
             apply,
             replace,
             authored,
+            sceneGeneration: sceneBound ? authoredGeneration : null,
             preview: apply(copy(at(state, path))),
           };
           protect(path);
@@ -1326,6 +1343,7 @@
               } finally {
                 mutationGeneration++;
               }
+              if (job.superseded) return;
               job.preview = copy(value);
               job.acknowledged = true;
               for (const older of [...pendingEdits])
@@ -1338,8 +1356,8 @@
               saveFailed = false;
             })
             .catch((error) => {
-              saveFailed = true;
-              if (job.authored)
+              if (!job.superseded) saveFailed = true;
+              if (job.authored && !job.superseded)
                 for (const later of pendingEdits.slice(
                   pendingEdits.indexOf(job) + 1,
                 )) {
@@ -1382,6 +1400,26 @@
           }
         }
         function receive(value) {
+          if (
+            sceneTemplateSelection &&
+            !value.overlays[sceneTemplateSelection]
+          ) {
+            sceneTemplateSelection = "";
+            sceneTemplateRemoved = true;
+          }
+          const generation = value.live_scene.generation;
+          for (let i = protectedScopes.length - 1; i >= 0; i--)
+            if (
+              protectedScopes[i].sceneGeneration !== null &&
+              protectedScopes[i].sceneGeneration !== generation
+            )
+              protectedScopes.splice(i, 1);
+          for (const job of pendingEdits)
+            if (
+              job.sceneGeneration !== null &&
+              job.sceneGeneration !== generation
+            )
+              job.superseded = true;
           if (
             sceneDraft &&
             serverState &&
@@ -1940,6 +1978,7 @@
             });
           }
           input.oninput = (event) => {
+            if (path[0] === "scene_draft") sceneInputRevision++;
             const node = event.currentTarget;
             if (!drafts.has(node))
               drafts.set(node, {
@@ -2719,19 +2758,32 @@
           requireConnected();
           if (sceneSaving) throw Error("Wait for the scene save to finish.");
           const revision = sceneRevision,
+            inputRevision = sceneInputRevision,
             epoch = connectionEpoch;
           const result = await sceneRequest(`/api/scenes/${id}`);
           if (!connected || epoch !== connectionEpoch)
             throw Error("Connection changed while loading. Try again.");
-          if (revision !== sceneRevision)
-            throw Error("Draft changed while loading. Try again.");
+          if (
+            revision !== sceneRevision ||
+            inputRevision !== sceneInputRevision
+          )
+            throw Error(
+              "Draft changed while loading. Your edits were kept. Reload again to discard them.",
+            );
           beginScene(result.scene, false, result.revision);
+        }
+        function bufferedSceneInput() {
+          return [
+            ...document.querySelectorAll(
+              "#scene-builder input, #scene-builder textarea, #scene-builder select",
+            ),
+          ].some((node) => drafts.get(node)?.path[0] === "scene_draft");
         }
         function beginScene(value, isNew, baseRevision = null) {
           if (sceneSaving) throw Error("Wait for the scene save to finish.");
           if (
             sceneDraft &&
-            !same(sceneDraft, sceneOriginal) &&
+            (!same(sceneDraft, sceneOriginal) || bufferedSceneInput()) &&
             !confirm("Discard unsaved scene edits?")
           )
             return;
@@ -2741,6 +2793,8 @@
           sceneNew = isNew;
           sceneBaseRevision = baseRevision;
           sceneConflict = false;
+          sceneTemplateSelection = "";
+          sceneTemplateRemoved = false;
           sceneElapsed = 0;
           sceneRevision++;
           state.scene_draft = sceneDraft;
@@ -2858,7 +2912,7 @@
           ]);
         }
         function copySceneTemplate(id) {
-          const template = copy(state.overlays[id]);
+          const template = copy(serverState.overlays[id]);
           if (!template) throw Error("Choose a template first.");
           const layers = copy(sceneDraft.layers || []),
             animation = template.animation,
@@ -2918,7 +2972,7 @@
               if (sceneSaving)
                 throw Error("Wait for the scene save to finish.");
               if (
-                !same(sceneDraft, sceneOriginal) &&
+                (!same(sceneDraft, sceneOriginal) || bufferedSceneInput()) &&
                 !confirm("Discard unsaved scene edits?")
               )
                 return;
@@ -2928,20 +2982,7 @@
               render();
             }),
             button("Use current live values", () => {
-              requireConnected();
-              const s = state.settings;
-              for (const key of [
-                "mode",
-                "modes",
-                "look",
-                "picture_set",
-                "source_asset",
-              ])
-                sceneDraft[key] = copy(s[key]);
-              for (const key of ["background", "layers"]) {
-                if (state.live_scene[key] === null) delete sceneDraft[key];
-                else sceneDraft[key] = copy(state.live_scene[key]);
-              }
+              captureLive(sceneDraft);
               sceneRevision++;
               scheduleScenePreview();
               render();
@@ -3066,17 +3107,30 @@
           const templates = el("select");
           templates.id = "scene-template";
           templates.setAttribute("aria-label", "Reusable template");
-          for (const template of ordered(state.overlays)) {
+          const placeholder = el(
+            "option",
+            sceneTemplateRemoved
+              ? "Selected template removed — choose another"
+              : "Choose a reusable template",
+          );
+          placeholder.value = "";
+          templates.append(placeholder);
+          for (const template of ordered(serverState.overlays)) {
             const o = el("option", template.name);
             o.value = template.id;
             templates.append(o);
           }
-          stack.append(
-            templates,
-            button("Copy template into draft", () =>
-              copySceneTemplate($("scene-template").value),
-            ),
+          templates.value = sceneTemplateSelection;
+          templates.onchange = (event) => {
+            sceneTemplateSelection = event.currentTarget.value;
+            sceneTemplateRemoved = false;
+            render();
+          };
+          const copyTemplate = button("Copy template into draft", () =>
+            copySceneTemplate(sceneTemplateSelection),
           );
+          copyTemplate.disabled = !serverState.overlays[sceneTemplateSelection];
+          stack.append(templates, copyTemplate);
           (sceneDraft.layers || []).forEach((layer, i) => {
             const box = el("section", undefined, "card scene-layer");
             box.dataset.key = layer.id;
@@ -3154,6 +3208,22 @@
           scenes: "scene",
           picture_sets: "picture_set",
         };
+        function captureLive(value) {
+          requireConnected();
+          const live = copy(serverState);
+          for (const key of [
+            "mode",
+            "look",
+            "modes",
+            "picture_set",
+            "source_asset",
+          ])
+            value[key] = live.settings[key];
+          for (const key of ["background", "layers"]) {
+            if (live.live_scene[key] === null) delete value[key];
+            else value[key] = live.live_scene[key];
+          }
+        }
         async function create(collection) {
           const name = prompt(collection === "scenes" ? "Scene name" : "Name");
           if (!name) return;
@@ -3170,16 +3240,7 @@
               repeat_minutes: 0,
             };
           }
-          if (collection === "scenes") {
-            const s = state.settings;
-            Object.assign(value, {
-              mode: s.mode,
-              look: copy(s.look),
-              modes: copy(s.modes),
-              picture_set: s.picture_set,
-              source_asset: s.source_asset,
-            });
-          }
+          if (collection === "scenes") captureLive(value);
           if (collection === "picture_sets") {
             Object.assign(value, { interval: 30, amount: 0.5 });
             Object.assign(value.camera, {
@@ -3190,9 +3251,6 @@
             });
           }
           if (collection === "scenes") {
-            for (const key of ["background", "layers"])
-              if (state.live_scene[key] !== null)
-                value[key] = copy(state.live_scene[key]);
             beginScene(value, true);
             return;
           }
