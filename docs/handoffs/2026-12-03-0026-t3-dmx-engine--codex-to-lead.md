@@ -5,7 +5,7 @@
 - **Ledger:** 0026 · **Spec:** [0026](../specs/0026-dmx-lighting.md) · **Plan:** [T3](../plans/0026-dmx-lighting.md)
 - **Branch:** orch/0026-t3-dmx-engine
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-2971896a-5545b6be8f0540f9
-- **PR:** draft PR on this branch; URL in the final agent report
+- **PR:** https://github.com/pepperhorn/visualz/pull/37
 - **Base commit:** 358346e
 - **Port:** 5463 (no server started)
 - **Status:** closed
@@ -53,8 +53,8 @@ Lead acknowledges through the ledger.
 ---
 ## Return
 - **Outcome:** done
-- **PR:** draft PR for orch/0026-t3-dmx-engine; see final agent report for URL.
-- **Commits:** bd5b1e4 acknowledges dispatch; implementation and this return are committed on the same branch.
+- **PR:** https://github.com/pepperhorn/visualz/pull/37
+- **Commits:** bd5b1e4 acknowledges dispatch; 939d896 contains the implementation and return handoff.
 - **What changed:** Added Engine, Patch, Route and Look models and the final Safety layer. Added 26 tests and the pyserial dependency.
 - **Verification output:**
   ```text
