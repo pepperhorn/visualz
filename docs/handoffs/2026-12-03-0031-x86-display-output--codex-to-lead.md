@@ -7,7 +7,7 @@
 - **Branch:** orch/0031-x86-display-output
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-9784f2c6-f2625678f8d076f9
 - **Base commit:** 06fa33d
-- **PR:** pending
+- **PR:** https://github.com/pepperhorn/visualz/pull/39 (draft)
 - **Port:** 5510
 - **Status:** closed
 
