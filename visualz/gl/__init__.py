@@ -138,8 +138,10 @@ class Context:
         if remaining > 0:
             time.sleep(remaining)
         sampled_at = time.monotonic()
-        # A missed deadline resets the schedule; ordinary sleep overshoot does not.
-        if remaining <= 0 or sampled_at - deadline >= self.frame_period:
+        # Exclude inherited sleep error when deciding whether work overran a period.
+        work_elapsed = flipped_at - getattr(self, "last_paced_at", self.last_swap)
+        self.last_paced_at = sampled_at
+        if work_elapsed >= self.frame_period or sampled_at - deadline >= self.frame_period:
             self.last_swap = sampled_at
         else:
             self.last_swap = deadline

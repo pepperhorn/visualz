@@ -39,7 +39,7 @@ TMPDIR="$PWD/.venv/task-tmp" xvfb-run -a -s '-screen 0 640x480x24 -screen 1 1920
 
 ## Known gotchas / decisions made
 - `last_swap` now anchors the schedule rather than storing the last wakeup. It advances by one period per frame. `sampled_at` separately records the actual wakeup for timing. This keeps fixture churn at zero.
-- Reset the anchor to actual sampled time whenever the post-flip timestamp reaches or passes the scheduled deadline. If the flip is early, preserve the scheduled anchor through ordinary sleep overshoot; reset only when sleep wakes at least a full period beyond the deadline. No spin or yield loop is needed.
+- Reset the anchor when actual work since the previous paced sample takes at least one period, or when sampled time is at least one period behind the deadline. Preserve the schedule through sub-period inherited sleep error. The previous paced timestamp is retained separately from the scheduled anchor, with the initial anchor as the first-call baseline. No spin or yield loop is needed.
 - The legacy drift case is retained as a test reference, including all its existing timing-attribution assertions. Corrected pacing runs the same vblank scenario with zero missed vblanks. A separate long-render case validates actual missed-vblank detection.
 - Optional vsync status omitted: stage status is assembled outside the owned pacing files. No need to expand scope for this fix.
 - GBrain search returned no pacing-specific pages. It returned unrelated release pages (projects/visualz-five-mode-catalog-pr-29, projects/visualz-scene-builder-pr-36, projects/visualz-scene-renderer-pr-32, projects/visualz-phone-layout-pr-22); none informed this change. GBrain code_callers/code_blast are unavailable to remote agents; local references were inspected instead.
@@ -50,7 +50,7 @@ None. Hardware measurement remains with the lead after merge.
 ## Return
 - **Outcome:** done
 - **PR:** https://github.com/pepperhorn/visualz/pull/60
-- **Commits:** receiver ack 3874d8c; initial implementation 4cb8080; PR link 1285e6f; review fix and its verification in the final branch commit
+- **Commits:** receiver ack 3874d8c; initial implementation 4cb8080; PR link 1285e6f; round 1 fix 024ef18; round 2 fix and verification in the final branch commit
 - **What changed:** Context.swap carries an absolute deadline through sleep overshoot and resets after a stall. Tests compare old/new pacing and preserve timing/mirror coverage.
 - **Measurement:** 600 simulated flip intervals, 1 ms render work, 0.28 ms sleep overshoot: relative pacing 16.946667 ms (59.008655 fps, 1.680000% period error); deadline pacing 16.667133 ms (59.998320 fps, 0.002800% period error). The small remaining mean offset is the first wakeup overshoot divided by 600.
 - **Verification output:**
@@ -80,7 +80,7 @@ Orch-deslop reviewed the code diff and authored prose. No code cleanup was neede
 ## Review fix round 1
 [Review r1](https://github.com/pepperhorn/visualz/pull/60#pullrequestreview-6187061046) requested changes on 1285e6f. Its 30 ms stall reproduction produced two consecutive 2 ms flip intervals; the old resync threshold waited until a whole period beyond the deadline, so a smaller overrun could carry a backlog across two flips.
 
-The exact recovery rule is now:
+The recovery rule at the round 1 head was (superseded by round 2 below):
 - When the flip timestamp is at or beyond the next deadline, set the anchor to actual post-pacing time, even if lateness is less than one period.
 - When the flip is early, sleep to the absolute deadline and retain that deadline as the anchor. Ordinary sub-period sleep overshoot therefore stays bounded. A scheduler stall during sleep that wakes at least a full period beyond the deadline also resets the anchor.
 - Swap still flips before pacing. Thus a stalled swap can be followed by one immediate flip (one extra catch-up frame); that swap sleeps to the reset deadline, and the following flip interval is a full period. A 10 ms stall plus 2 ms render work at 60 Hz does not miss its deadline and produces one 6.667 ms recovery interval. Stalls of 17, 30 and 40 ms plus 2 ms render work reset the anchor and produce one 2 ms recovery interval, followed by 16.947 ms and then stable 16.667 ms intervals. The 0.280 ms settling offset is the first wakeup overshoot, not accumulated drift.
@@ -96,3 +96,26 @@ Full two-screen Xvfb after orch-deslop: 1089 passed, 224 skipped, 93 warnings in
 ```
 
 Orch-deslop reviewed the fix diff and authored prose; no cleanup was needed. Ruff and the full two-screen Xvfb suite were rerun afterward.
+
+
+## Review fix round 2
+[Review r2](https://github.com/pepperhorn/visualz/pull/60#pullrequestreview-6197802452) confirmed bounded catch-up on 024ef18 but found +0.85% mean interval error with 16.65 ms work and 0.30 ms sleep overshoot. Resetting on any late flip mistook inherited sleep error for work exceeding its budget. The new sweep reproduced six failures on that head, including constant 0.20/0.30 ms overshoot and cycling 0.10/0.20/0.30 ms overshoot in timed and untimed modes.
+
+The current rule preserves both constraints:
+- Retain the absolute deadline through inherited sleep error below a period.
+- Reset to actual post-pacing time when work from the previous actual paced sample through the current flip takes at least one period, or when post-pacing time is at least one period beyond the deadline. The latter also handles stalls during sleep.
+- Store the previous actual paced time in `last_paced_at`, independently of the scheduled `last_swap` anchor. On the first call, use the initial anchor as the work baseline. Reuse the existing clock samples; timed/untimed read order and return values stay unchanged.
+
+Resetting only when a whole period behind would revive the round 1 double-catch-up bug. The work-duration condition also resets single work overruns before they create that backlog, while avoiding resets for work that fits the period but inherited sleep overshoot.
+
+Added 48 steady-work cases: 2/8/15/16/16.5/16.65 ms work; constant 0.1/0.2/0.3 ms and cycling overshoot; timing on/off. Each checks the last 600 flip intervals after warmup against the 0.5% tolerance. Existing 60 Hz 10/17/30/40 ms stall tests, 30 Hz heavy-work stall, sleep-stall test, and original old/new mean-lock comparison remain unchanged and pass.
+
+Verification:
+```text
+Ruff: All checks passed!
+Focused pacing, timing and mirror: 113 passed, 1 skipped in 0.59s
+Full two-screen Xvfb before orch-deslop: 1137 passed, 224 skipped, 93 warnings in 272.91s (0:04:32)
+Full two-screen Xvfb after orch-deslop: 1137 passed, 224 skipped, 93 warnings in 276.28s (0:04:36)
+```
+
+Orch-deslop reviewed the round 2 diff and authored prose; no cleanup was needed. Ruff and the full two-screen Xvfb suite were rerun. The reviewer trace with 16.65 ms work and 0.30 ms overshoot now averages 16.666500 ms (-0.001000% period error, 60.000600 fps).

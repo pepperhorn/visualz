@@ -148,3 +148,24 @@ def test_30hz_stall_with_heavy_work_allows_only_one_catchup_flip(monkeypatch):
     flips = [stalled_flip, *clock.flips[-4:]]
     intervals = [end - start for start, end in zip(flips, flips[1:])]
     assert intervals == pytest.approx([0.015, 1 / 30 + 0.00028, 1 / 30, 1 / 30])
+
+
+@pytest.mark.parametrize("work_ms", [2, 8, 15, 16, 16.5, 16.65])
+@pytest.mark.parametrize("overshoot_ms", [(0.1,), (0.2,), (0.3,), (0.1, 0.2, 0.3)])
+@pytest.mark.parametrize("timed", [False, True])
+def test_mean_lock_with_steady_work_near_period(monkeypatch, work_ms, overshoot_ms, timed):
+    clock, context = display(monkeypatch, 0)
+    sleep_count = 0
+
+    def sleep(duration):
+        nonlocal sleep_count
+        clock.overshoot = overshoot_ms[sleep_count % len(overshoot_ms)] / 1000
+        sleep_count += 1
+        clock.sleep(duration)
+
+    monkeypatch.setattr(gl.time, "sleep", sleep)
+    for _ in range(611):
+        clock.now += work_ms / 1000
+        context.swap(timed=timed)
+    mean = (clock.flips[-1] - clock.flips[-601]) / 600
+    assert mean == pytest.approx(context.frame_period, rel=0.005)
