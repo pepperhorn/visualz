@@ -3,6 +3,7 @@
 import asyncio
 import time
 from io import BytesIO
+from itertools import count
 
 import pytest
 from PIL import Image
@@ -19,7 +20,8 @@ async def stage_page(api, request):
         while True:
             sequence += 1
             api[1].runtime.publish_image("stage-mirror", frame(), metadata={
-                "seq": sequence, "captured_at": time.time(), "width": 480, "height": 270,
+                "seq": sequence, "captured_at": time.time(),
+                "captured_monotonic": time.monotonic(), "width": 480, "height": 270,
             })
             await asyncio.sleep(0.25)
 
@@ -33,7 +35,15 @@ async def stage_page(api, request):
         await page.add_init_script("""
           const NativeSocket = WebSocket;
           window.WebSocket = class extends NativeSocket {
-            constructor(...args) { super(...args); window.controlSocket = this; }
+            constructor(...args) {
+              super(...args);
+              window.controlSocket = this;
+              this.addEventListener('message', event => {
+                const data = JSON.parse(event.data);
+                if (data.type === 'telemetry')
+                  window.lastStageCapture = data.images?.['stage-mirror']?.seq;
+              });
+            }
           };
         """)
         yield page
@@ -45,9 +55,16 @@ async def stage_page(api, request):
         await asyncio.gather(publisher, return_exceptions=True)
 
 
-def frame():
+frame_sequence = count(1)
+
+
+def frame_headers():
+    return {"X-Frame-Seq": str(next(frame_sequence)), "X-Frame-Age-Ms": "0"}
+
+
+def frame(color="navy"):
     output = BytesIO()
-    Image.new("RGB", (480, 270), "navy").save(output, "JPEG")
+    Image.new("RGB", (480, 270), color).save(output, "JPEG")
     return output.getvalue()
 
 
@@ -65,7 +82,7 @@ async def test_default_persistence_rate_and_initial_404(api, stage_page):
     async def image(route):
         requests.append(route.request.url)
         await route.fulfill(status=404 if len(requests) == 1 else 200,
-                            content_type="image/jpeg", body=frame())
+                            content_type="image/jpeg", headers=frame_headers(), body=frame())
 
     await page.route("**/api/stage/image/stage-mirror?*", image)
     await open_control(api, page)
@@ -103,7 +120,7 @@ async def test_slow_request_visibility_reconnect_and_decode(api, stage_page):
         if len(requests) == 1:
             entered.set()
             await release.wait()
-        await route.fulfill(content_type="image/jpeg", body=frame())
+        await route.fulfill(content_type="image/jpeg", headers=frame_headers(), body=frame())
 
     await page.route("**/api/stage/image/stage-mirror?*", image)
     await open_control(api, page)
@@ -137,7 +154,7 @@ async def test_slow_request_visibility_reconnect_and_decode(api, stage_page):
     # A corrupt JPEG must not replace the decoded frame.
     await page.unroute("**/api/stage/image/stage-mirror?*")
     await page.route("**/api/stage/image/stage-mirror?*", lambda route: route.fulfill(
-        content_type="image/jpeg", body=b"broken"))
+        content_type="image/jpeg", headers=frame_headers(), body=b"broken"))
     src = await page.locator("#stage-image").get_attribute("src")
     await page.wait_for_timeout(1000)
     assert await page.locator("#stage-image").get_attribute("src") == src
@@ -176,9 +193,9 @@ async def test_unavailable_backoff_and_mirror_error(api, stage_page):
     await expect(page.locator("#stage-message")).to_have_text("Mirror capture failed")
     await page.unroute("**/api/stage/image/stage-mirror?*")
     await page.route("**/api/stage/image/stage-mirror?*", lambda route: route.fulfill(
-        content_type="image/jpeg", body=frame()))
+        content_type="image/jpeg", headers=frame_headers(), body=frame()))
     await page.evaluate("""() => injectStatus({data:JSON.stringify({
-        type:'telemetry', stage:{}, images:{'stage-mirror':{seq:10000,captured_at:Date.now()/1000}}
+        type:'telemetry', stage:{}
     })})""")
     await expect(page.get_by_alt_text("Stage output")).to_be_visible()
 
@@ -191,7 +208,7 @@ async def test_storage_denied(api, stage_page):
       get() { throw new DOMException('Denied', 'SecurityError'); }
     });""")
     await page.route("**/api/stage/image/stage-mirror?*", lambda route: route.fulfill(
-        content_type="image/jpeg", body=frame()))
+        content_type="image/jpeg", headers=frame_headers(), body=frame()))
     await open_control(api, page)
     await page.locator("#stage-toggle").click()
     await expect(page.get_by_alt_text("Stage output")).to_be_visible()
@@ -212,11 +229,11 @@ async def test_pages_and_scenes_focus_coexistence(api, stage_page, width, height
 
     async def image(route):
         requests.append(route.request.url)
-        await route.fulfill(content_type="image/jpeg", body=frame())
+        await route.fulfill(content_type="image/jpeg", headers=frame_headers(), body=frame())
 
     await page.route("**/api/stage/image/stage-mirror?*", image)
     await page.route("**/api/scenes/*/preview?*", lambda route: route.fulfill(
-        content_type="image/jpeg", body=frame()))
+        content_type="image/jpeg", headers=frame_headers(), body=frame()))
     await open_control(api, page)
     await page.locator("#stage-toggle").click()
     await expect(page.get_by_alt_text("Stage output")).to_be_visible()
@@ -291,7 +308,7 @@ async def test_decode_serialization_and_hide_during_decode(api, stage_page):
 
     async def image(route):
         requests.append(route.request.url)
-        await route.fulfill(content_type="image/jpeg", body=frame())
+        await route.fulfill(content_type="image/jpeg", headers=frame_headers(), body=frame())
 
     await page.route("**/api/stage/image/stage-mirror?*", image)
     await open_control(api, page)
@@ -306,7 +323,7 @@ async def test_decode_serialization_and_hide_during_decode(api, stage_page):
     assert len(requests) == 1
     await page.evaluate("releaseDecode()")
     await expect(page.get_by_alt_text("Stage output")).to_be_visible()
-    assert len(requests) == 2
+    assert len(requests) == 3
 
 
 @pytest.mark.parametrize("width,height", [(375, 667), (667, 375), (1280, 900)])
@@ -321,7 +338,7 @@ async def test_scene_regressions_with_stage_open(api, stage_page, width, height,
     page = stage_page
     await page.add_init_script("localStorage.setItem('stage-preview-shown', 'true')")
     await page.route("**/api/stage/image/stage-mirror?*", lambda route: route.fulfill(
-        content_type="image/jpeg", body=frame()))
+        content_type="image/jpeg", headers=frame_headers(), body=frame()))
     scene = dict(id="sticky", name="Sticky", mode="plasma", modes={},
                  look=defaults()["settings"]["look"], layers=[])
     assert (await api[0].post("/api/scenes", json=scene)).status == 201
@@ -338,7 +355,7 @@ async def test_real_route_stale_capture_and_recovery(api, stage_page):
     page = stage_page
     runtime = api[1].runtime
     runtime.publish_image("stage-mirror", frame(), metadata={
-        "seq": 1, "captured_at": time.time() - 60,
+        "seq": 1, "captured_at": time.time() - 60, "captured_monotonic": time.monotonic() - 60,
     })
     requests = []
     page.on("request", lambda req: requests.append(req.url)
@@ -355,18 +372,134 @@ async def test_real_route_stale_capture_and_recovery(api, stage_page):
     before = len(requests)
     await page.wait_for_timeout(1200)
     assert len(requests) == before
-    runtime.publish_image("stage-mirror", frame(), metadata={
-        "seq": 2, "captured_at": time.time(),
-    })
-    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
+    sequences = count(2)
+
+    async def capture():
+        for seq in sequences:
+            runtime.publish_image("stage-mirror", frame(), metadata={
+                "seq": seq, "captured_at": time.time(), "captured_monotonic": time.monotonic(),
+            })
+            await asyncio.sleep(0.25)
+
+    producer = asyncio.create_task(capture())
+    try:
+        await expect(page.get_by_alt_text("Stage output")).to_be_visible(timeout=8000)
+    finally:
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
     # Repeated successful responses cannot keep a stopped capture looking live.
     await expect(unavailable).to_be_visible(timeout=8000)
     await expect(page.locator("#stage-image")).to_be_hidden()
-    runtime.publish_image("stage-mirror", frame(), metadata={
-        "seq": 3, "captured_at": time.time(),
-    })
-    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
+    producer = asyncio.create_task(capture())
+    try:
+        await expect(page.get_by_alt_text("Stage output")).to_be_visible(timeout=8000)
+        await page.locator("#stage-toggle").click()
+        before = len(requests)
+        await page.wait_for_timeout(700)
+        assert len(requests) == before
+    finally:
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
+
+
+@pytest.mark.parametrize("offset", [-10000, 10000])
+async def test_clock_skew_with_real_advancing_frames(api, stage_page, offset):
+    from playwright.async_api import expect
+
+    page = stage_page
+    await page.add_init_script(f"const now = Date.now; Date.now = () => now() + ({offset});")
+    await open_control(api, page)
     await page.locator("#stage-toggle").click()
-    before = len(requests)
-    await page.wait_for_timeout(700)
-    assert len(requests) == before
+    image = page.get_by_alt_text("Stage output")
+    await expect(image).to_be_visible()
+    await page.wait_for_timeout(5500)
+    await expect(image).to_be_visible()
+    await expect(page.locator("#stage-message")).to_be_hidden()
+
+
+@pytest.mark.parametrize("stage_page", [False], indirect=True)
+async def test_delayed_old_response_cannot_borrow_fresh_telemetry(api, stage_page):
+    from playwright.async_api import expect
+
+    page = stage_page
+    runtime = api[1].runtime
+    runtime.publish_image("stage-mirror", frame("red"), metadata={
+        "seq": 1, "captured_at": time.time() - 60, "captured_monotonic": time.monotonic() - 60,
+    })
+    entered, release = asyncio.Event(), asyncio.Event()
+    held = None
+
+    async def delay_old(route):
+        nonlocal held
+        if held is None:
+            held = await route.fetch()
+            entered.set()
+            await asyncio.wait_for(release.wait(), 15)
+            await route.fulfill(response=held)
+        else:
+            await route.continue_()
+
+    await page.route("**/api/stage/image/stage-mirror?*", delay_old)
+    await open_control(api, page)
+    await page.locator("#stage-toggle").click()
+    await asyncio.wait_for(entered.wait(), 5)
+    runtime.publish_image("stage-mirror", frame("green"), metadata={
+        "seq": 2, "captured_at": time.time(), "captured_monotonic": time.monotonic(),
+    })
+    await page.wait_for_function("window.lastStageCapture === 2")
+    assert await held.body() == frame("red")
+    release.set()
+    await expect(page.locator("#stage-message")).to_have_text("Stage preview unavailable on this device")
+    await expect(page.locator("#stage-image")).to_be_hidden()
+    assert held.headers["x-frame-seq"] == "1"
+    assert float(held.headers["x-frame-age-ms"]) >= 60000
+
+    async def green_frames():
+        for seq in count(3):
+            runtime.publish_image("stage-mirror", frame("green"), metadata={
+                "seq": seq, "captured_at": time.time(), "captured_monotonic": time.monotonic(),
+            })
+            await asyncio.sleep(0.25)
+
+    producer = asyncio.create_task(green_frames())
+    try:
+        image = page.get_by_alt_text("Stage output")
+        await expect(image).to_be_visible(timeout=8000)
+        pixel = await image.evaluate("""img => {
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 1;
+            const context = canvas.getContext('2d');
+            context.drawImage(img, 0, 0, 1, 1);
+            return [...context.getImageData(0, 0, 1, 1).data];
+        }""")
+        assert pixel[1] > pixel[0] + 80
+    finally:
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
+
+
+async def test_landscape_nav_reachable_before_scroll(api, stage_page):
+    from playwright.async_api import expect
+
+    page = stage_page
+    await page.set_viewport_size({"width": 667, "height": 375})
+    await open_control(api, page)
+    await page.locator("#stage-toggle").click()
+
+    async def assert_nav():
+        assert await page.evaluate("scrollY") == 0
+        positions = await page.evaluate("""() => {
+            const footer = document.querySelector('footer').getBoundingClientRect();
+            return [...document.querySelectorAll('#nav button, #more summary')]
+                .filter(e => e.getClientRects().length).map(e => {
+                const r = e.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.x + r.width / 2, r.bottom - 2);
+                return {bottom:r.bottom, footerTop:footer.top,
+                    reachable:r.left < 0 || r.right > innerWidth || e.contains(hit)};
+            });
+        }""")
+        assert all(p["bottom"] < p["footerTop"] and p["reachable"] for p in positions), positions
+
+    await assert_nav()
+    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
+    await assert_nav()

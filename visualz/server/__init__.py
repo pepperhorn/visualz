@@ -544,11 +544,14 @@ def create_app(store, telemetry=None, web_dir=None):
         return web.json_response(store.runtime.coerce(store.runtime.status(), "status"))
 
     async def stage_image(request):
-        result = store.runtime.image(request.match_info["name"])
+        result = store.runtime.image_snapshot(request.match_info["name"])
         if result is None:
-            raise web.HTTPNotFound(text="Image is not available")
-        content, content_type = result
-        return web.Response(body=content, content_type=content_type)
+            raise web.HTTPNotFound(text="Image is not available", headers={"Cache-Control": "no-store"})
+        headers = {"Cache-Control": "no-store"}
+        if result.seq is not None and result.captured_monotonic is not None:
+            headers["X-Frame-Seq"] = str(result.seq)
+            headers["X-Frame-Age-Ms"] = str(max(0, (time.monotonic() - result.captured_monotonic) * 1000))
+        return web.Response(body=result.content, content_type=result.content_type, headers=headers)
 
     async def asset_file(request):
         return web.FileResponse(checked_path(root, "assets/" + request.match_info["path"]))

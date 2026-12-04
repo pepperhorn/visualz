@@ -87,8 +87,10 @@
         border-bottom: 1px solid var(--line);
       }
       #stage-frame {
+        position: relative;
+        overflow: hidden;
         aspect-ratio: 16 / 9;
-        width: min(100%, 480px, 62dvh);
+        width: min(100%, 480px, calc(var(--stage-room, 35dvh) * 16 / 9));
         margin: auto;
         background: #000;
         display: grid;
@@ -103,6 +105,10 @@
         object-fit: contain;
       }
       #stage-message {
+        position: absolute;
+        inset: 0;
+        margin: 0;
+        overflow: auto;
         padding: 12px;
         text-align: center;
       }
@@ -1264,22 +1270,10 @@
           stageSequence = 0,
           stageCaptureSequence,
           stageCaptureChanged = 0,
-          stageStale = false;
+          stageExpiry;
         try {
           stageShown = localStorage.getItem("stage-preview-shown") === "true";
         } catch {}
-        function stageFresh() {
-          const metadata = status.images?.["stage-mirror"],
-            now = performance.now();
-          if (!Number.isFinite(metadata?.seq) ||
-              !Number.isFinite(metadata?.captured_at)) return false;
-          if (metadata.seq !== stageCaptureSequence) {
-            stageCaptureSequence = metadata.seq;
-            stageCaptureChanged = now;
-          }
-          return Date.now() - metadata.captured_at * 1000 <= 5000 &&
-            now - stageCaptureChanged <= 5000;
-        }
         function stageMessage(message) {
           $("stage-message").textContent = message;
           $("stage-message").hidden = false;
@@ -1294,6 +1288,9 @@
         function suspendStage() {
           clearTimeout(stageTimer);
           stageEpoch++;
+          clearTimeout(stageExpiry);
+          stageCaptureSequence = undefined;
+          stageMessage("Waiting for stage preview…");
           stageRequest?.abort();
         }
         function scheduleStage(delay = 0) {
@@ -1325,13 +1322,42 @@
               stageMessage(String(status.stage.mirror_error));
               return;
             }
-            if (!stageFresh()) {
-              stageStale = true;
+            const seqHeader = response.headers.get("X-Frame-Seq"),
+              ageHeader = response.headers.get("X-Frame-Age-Ms"),
+              seq = Number(seqHeader),
+              age = Number(ageHeader) + performance.now() - started;
+            if (seqHeader === null || ageHeader === null ||
+                !Number.isSafeInteger(seq) || seq < 0 ||
+                !Number.isFinite(age) || age < 0) {
               stageSlow = true;
               stageMessage("Stage preview unavailable on this device");
               return;
             }
-            stageStale = false;
+            const baseline = stageCaptureSequence === undefined;
+            if (baseline) {
+              stageCaptureSequence = seq;
+              stageCaptureChanged = performance.now();
+            }
+            if (age >= 5000) {
+              stageSlow = true;
+              stageMessage("Stage preview unavailable on this device");
+              return;
+            }
+            if (baseline) return;
+            if (seq <= stageCaptureSequence) {
+              if (performance.now() - stageCaptureChanged >= 5000) {
+                stageSlow = true;
+                stageMessage("Stage preview unavailable on this device");
+              }
+              return;
+            }
+            stageCaptureSequence = seq;
+            stageCaptureChanged = performance.now();
+            clearTimeout(stageExpiry);
+            stageExpiry = setTimeout(() => {
+              stageSlow = true;
+              stageMessage("Stage preview unavailable on this device");
+            }, 5000 - age);
             $("stage-image").src = url;
             $("stage-image").hidden = false;
             $("stage-message").hidden = true;
@@ -1984,15 +2010,6 @@
           const mirrorChanged =
             status.stage?.mirror_error !== value.stage?.mirror_error;
           status = value;
-          if (stageShown && stageURL && !stageFresh()) {
-            stageStale = true;
-            stageSlow = true;
-            stageMessage(value.stage?.mirror_error || "Stage preview unavailable on this device");
-          } else if (stageStale && stageFresh()) {
-            stageStale = false;
-            stageSlow = false;
-            scheduleStage();
-          }
           if (mirrorChanged) {
             suspendStage();
             stageSlow = !!value.stage?.mirror_error;
@@ -4718,14 +4735,20 @@
             "--control-bottom",
             `${document.querySelector("footer").offsetHeight + 12}px`,
           );
+          const room = Math.max(0, innerHeight -
+            document.querySelector("header").offsetHeight - navigation -
+            document.querySelector("footer").offsetHeight - 25);
+          document.documentElement.style.setProperty("--stage-room", `${room}px`);
           scheduleScenePreviewRoom();
         }
+        window.addEventListener("resize", updateScrollInsets);
         const scrollInsets = new ResizeObserver(updateScrollInsets);
         $("more").addEventListener("toggle", () => {
           if (observedScenePreview) updateScrollInsets();
         });
         for (const node of [
           $("nav"), secondary, $("notice"), document.querySelector("footer"),
+          document.querySelector("header"), $("stage-panel"),
         ])
           scrollInsets.observe(node);
         matchMedia("(min-width: 601px)").addEventListener("change", (event) => {

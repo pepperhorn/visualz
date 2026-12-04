@@ -10,14 +10,18 @@
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-b93a06c8-233762029d3a13ee
 - **Base:** origin/main 71d9dc7 after #52 merged as e918dc5; adoption merge 25f0fcb
 - **Port:** 5542; no development server started
-- **Status:** closed; outcome done
+- **Status:** closed; outcome done (fix round 1)
 - **PR:** https://github.com/pepperhorn/visualz/pull/53 (draft)
 
 ## Goal and scope
 The operator can open a non-sticky Stage thumbnail on any control page. Owned
 files are web/index.html, tests/web/test_stage_thumbnail.py and the two task
-handoffs. Backend, Scenes behavior, other tests, dependencies, ledger and
-deployment are outside scope. Only these four owned files differ from main.
+handoffs. The lead extended ownership for fix round 1 to visualz/state/runtime.py,
+only the GET image handler in visualz/server/__init__.py, and new focused files
+tests/state/test_image_snapshot.py and tests/server/test_image_snapshot_headers.py.
+The lead also authorized the additive captured_monotonic metadata field in
+visualz/render/mirror.py. Scenes behavior, other server code/tests, dependencies,
+ledger and deployment remain outside scope.
 
 ## Adopted and rebased
 Adopted existing PR #53 at 520d73b on lead instruction, using local branch
@@ -48,12 +52,26 @@ Text; the Stage panel must not make it worse. The scroll-call recorder also runs
 - Initial 404s retry at the normal rate. Five seconds of failures shows the
   unavailable message and slows retries to five seconds. mirror_error displays
   its text and selects slow retries; clearing it resumes normal polling.
-- Resolves [review P1 stale JPEG](https://github.com/pepperhorn/visualz/pull/53#pullrequestreview-6181818070):
-  HTTP 200 alone cannot establish freshness. The panel requires finite capture
-  metadata in status.images.stage-mirror, captured_at within five seconds and
-  seq progress within five seconds. Stale or missing metadata hides the image,
-  reports unavailable and backs off. Telemetry detects stopped capture even
-  while requests succeed; renewed capture resumes polling immediately.
+- Freshness is based entirely on the JPEG response's X-Frame-Seq and
+  X-Frame-Age-Ms. The server reads one immutable snapshot containing bytes,
+  content type, capture sequence and monotonic capture time. Responses disable
+  caching. The panel first observes a sequence baseline, then requires an
+  advancing sequence and server age plus fetch/decode elapsed time below five
+  seconds before showing a frame. Unchanged sequences never replace an image;
+  an expiry timer hides a stopped feed even while a request is pending. Browser
+  Date.now is used only for cache busting, never for freshness.
+
+## Fix round 1
+Addresses [review on acb5f7c](https://github.com/pepperhorn/visualz/pull/53#pullrequestreview-6182243584).
+- Delayed old responses cannot borrow fresh telemetry: headers identify the same
+  atomic snapshot as their bytes. Status remains relevant only for mirror_error.
+- Operator clock offsets of ±10 seconds cannot affect freshness. Server age uses
+  monotonic time; client transfer/decode delay uses performance.now.
+- Panel width/height now fits the measured viewport room after header, nav and
+  fixed footer. Header and panel join the existing ResizeObserver; resize updates
+  both room and existing scroll-padding measurements. Waiting/error text remains
+  inside the reserved frame, so it cannot expand the panel across the nav.
+- Scenes behavior and out-of-scope picker scrolling are unchanged.
 
 ## Acceptance and verification
 Chromium tests cover AC1–AC5: all seven control pages, persistence and denied
@@ -80,7 +98,7 @@ revision 1255. TMPDIR points to .scratch in this worktree. Full software GL
 verification additionally sets SDL_VIDEODRIVER=offscreen, PYOPENGL_PLATFORM=egl,
 EGL_PLATFORM=surfaceless, LIBGL_ALWAYS_SOFTWARE=1 and DISPLAY=:99.
 
-Final verification after orch-deslop:
+Prior adoption verification (acb5f7c), before fix round 1:
 ```text
 $ .venv/bin/ruff check .
 All checks passed!
@@ -101,9 +119,20 @@ and PR description. The full required verification passed again after the review
 
 ## Decisions made / known gotchas
 - Main's Scenes implementation is preserved; no focus repair or scrolling added.
-- Timestamp age uses the stage/client wall clocks. Sequence progress uses the
-  browser's monotonic clock. Clock skew can conservatively mark a feed unavailable;
-  unchanged sequences expire even if wall-clock age alone would appear fresh.
+- Scope extension explicitly authorized by the lead: runtime atomic image
+  snapshot; only the GET /api/stage/image/{name} handler in the server; the two
+  new focused backend test files. No other server code changed.
+- The lead additionally authorized an additive captured_monotonic timestamp
+  at readback in visualz/render/mirror.py. Existing captured_at stays intact.
+  Snapshot age includes worker queue/encoding delay and never uses wall clocks.
+  No capture work, lock behavior or demand logic changed.
+- Runtime.image() retains its existing (bytes, content_type) return shape for
+  other callers. image_snapshot() renews demand and applies the same retirement
+  checks while returning the atomic capture identity. Metadata-free camera
+  images still work and omit freshness headers.
+- The first valid sequence after resume is a baseline; another sequence is
+  required before display. Fresh frames expire using their server age plus
+  locally measured fetch/decode time. No client/server clock comparison occurs.
 - IntersectionObserver pauses demand outside the viewport. Normal-flow Stage
   height does not add sticky clearance to the measured nav/footer variables.
 - Hardware performance qualification remains T1/lead work. Browser tests do not
@@ -121,4 +150,39 @@ is unchanged and outside this task.
 
 ## For GBrain (lead to promote)
 A demand-driven image route may retain its last JPEG after capture stops. A 200
-response does not prove live output; check capture age and sequence progress.
+response does not prove live output. Capture identity and monotonic age must
+travel with the image bytes in one atomic snapshot; unrelated telemetry cannot
+validate a delayed response.
+
+## Fix round 1 verification
+Pre-cleanup full verification: 1,168 passed, zero skipped, one existing pygame
+warning in 832.60 seconds. Focused backend/Chromium/EGL run: 43 passed, one
+existing warning in 127.73 seconds. The existing real-GL mirror test ran, including
+its software benchmark; these measurements do not qualify Intel hardware.
+
+New coverage includes atomic publication during concurrent reads, immutable
+snapshot identity, capture time unchanged by a server wall-clock change, old
+response identity despite replacement, metadata-free image compatibility,
+delayed old red JPEG across fresh green telemetry with decoded pixel checks,
+±10-second browser clocks with real advancing capture, and nav hit-testing at
+667×375 before any click can scroll it into view.
+
+Orch-deslop reviewed the fix-round diff and prose. Removed obsolete telemetry
+metadata from the mirror-error recovery test and wrapped new metadata literals.
+Final full verification after cleanup:
+```text
+$ .venv/bin/ruff check .
+All checks passed!
+$ TMPDIR="$PWD/.scratch" SDL_VIDEODRIVER=offscreen PYOPENGL_PLATFORM=egl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 .venv/bin/pytest
+1168 passed, 1 warning in 825.27s (0:13:45)
+$ git diff origin/main...HEAD --check
+(no output)
+```
+All Chromium and software EGL tests ran: zero skips. The only warning is the
+existing pygame/pkg_resources deprecation. The server diff is confined to the
+image handler; mirror.py changes only the additive capture timestamp. No
+programmatic scrolling was added and the Scenes tests are unchanged.
+
+An earlier full run was intentionally interrupted after 91 passing tests when
+the lead authorized the renderer timestamp, so it could restart against the
+final implementation. No failure was masked by that interruption.
