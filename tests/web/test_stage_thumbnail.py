@@ -151,13 +151,36 @@ async def test_slow_request_visibility_reconnect_and_decode(api, stage_page):
     assert len(requests) == before
     await page.get_by_text("● Connected", exact=True).wait_for()
     await expect(page.get_by_alt_text("Stage output")).to_be_visible()
-    # A corrupt JPEG must not replace the decoded frame.
-    await page.unroute("**/api/stage/image/stage-mirror?*")
-    await page.route("**/api/stage/image/stage-mirror?*", lambda route: route.fulfill(
-        content_type="image/jpeg", headers=frame_headers(), body=b"broken"))
+
+
+async def test_corrupt_jpeg_preserves_decoded_frame(api, stage_page):
+    from playwright.async_api import expect
+
+    page = stage_page
+    corrupt_entered, release_corrupt = asyncio.Event(), asyncio.Event()
+    requests = []
+
+    async def image(route):
+        requests.append(route.request.url)
+        corrupt = len(requests) >= 3
+        if len(requests) == 3:
+            corrupt_entered.set()
+            await release_corrupt.wait()
+        await route.fulfill(content_type="image/jpeg", headers=frame_headers(),
+                            body=b"broken" if corrupt else frame())
+
+    await page.route("**/api/stage/image/stage-mirror?*", image)
+    await open_control(api, page)
+    await page.locator("#stage-toggle").click()
+    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
+    await asyncio.wait_for(corrupt_entered.wait(), 5)
     src = await page.locator("#stage-image").get_attribute("src")
-    await page.wait_for_timeout(1000)
+    # The fourth request starts only after the third response's decode failed.
+    async with page.expect_request(lambda req: "stage-mirror?" in req.url
+                                   and req.url != requests[2]):
+        release_corrupt.set()
     assert await page.locator("#stage-image").get_attribute("src") == src
+    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
 
 
 async def test_unavailable_backoff_and_mirror_error(api, stage_page):
@@ -478,12 +501,22 @@ async def test_delayed_old_response_cannot_borrow_fresh_telemetry(api, stage_pag
         await asyncio.gather(producer, return_exceptions=True)
 
 
-async def test_landscape_nav_reachable_before_scroll(api, stage_page):
+@pytest.mark.parametrize("width,height", [(568, 320), (667, 375), (375, 667)])
+@pytest.mark.parametrize("more_open", [False, True])
+async def test_landscape_nav_reachable_before_scroll(api, stage_page, width, height, more_open):
     from playwright.async_api import expect
 
     page = stage_page
-    await page.set_viewport_size({"width": 667, "height": 375})
+    await page.set_viewport_size({"width": width, "height": height})
+    requests = []
+
+    async def image(route):
+        requests.append(route.request.url)
+        await route.fulfill(content_type="image/jpeg", headers=frame_headers(), body=frame())
+
+    await page.route("**/api/stage/image/stage-mirror?*", image)
     await open_control(api, page)
+    await page.locator("#more").evaluate("(e, open) => e.open = open", more_open)
     await page.locator("#stage-toggle").click()
 
     async def assert_nav():
@@ -491,7 +524,7 @@ async def test_landscape_nav_reachable_before_scroll(api, stage_page):
         positions = await page.evaluate("""() => {
             const footer = document.querySelector('footer').getBoundingClientRect();
             return [...document.querySelectorAll('#nav button, #more summary')]
-                .filter(e => e.getClientRects().length).map(e => {
+                .filter(e => e.checkVisibility()).map(e => {
                 const r = e.getBoundingClientRect();
                 const hit = document.elementFromPoint(r.x + r.width / 2, r.bottom - 2);
                 return {bottom:r.bottom, footerTop:footer.top,
@@ -501,5 +534,20 @@ async def test_landscape_nav_reachable_before_scroll(api, stage_page):
         assert all(p["bottom"] < p["footerTop"] and p["reachable"] for p in positions), positions
 
     await assert_nav()
+    if width == 568:
+        await expect(page.locator("#stage-panel")).to_be_hidden()
+        await expect(page.locator("#stage-toggle")).to_have_text("Hide stage (no room)")
+        await page.wait_for_timeout(1100)
+        assert not requests
+        await page.set_viewport_size({"width": width, "height": 667})
     await expect(page.get_by_alt_text("Stage output")).to_be_visible()
+    box = await page.locator("#stage-frame").bounding_box()
+    assert box["width"] > 0 and box["height"] >= 48
     await assert_nav()
+    if width == 568:
+        await page.set_viewport_size({"width": width, "height": height})
+        await expect(page.locator("#stage-panel")).to_be_hidden()
+        before = len(requests)
+        await page.wait_for_timeout(1100)
+        assert len(requests) == before
+        await assert_nav()
