@@ -82,6 +82,27 @@
         color: #b9c0d0;
         margin-top: 5px;
       }
+      #stage-toggle {
+        width: 140px;
+        white-space: nowrap;
+      }
+      @media (max-height: 400px) {
+        header:has(#stage-toggle) {
+          padding-block: 0;
+        }
+        header > div:first-child,
+        header small,
+        header br {
+          display: none;
+        }
+        header > div:last-child {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          width: 100%;
+        }
+      }
       #stage-panel {
         padding: 12px 18px;
         border-bottom: 1px solid var(--line);
@@ -1261,6 +1282,7 @@
         } catch {}
         let stageShown = false,
           stageVisible = false,
+          stageRoom = false,
           stageTimer,
           stageRequest = null,
           stageURL = null,
@@ -1281,7 +1303,7 @@
         }
         function stageWanted() {
           return (
-            stageShown && stageVisible && connected &&
+            stageShown && stageRoom && stageVisible && connected &&
             !document.hidden && refreshActive
           );
         }
@@ -1387,10 +1409,14 @@
           }
         }
         function showStage() {
-          $("stage-panel").hidden = !stageShown;
+          const expanded = stageShown && stageRoom;
+          $("stage-panel").hidden = !expanded;
           $("stage-toggle").textContent = stageShown
-            ? "Hide stage" : "Show stage";
-          $("stage-toggle").setAttribute("aria-expanded", String(stageShown));
+            ? (expanded ? "Hide stage" : "Stage paused") : "Show stage";
+          $("stage-toggle").setAttribute("aria-expanded", String(expanded));
+          $("stage-toggle").setAttribute("aria-pressed", String(stageShown));
+          $("stage-toggle").title = stageShown && !stageRoom
+            ? "Stage preview paused: no room. Click to turn off." : "";
           suspendStage();
           stageMissingSince = null;
           stageSlow = !!status.stage?.mirror_error;
@@ -4739,12 +4765,17 @@
             document.querySelector("header").offsetHeight - navigation -
             document.querySelector("footer").offsetHeight - 25);
           document.documentElement.style.setProperty("--stage-room", `${room}px`);
+          const usable = room >= 48;
+          if (usable !== stageRoom) {
+            stageRoom = usable;
+            showStage();
+          }
           scheduleScenePreviewRoom();
         }
         window.addEventListener("resize", updateScrollInsets);
         const scrollInsets = new ResizeObserver(updateScrollInsets);
         $("more").addEventListener("toggle", () => {
-          if (observedScenePreview) updateScrollInsets();
+          updateScrollInsets();
         });
         for (const node of [
           $("nav"), secondary, $("notice"), document.querySelector("footer"),

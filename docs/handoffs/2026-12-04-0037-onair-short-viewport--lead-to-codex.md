@@ -36,5 +36,7 @@ for i in $(seq 50); do .venv/bin/pytest -q -x tests/web/test_stage_thumbnail.py 
 ---
 ## Receiver ack
 
+I will pause the On Air preview when measured viewport room is too small, preserve navigation above the footer without programmatic scrolling, and resume polling when room returns. I will replace the corrupt-JPEG route swap with a fixed response sequence and request-specific synchronization, verify all requested viewport states and 50 corrupt-test runs, then open a draft PR. Scope is limited to the owned files; no open questions.
+
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)
