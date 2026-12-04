@@ -61,7 +61,7 @@ A webcam can be opened by only one process at a time, so these three can't be se
 - [ ] AC2 — Killing the service mid-recording leaves a playable file up to the kill point.
 - [ ] AC3 — The live feed shows in the visuals at the default size at ≥25 fps while recording, and the stage still holds ≥55 fps at 1080p.
 - [ ] AC4 — The pan/tilt pad, zoom, hold-to-move arrows and saved positions work from the phone. Recall glides smoothly. Values are clamped to the reported ranges.
-- [ ] AC5 — With "record with audio take" on, starting a multitrack take starts video too. File names share the take id, and start times are within 100 ms.
+- [ ] AC5 — With "record with audio take" on, starting a multitrack take starts video too. File names share the take id. The video file always covers the take start, using a pre-roll back to the previous keyframe. The offset from the video file's first frame to the take start is stored with the file, accurate to within 100 ms as measured on videopc (T6). *Changed (human, 2026-12-03): stream copy can only start at a keyframe, and the Tiny's GOP is seconds long, so the original "start times within 100 ms" wasn't achievable; the human chose the pre-roll buffer.*
 - [ ] AC6 — Picture-set still capture keeps working through the service, with no device-busy errors.
 - [ ] AC7 — The Zoom Q2n HD works as a non-PTZ camera (no PTZ UI shown).
 - [ ] AC8 — Unit tests cover range clamping, rate limiting, preset storage and migration, recording file naming, the free-space guard, and service supervision (fake ffmpeg).

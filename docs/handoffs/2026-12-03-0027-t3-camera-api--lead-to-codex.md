@@ -46,7 +46,7 @@ When this is done, AC4 and AC5 work end to end through the API, and AC8's preset
   - Recording:
     - start and stop
     - status: elapsed time, file size, free space on VZREC, dropped or late frames, and the last error
-  - The "record with audio take" setting: when it's on, starting or stopping a multitrack take starts or stops video too. The video file name shares the take id, and start times are within 100 ms.
+  - The "record with audio take" setting: when it's on, starting or stopping a multitrack take starts or stops video too. The video file name shares the take id. Pass the multitrack take's start time as `start_at` to the capture service's `start_recording(take_id=..., start_at=...)` (T7 pre-roll, #51). The video then covers the take start, and the take offset is stored in the sidecar. Report the offset in status.
   - Cameras without PTZ, such as the Zoom Q2n HD: PTZ commands are rejected cleanly and status says PTZ is unavailable.
 - **Out:**
   - All UI (`web/**`); that's T5.
@@ -66,7 +66,7 @@ When this is done, AC4 and AC5 work end to end through the API, and AC8's preset
 
 ## Acceptance criteria
 - [ ] AC4 (API side): absolute PTZ, hold-to-move with guaranteed stop, saving and recalling positions with a glide, and values clamped to the reported ranges. Tested against fake V4L2.
-- [ ] AC5: with the take link on, a multitrack take start or stop drives video recording, file names share the take id, and start times are within 100 ms. Tested with fake ffmpeg and a fake or simulated recorder (`visualz/recorder/sim.py` may help).
+- [ ] AC5 (revised; see the spec): with the take link on, a multitrack take start or stop drives video recording, file names share the take id, the recorder's actual take start time is passed as `start_at`, and the stored take offset matches it. Tested with fake ffmpeg and a fake or simulated recorder (`visualz/recorder/sim.py` may help).
 - [ ] AC8: tests cover preset storage and migration, including old settings without presets loading with 6 default slots.
 - [ ] A camera without PTZ gives clean errors and status, with no crash.
 - [ ] A missing camera, or a camera unplugged while running, never stops the stage or HTTP server, and status reports it.
@@ -78,6 +78,7 @@ When this is done, AC4 and AC5 work end to end through the API, and AC8's preset
 ```
 
 ## Known gotchas / decisions already made
+- **Update 2026-12-04:** your first attempt stopped (correctly) at AC5. The human chose a pre-roll buffer, which was built as T7 and merged in #51 (`4ce4e66`). Read the T7 return handoff, `docs/handoffs/2026-12-03-0027-t7-recording-preroll--codex-to-lead.md`, for the `start_at` interface, the sidecar fields and the buffer caps. The recorder side needs the actual take start time, as a monotonic value or one convertible to it, from the recorder process. A small event carrying it is in scope.
 - T1's state machine uses one lock, and every transition goes through it (fix round 5, #49). Don't add flags that bypass it; drive the service through its public methods.
 - Hold-to-move must not leave the camera moving if the phone drops off. Use a server-side dead-man timeout, for example: stop if no refresh arrives within about 500 ms.
 - PTZ writes are limited to 20 Hz in T2. Don't add a second limiter.
