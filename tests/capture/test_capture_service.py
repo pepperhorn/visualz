@@ -902,7 +902,22 @@ def test_preview_drops_require_a_recent_reader(monkeypatch):
     assert service._dropped == 3
 
 
-def test_failed_capture_logs_bounded_stderr(tmp_path, caplog):
+@pytest.mark.parametrize("high_fd", [False, True])
+def test_failed_capture_logs_bounded_stderr(tmp_path, caplog, monkeypatch, high_fd):
+    if high_fd:
+        import fcntl
+
+        original_popen = subprocess.Popen
+
+        def popen(*args, **kwargs):
+            process = original_popen(*args, **kwargs)
+            fd = fcntl.fcntl(process.stderr, fcntl.F_DUPFD_CLOEXEC, 1024)
+            process.stderr.close()
+            process.stderr = os.fdopen(fd, "rb", buffering=0)
+            assert process.stdout.fileno() < 1024 <= process.stderr.fileno()
+            return process
+
+        monkeypatch.setattr(subprocess, "Popen", popen)
     script = tmp_path / "failed-ffmpeg"
     script.write_text(
         f"#!{sys.executable}\n"

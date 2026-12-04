@@ -840,9 +840,11 @@ class Service:
     @staticmethod
     def _read_stderr(stream, tail, finished):
         os.set_blocking(stream.fileno(), False)
+        poller = select.poll()
+        poller.register(stream, select.POLLIN)
         while True:
             final_read = finished.is_set()
-            if not final_read and not select.select([stream], [], [], 0.05)[0]:
+            if not final_read and not poller.poll(50):
                 continue
             chunk = stream.read(65536 if final_read else STDERR_TAIL_BYTES)
             if not chunk:
