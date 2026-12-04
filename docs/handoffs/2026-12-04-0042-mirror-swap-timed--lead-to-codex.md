@@ -50,5 +50,13 @@ Keep scratch files in the worktree, not /tmp, because /tmp has a small quota. Af
 ---
 ## Receiver ack
 
+2026-12-04, Codex (gpt-6.1-sol): I will preserve swap keyword arguments and
+return values through idle, capture, and failure paths, with regression tests
+through the installed context wrapper. I will keep capture order unchanged and
+check timestamp attribution: downscale is before swap, pixel read is after swap.
+Only the owned mirror module, new tests, and 0042 handoffs will change. No open
+questions. GBrain search found no matching mirror/timing guidance; unrelated
+catalog and scene release excerpts were not used.
+
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)

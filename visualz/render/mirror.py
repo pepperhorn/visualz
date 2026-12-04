@@ -93,11 +93,10 @@ class StageMirror:
             raise
         context.swap = self.swap
 
-    def swap(self):
+    def swap(self, **kwargs):
         now = self.clock()
         if now >= self.demand.expires_at or now < self.next_capture:
-            self.original_swap()
-            return
+            return self.original_swap(**kwargs)
         self.next_capture = now + self.interval
         started = time.perf_counter()
         captured_at = time.time()
@@ -105,13 +104,13 @@ class StageMirror:
             self.readback.downscale(self.context.size)
         except Exception:
             self._capture_failed()
-            self.original_swap()
+            result = self.original_swap(**kwargs)
             self._offer(None)
-            return
+            return result
         downscale_ms = (time.perf_counter() - started) * 1000
-        self.original_swap()
+        result = self.original_swap(**kwargs)
         if self.closed:
-            return
+            return result
         started = time.perf_counter()
         try:
             pixels = self.readback.read()
@@ -127,6 +126,7 @@ class StageMirror:
         except Exception:
             self._capture_failed()
             self._offer(None)
+        return result
 
     def _capture_failed(self):
         # Disable until restart; do not join the encoder or take Runtime's lock here.
