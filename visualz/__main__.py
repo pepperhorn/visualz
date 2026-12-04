@@ -12,7 +12,7 @@ import ctypes
 from visualz.audio import Analyser
 from visualz.camera import Worker
 from visualz.frame_timing import FrameTiming
-from visualz.gl import Context
+from visualz.gl import Context, display_mode_refresh
 from visualz.overlay import Overlay
 from visualz.render import Engine
 from visualz.server import DEFAULT_PORT, Server
@@ -47,11 +47,11 @@ def main():
     parser.add_argument("--camera-format", choices=("h264", "mjpeg"), default="h264")
     parser.add_argument("--camera-microphone", default="hw:CARD=Tiny,DEV=0",
                         help="ALSA scratch mic; empty string disables it")
-    parser.add_argument("--frame-timing", action="store_true",
-                        help="Publish rolling CPU frame timings in stage status")
     parser.add_argument("--recording-uuid", help="Pinned VZREC filesystem UUID")
     parser.add_argument("--recorder-url", default="http://127.0.0.1:5212",
                         help="Loopback recorder URL; take timing requires the same host")
+    parser.add_argument("--frame-timing", action="store_true",
+                        help="Publish rolling CPU frame timings in stage status")
     args = parser.parse_args()
     stopped = False
 
@@ -155,7 +155,11 @@ def main():
             cleanup.callback(server.close)
             server.start()
             print(f"Control: http://0.0.0.0:{args.port}/control", flush=True)
-            timing = FrameTiming() if args.frame_timing else None
+            timing = None
+            if args.frame_timing:
+                refresh = display_mode_refresh(context.pygame)
+                timing = FrameTiming(refresh_period=1 / refresh if refresh else None,
+                                     pacing_period=context.frame_period)
             last, count = None, 0
             while not stopped and context.running():
                 now = time.monotonic()
@@ -169,9 +173,8 @@ def main():
                     timing.mark()
                     overlay.draw(snapshot, now)
                     timing.mark()
-                    context.swap()
-                    sampled_at = time.monotonic()
-                    timing.finish_frame(sampled_at)
+                    flipped_at, sampled_at = context.swap(timed=True)
+                    timing.finish_frame(flipped_at, sampled_at)
                 else:
                     runtime.drain_commands()
                     snapshot = store.snapshot()
@@ -184,14 +187,13 @@ def main():
                     continue
                 count += 1
                 if sampled_at - last >= 1:
-                    runtime.publish_status(
-                        "stage",
-                        {
-                            "fps": count / (sampled_at - last),
-                            "requested_profile": snapshot["settings"]["hardware_profile"],
-                            **({"frame_timing": timing.summary()} if timing is not None else {}),
-                        },
-                    )
+                    status = {
+                        "fps": count / (sampled_at - last),
+                        "requested_profile": snapshot["settings"]["hardware_profile"],
+                    }
+                    if timing is not None:
+                        status["frame_timing"] = timing.summary()
+                    runtime.publish_status("stage", status)
                     last, count = sampled_at, 0
     except Exception as exc:
         print(f"visualz: {exc}", file=sys.stderr)

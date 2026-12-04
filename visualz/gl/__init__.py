@@ -37,7 +37,7 @@ class _DisplayMode(ctypes.Structure):
     ]
 
 
-def display_refresh(pygame):
+def display_mode_refresh(pygame):
     """Use pygame's linked SDL, never a second SDL instance from the system."""
     try:
         sdl = ctypes.CDLL(pygame.base.__file__)
@@ -49,6 +49,13 @@ def display_refresh(pygame):
             return mode.refresh_rate
     except (OSError, AttributeError):
         pass
+    return None
+
+
+def display_refresh(pygame):
+    refresh = display_mode_refresh(pygame)
+    if refresh is not None:
+        return refresh
     logging.getLogger(__name__).warning("Display refresh unavailable; pacing at 60 Hz")
     return 60
 
@@ -102,14 +109,17 @@ class Context:
             for e in self.pygame.event.get()
         )
 
-    def swap(self):
+    def swap(self, *, timed=False):
         self.pygame.display.flip()
+        flipped_at = time.monotonic() if timed else None
         if self.frame_period is None:
-            return
+            return (flipped_at, flipped_at) if timed else None
         remaining = self.frame_period - (time.monotonic() - self.last_swap)
         if remaining > 0:
             time.sleep(remaining)
         self.last_swap = time.monotonic()
+        if timed:
+            return flipped_at, self.last_swap
 
     def close(self):
         self.pygame.display.quit()

@@ -23,7 +23,7 @@ def frame(timing, clock, durations, gap=0):
         clock.advance(duration)
         timing.mark()
     clock.advance(durations[-1])
-    timing.finish_frame(clock())
+    timing.finish_frame(clock(), clock())
 
 
 def test_percentiles_slow_frames_and_phase_attribution_with_fake_clock():
@@ -41,8 +41,8 @@ def test_percentiles_slow_frames_and_phase_attribution_with_fake_clock():
     assert result["refresh_period_ms"] == pytest.approx(1000 / 60)
     assert result["refresh_period_source"] == "reported"
     assert result["slow_frames"] == 2
-    assert result["slow_frames_by_phase"] == {
-        **dict.fromkeys((*PHASES, "between_frames"), 0),
+    assert result["slow_frames_by_longest_phase"] == {
+        **dict.fromkeys((*PHASES, "between_frames", "software_pacing"), 0),
         "engine.draw": 1,
         "drain_commands": 1,
     }
@@ -62,10 +62,10 @@ def test_window_eviction_median_fallback_and_between_frame_gap():
     assert result["refresh_period_source"] == "median_interval"
     assert result["refresh_period_ms"] == pytest.approx(16)
     assert result["slow_frames"] == 1
-    assert result["slow_frames_by_phase"]["between_frames"] == 1
-    assert result["slow_frames_by_phase"]["drain_commands"] == 0
+    assert result["slow_frames_by_longest_phase"]["between_frames"] == 1
+    assert result["slow_frames_by_longest_phase"]["drain_commands"] == 0
     assert result["phase_max_ms"]["drain_commands"] == 0
-    assert len(json.dumps(result)) < 1000
+    assert len(json.dumps(result)) < 1500
 
 
 def test_all_phase_durations_and_strict_slow_threshold():
@@ -79,5 +79,6 @@ def test_all_phase_durations_and_strict_slow_threshold():
         {
             **dict(zip(PHASES, [1, 2, 3, 4, 15])),
             "between_frames": 0,
+            "software_pacing": 0,
         }
     )
