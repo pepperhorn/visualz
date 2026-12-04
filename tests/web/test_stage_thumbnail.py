@@ -1,20 +1,33 @@
 """Demand-driven On Air polling and coexistence with the Scenes preview."""
 
 import asyncio
+import time
 from io import BytesIO
 
 import pytest
 from PIL import Image
 
 from visualz.schema import defaults
+from test_scene_sticky_preview import RECORD_PAGE_SCROLLS
 
 
 @pytest.fixture
-async def stage_page(api):
+async def stage_page(api, request):
     playwright = pytest.importorskip("playwright.async_api")
+    async def publish_frames():
+        sequence = 0
+        while True:
+            sequence += 1
+            api[1].runtime.publish_image("stage-mirror", frame(), metadata={
+                "seq": sequence, "captured_at": time.time(), "width": 480, "height": 270,
+            })
+            await asyncio.sleep(0.25)
+
+    publisher = asyncio.create_task(publish_frames()) if getattr(request, "param", True) else None
     async with playwright.async_playwright() as p:
         browser = await p.chromium.launch()
         page = await browser.new_page()
+        await page.add_init_script(RECORD_PAGE_SCROLLS)
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         await page.add_init_script("""
@@ -24,8 +37,12 @@ async def stage_page(api):
           };
         """)
         yield page
+        assert await page.evaluate("window.__pageScrolls") == []
         await browser.close()
         assert not errors
+    if publisher:
+        publisher.cancel()
+        await asyncio.gather(publisher, return_exceptions=True)
 
 
 def frame():
@@ -54,17 +71,18 @@ async def test_default_persistence_rate_and_initial_404(api, stage_page):
     await open_control(api, page)
     toggle = page.locator("#stage-toggle")
     await expect(toggle).to_have_attribute("aria-expanded", "false")
+    await expect(toggle).to_have_text("Show stage")
     await page.wait_for_timeout(700)
     assert not requests
     await toggle.click()
-    await expect(page.get_by_alt_text("On Air stage output")).to_be_visible()
+    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
     before = len(requests)
     await page.wait_for_timeout(1600)
     assert 2 <= len(requests) - before <= 4
     assert len(set(requests)) == len(requests)
     await page.reload()
     await expect(toggle).to_have_attribute("aria-expanded", "true")
-    await expect(page.get_by_alt_text("On Air stage output")).to_be_visible()
+    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
     await toggle.click()
     before = len(requests)
     await page.wait_for_timeout(800)
@@ -104,7 +122,7 @@ async def test_slow_request_visibility_reconnect_and_decode(api, stage_page):
       Object.defineProperty(document, 'hidden', {configurable:true, value:false});
       document.dispatchEvent(new Event('visibilitychange'));
     }""")
-    await expect(page.get_by_alt_text("On Air stage output")).to_be_visible()
+    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
     await page.evaluate("""() => {
       window.savedMessage = controlSocket.onmessage;
       controlSocket.onmessage = () => {};
@@ -115,7 +133,7 @@ async def test_slow_request_visibility_reconnect_and_decode(api, stage_page):
     await page.wait_for_timeout(250)
     assert len(requests) == before
     await page.get_by_text("● Connected", exact=True).wait_for()
-    await expect(page.get_by_alt_text("On Air stage output")).to_be_visible()
+    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
     # A corrupt JPEG must not replace the decoded frame.
     await page.unroute("**/api/stage/image/stage-mirror?*")
     await page.route("**/api/stage/image/stage-mirror?*", lambda route: route.fulfill(
@@ -160,9 +178,9 @@ async def test_unavailable_backoff_and_mirror_error(api, stage_page):
     await page.route("**/api/stage/image/stage-mirror?*", lambda route: route.fulfill(
         content_type="image/jpeg", body=frame()))
     await page.evaluate("""() => injectStatus({data:JSON.stringify({
-        type:'telemetry', stage:{}
+        type:'telemetry', stage:{}, images:{'stage-mirror':{seq:10000,captured_at:Date.now()/1000}}
     })})""")
-    await expect(page.get_by_alt_text("On Air stage output")).to_be_visible()
+    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
 
 
 async def test_storage_denied(api, stage_page):
@@ -176,7 +194,7 @@ async def test_storage_denied(api, stage_page):
         content_type="image/jpeg", body=frame()))
     await open_control(api, page)
     await page.locator("#stage-toggle").click()
-    await expect(page.get_by_alt_text("On Air stage output")).to_be_visible()
+    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
     await page.locator("#stage-toggle").click()
     await expect(page.locator("#stage-panel")).to_be_hidden()
 
@@ -201,49 +219,58 @@ async def test_pages_and_scenes_focus_coexistence(api, stage_page, width, height
         content_type="image/jpeg", body=frame()))
     await open_control(api, page)
     await page.locator("#stage-toggle").click()
-    await expect(page.get_by_alt_text("On Air stage output")).to_be_visible()
+    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
     assert await page.locator("#stage-panel").evaluate(
         "p => getComputedStyle(p).position") == "static"
     box = await page.locator("#stage-frame").bounding_box()
     assert abs(box["width"] / box["height"] - 16 / 9) < 0.02
     assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    for name in ["Look", "Scenes", "Live"]:
+    for name in ["Look", "Overlays", "Audio", "Scenes", "Assets", "System", "Live"]:
         await page.get_by_role("button", name=name, exact=True).click()
         await expect(page.locator("#stage-toggle")).to_have_attribute("aria-expanded", "true")
-    await page.get_by_role("button", name="Scenes", exact=True).click()
-    await page.get_by_role("button", name="Edit", exact=True).click()
-    await expect(page.get_by_alt_text("Unsaved scene composite preview")).to_be_visible()
-    await page.get_by_role("button", name="Add text layer", exact=True).click()
-    await page.locator("#scene-preview-toggle").focus()
-    found_text = False
-    for _ in range(45):
-        await page.keyboard.press("Tab")
-        await page.wait_for_timeout(50)
-        bounds = await page.evaluate("""() => {
-          const e=document.activeElement, r=e.getBoundingClientRect();
-          const nav=document.querySelector('#nav').getBoundingClientRect();
-          const footer=document.querySelector('footer').getBoundingClientRect();
-          const preview=document.querySelector('#scene-preview');
-          const top=preview.classList.contains('is-sticky')
-            ? Math.max(nav.bottom, preview.getBoundingClientRect().bottom) : nav.bottom;
-          return {scene:!!e.closest('.scene-controls'), top:r.top, bottom:r.bottom,
-            clearTop:top, clearBottom:footer.top, label:e.getAttribute('aria-label')};
-        }""")
-        if bounds["scene"]:
-            assert bounds["top"] >= bounds["clearTop"] - 1
-            assert bounds["bottom"] <= bounds["clearBottom"] + 1
-        if bounds["label"] == "Text":
-            found_text = True
-            break
-    assert found_text
+    async def tab_overlaps():
+        await page.get_by_role("button", name="Scenes", exact=True).click()
+        await page.get_by_role("button", name="Edit", exact=True).click()
+        await expect(page.get_by_alt_text("Unsaved scene composite preview")).to_be_visible()
+        await page.get_by_role("button", name="Add text layer", exact=True).click()
+        await page.locator("#scene-preview-toggle").focus()
+        overlaps = []
+        for _ in range(45):
+            await page.keyboard.press("Tab")
+            await page.wait_for_timeout(50)
+            bounds = await page.evaluate("""() => {
+              const e=document.activeElement, r=e.getBoundingClientRect();
+              const nav=document.querySelector('#nav').getBoundingClientRect();
+              const footer=document.querySelector('footer').getBoundingClientRect();
+              const preview=document.querySelector('#scene-preview');
+              const top=preview.classList.contains('is-sticky')
+                ? Math.max(nav.bottom, preview.getBoundingClientRect().bottom) : nav.bottom;
+              return {scene:!!e.closest('.scene-controls'), top:r.top, bottom:r.bottom,
+                clearTop:top, clearBottom:footer.top, label:e.getAttribute('aria-label')};
+            }""")
+            if bounds["scene"]:
+                overlaps.append(max(0, bounds["clearTop"] - bounds["top"],
+                                    bounds["bottom"] - bounds["clearBottom"]))
+            if bounds["label"] == "Text":
+                return overlaps
+        pytest.fail("Tab did not reach the Text field")
+
+    open_overlaps = await tab_overlaps()
     await page.wait_for_timeout(700)
     before = len(requests)
     await page.wait_for_timeout(700)
-    assert len(requests) == before  # On Air scrolled away; Scenes stays active.
+    assert len(requests) == before  # Stage scrolled away; Scenes stays active.
     await page.evaluate("scrollTo(0, 0)")
-    await expect(page.get_by_alt_text("On Air stage output")).to_be_in_viewport()
+    await expect(page.get_by_alt_text("Stage output")).to_be_in_viewport()
     await page.wait_for_timeout(700)
     assert len(requests) > before
+    await page.locator("#stage-toggle").click()
+    await page.reload()
+    await page.get_by_text("● Connected", exact=True).wait_for()
+    closed_overlaps = await tab_overlaps()
+    # Main accepts partial Text overlap with native browser focus scrolling.
+    assert len(open_overlaps) == len(closed_overlaps)
+    assert all(opened <= closed + 1 for opened, closed in zip(open_overlaps, closed_overlaps))
 
 
 async def test_decode_serialization_and_hide_during_decode(api, stage_page):
@@ -278,5 +305,68 @@ async def test_decode_serialization_and_hide_during_decode(api, stage_page):
     await page.wait_for_timeout(700)
     assert len(requests) == 1
     await page.evaluate("releaseDecode()")
-    await expect(page.get_by_alt_text("On Air stage output")).to_be_visible()
+    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize("width,height", [(375, 667), (667, 375), (1280, 900)])
+@pytest.mark.parametrize("scenario", [
+    "test_tabbed_scene_controls_clear_sticky_preview",
+    "test_late_image_show_hide_and_resize_keep_focus",
+    "test_notice_does_not_clip_preview_controls",
+])
+async def test_scene_regressions_with_stage_open(api, stage_page, width, height, scenario):
+    import test_scene_sticky_preview as scenes
+
+    page = stage_page
+    await page.add_init_script("localStorage.setItem('stage-preview-shown', 'true')")
+    await page.route("**/api/stage/image/stage-mirror?*", lambda route: route.fulfill(
+        content_type="image/jpeg", body=frame()))
+    scene = dict(id="sticky", name="Sticky", mode="plasma", modes={},
+                 look=defaults()["settings"]["look"], layers=[])
+    assert (await api[0].post("/api/scenes", json=scene)).status == 201
+    await getattr(scenes, scenario)(api, page, width, height)
+    from playwright.async_api import expect
+
+    await expect(page.locator("#stage-toggle")).to_have_attribute("aria-expanded", "true")
+
+
+@pytest.mark.parametrize("stage_page", [False], indirect=True)
+async def test_real_route_stale_capture_and_recovery(api, stage_page):
+    from playwright.async_api import expect
+
+    page = stage_page
+    runtime = api[1].runtime
+    runtime.publish_image("stage-mirror", frame(), metadata={
+        "seq": 1, "captured_at": time.time() - 60,
+    })
+    requests = []
+    page.on("request", lambda req: requests.append(req.url)
+            if "/api/stage/image/stage-mirror?" in req.url else None)
+    await open_control(api, page)
+    await page.locator("#stage-toggle").click()
+    unavailable = page.locator("#stage-message")
+    await expect(unavailable).to_have_text("Stage preview unavailable on this device")
+    await expect(page.locator("#stage-image")).to_be_hidden()
+    # This is the real route: even the stale JPEG returns HTTP 200.
+    response = await api[0].get("/api/stage/image/stage-mirror")
+    assert response.status == 200
+    assert await response.read() == frame()
+    before = len(requests)
+    await page.wait_for_timeout(1200)
+    assert len(requests) == before
+    runtime.publish_image("stage-mirror", frame(), metadata={
+        "seq": 2, "captured_at": time.time(),
+    })
+    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
+    # Repeated successful responses cannot keep a stopped capture looking live.
+    await expect(unavailable).to_be_visible(timeout=8000)
+    await expect(page.locator("#stage-image")).to_be_hidden()
+    runtime.publish_image("stage-mirror", frame(), metadata={
+        "seq": 3, "captured_at": time.time(),
+    })
+    await expect(page.get_by_alt_text("Stage output")).to_be_visible()
+    await page.locator("#stage-toggle").click()
+    before = len(requests)
+    await page.wait_for_timeout(700)
+    assert len(requests) == before

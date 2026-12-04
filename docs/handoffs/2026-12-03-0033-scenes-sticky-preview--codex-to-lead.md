@@ -194,3 +194,41 @@ git diff --check
 (no output)
 ```
 - **Next:** The lead arranges an independent re-review. No deployment.
+
+## Fix round 7 — no JavaScript moves the page (Claude Opus)
+- **Review:** r7 on 040e42c (https://github.com/pepperhorn/visualz/pull/52#pullrequestreview-6181445305) found four problems in the JS scroll repair:
+  1. Page Down in Text set no veto.
+  2. Scroll anchoring was mistaken for a user scroll.
+  3. Background repair scrolled to an off-screen control that nothing covered.
+  4. Pointer focus moved Update scene before mouseup, which dropped the click.
+- **Human decision (2026-12-04):** Drop all JavaScript that moves the Scenes page. The browser's own focus behavior applies. Jumps and dropped clicks can't happen by design. The human accepts the cost: at some sizes a tabbed-to field may sit partly under the toolbar until the user scrolls.
+- **Removed:** `repairSceneFocus()`, the fresh-focus `scrollIntoView`, the user-scroll veto with its 1 s intent window, and the input, scroll and pointer listeners that fed them. Also removed: the per-focus `scrollMarginTop` writes and `scrollIntoView` from the merged #45/#48 code (`keepSceneFocusVisible`). The Scenes `focusin` handler now matches main's Look-page branch only.
+- **Kept:**
+  - The measured sticky room with hysteresis. Its layout key, ResizeObserver, `img.onload`, More toggle and inset refresh are unchanged.
+  - Show/Hide.
+  - Root `scroll-padding` from `--control-top`/`--control-bottom`, which measure nav, notice and footer.
+  - `scroll-margin-top: var(--scene-preview-clearance)` on Scene controls. The room measurement sets the variable to the preview height plus 12 px while sticky.
+- **Not touched:** two programmatic scrolls outside the Scene focus code. The shared preview picker restores the page position after its modal body lock (`window.scrollTo`) and scrolls its own option list. The Look page has its `.compact-look` reveal. All three are on main and outside this item. No Scenes test opens the picker.
+- **Why scroll-margin rather than preview scroll-padding:** I probed native Tab behavior in Chromium with the preview added to root `scroll-padding-top`. No Tab stop landed under the preview. But Shift+Tab into the preview's own elapsed field then jumped the page about 275 px. Chromium tests visibility against the padded area without scroll-margin, so a negative margin can't exempt the preview's fields. Using scroll-margin on controls never jumps. Its cost: across 66 Tab stops at 375×667 and 1280×900, one stop (Text) lands partly under the preview. At 667×501, Text lands partly under the footer. Both are within the cost the human accepted.
+- **Tests (29 cases):**
+  - The fixture records every page-code call to `scrollIntoView`, `scrollIntoViewIfNeeded`, `scrollTo`, `scrollBy`, `scroll`, and every `scrollTop`/`scrollLeft` write, through an init script that filters on stacks from the page origin. Teardown asserts the record is empty in every test.
+  - New: Page Down in a resized Text, then a late image, leaves `scrollY` unchanged (r7 1).
+  - New: press on Update scene 2 px above its bottom edge, 3 px above the footer, hold 160 ms, release. `scrollY` is unchanged through the press and the scene saves (r7 4).
+  - The late-image case now asserts unchanged `scrollY` and preview height, then that focus survives Show/Hide and viewport resize.
+  - The sweep asserts at most one sticky/static switch in each direction and keeps the hysteresis jitter, More and notice checks.
+  - Removed: the user-scroll veto cases, the r6 forward-Tab-to-Text case and the inner-scroll resize case. All three asserted programmatic repair.
+  - Kept: order, Show/Hide, request pausing, persistence, columns, the Tab-to-Update and notice placement checks (native focus passes them), the deliberate-scroll and resized-Text late-image cases, and the 501 px measured-room cases. For the measured-room cases, only the visibility checks after field resize were dropped.
+  - Native scroll anchoring still moves `scrollY` when content above the viewport changes size. Examples: the "Scene saved" notice (+72 px) and Show/Hide near the page bottom. That is browser behavior, so those tests don't assert `scrollY` there.
+- **Mutation:** The new test file against r6's `web/index.html` gives 3 failures (Page Down ×2, click) and 27 fixture errors for recorded page scrolls.
+- **Scope / orch-deslop:** Only web/index.html, tests/web/test_scene_sticky_preview.py and this return changed. The Scene focus diff against main is now limited to the room measurement and CSS variables.
+- **Full verification:** Passed after orch-deslop with software EGL, `DISPLAY=:99` and headless Chromium (Playwright 1.65.3), with test data in the worktree. Nothing skipped. The warning is pygame's existing pkg_resources deprecation.
+
+```text
+.venv/bin/ruff check .
+All checks passed!
+SDL_VIDEODRIVER=offscreen PYOPENGL_PLATFORM=egl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 .venv/bin/pytest -q -rs
+1092 passed, 1 warning in 654.81s (0:10:54)
+git diff --check
+(no output)
+```
+- **Next:** The lead arranges an independent re-review. No deployment.

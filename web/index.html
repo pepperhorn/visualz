@@ -976,13 +976,13 @@
           aria-expanded="false"
           aria-controls="stage-panel"
         >
-          Show On Air
+          Show stage
         </button>
       </div>
     </header>
-    <section id="stage-panel" aria-label="On Air" hidden>
+    <section id="stage-panel" aria-label="Stage" hidden>
       <div id="stage-frame">
-        <img id="stage-image" alt="On Air stage output" hidden />
+        <img id="stage-image" alt="Stage output" hidden />
         <p id="stage-message" role="status">Waiting for stage preview…</p>
       </div>
     </section>
@@ -1261,10 +1261,25 @@
           stageEpoch = 0,
           stageMissingSince = null,
           stageSlow = false,
-          stageSequence = 0;
+          stageSequence = 0,
+          stageCaptureSequence,
+          stageCaptureChanged = 0,
+          stageStale = false;
         try {
           stageShown = localStorage.getItem("stage-preview-shown") === "true";
         } catch {}
+        function stageFresh() {
+          const metadata = status.images?.["stage-mirror"],
+            now = performance.now();
+          if (!Number.isFinite(metadata?.seq) ||
+              !Number.isFinite(metadata?.captured_at)) return false;
+          if (metadata.seq !== stageCaptureSequence) {
+            stageCaptureSequence = metadata.seq;
+            stageCaptureChanged = now;
+          }
+          return Date.now() - metadata.captured_at * 1000 <= 5000 &&
+            now - stageCaptureChanged <= 5000;
+        }
         function stageMessage(message) {
           $("stage-message").textContent = message;
           $("stage-message").hidden = false;
@@ -1310,6 +1325,13 @@
               stageMessage(String(status.stage.mirror_error));
               return;
             }
+            if (!stageFresh()) {
+              stageStale = true;
+              stageSlow = true;
+              stageMessage("Stage preview unavailable on this device");
+              return;
+            }
+            stageStale = false;
             $("stage-image").src = url;
             $("stage-image").hidden = false;
             $("stage-message").hidden = true;
@@ -1341,7 +1363,7 @@
         function showStage() {
           $("stage-panel").hidden = !stageShown;
           $("stage-toggle").textContent = stageShown
-            ? "Hide On Air" : "Show On Air";
+            ? "Hide stage" : "Show stage";
           $("stage-toggle").setAttribute("aria-expanded", String(stageShown));
           suspendStage();
           stageMissingSince = null;
@@ -1962,6 +1984,15 @@
           const mirrorChanged =
             status.stage?.mirror_error !== value.stage?.mirror_error;
           status = value;
+          if (stageShown && stageURL && !stageFresh()) {
+            stageStale = true;
+            stageSlow = true;
+            stageMessage(value.stage?.mirror_error || "Stage preview unavailable on this device");
+          } else if (stageStale && stageFresh()) {
+            stageStale = false;
+            stageSlow = false;
+            scheduleStage();
+          }
           if (mirrorChanged) {
             suspendStage();
             stageSlow = !!value.stage?.mirror_error;
@@ -3256,71 +3287,6 @@
           },
           true,
         );
-        // Scene focus: a freshly focused control is scrolled clear of the nav,
-        // notice and footer (root scroll-padding) and the sticky preview
-        // (scroll-margin from --scene-preview-clearance). After that the page moves
-        // only to uncover the focused control, and never once the user has
-        // scrolled the page since focusing it.
-        let sceneFocusTarget = null,
-          sceneUserScrolled = false,
-          sceneScrollIntentUntil = 0,
-          sceneOwnScrollY = null;
-        function sceneScrollInput(event) {
-          if (event.type === "keydown") {
-            if (![
-              "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ",
-            ].includes(event.key) || event.target.closest(
-              "input, textarea, select, [contenteditable]" +
-                (event.key === " " ? ", button, a, summary" : ""),
-            )) return;
-          }
-          // Pointers scroll the page only from the root scrollbar or by autoscroll.
-          if (event.type === "pointerdown" &&
-              event.target !== document.documentElement && event.button !== 1)
-            return;
-          sceneScrollIntentUntil = event.type === "pointerdown"
-            ? Infinity : performance.now() + 1000;
-        }
-        for (const type of ["wheel", "touchmove", "keydown", "pointerdown"])
-          document.addEventListener(type, sceneScrollInput, {
-            capture: true, passive: true,
-          });
-        for (const type of ["pointerup", "pointercancel"])
-          window.addEventListener(type, () => {
-            if (sceneScrollIntentUntil === Infinity)
-              sceneScrollIntentUntil = performance.now() + 1000;
-          }, { capture: true, passive: true });
-        // Not capturing: scroll events from inner scrollers (Text) don't bubble here.
-        document.addEventListener("scroll", () => {
-          if (sceneOwnScrollY !== null && Math.abs(scrollY - sceneOwnScrollY) < 1)
-            return;
-          sceneOwnScrollY = null;
-          if (performance.now() < sceneScrollIntentUntil) sceneUserScrolled = true;
-        }, { passive: true });
-        function revealSceneFocus(node) {
-          node.scrollIntoView({ block: "nearest", behavior: "instant" });
-          sceneOwnScrollY = scrollY;
-        }
-        function sceneFocusCovered(node) {
-          const rect = node.getBoundingClientRect(),
-            nav = $("nav"),
-            notice = $("notice"),
-            preview = $("scene-preview");
-          let top = nav.getBoundingClientRect().top + nav.scrollHeight;
-          if (!notice.hidden)
-            top = Math.max(top, notice.getBoundingClientRect().bottom);
-          if (preview.classList.contains("is-sticky") && !preview.contains(node))
-            top = Math.max(top, preview.getBoundingClientRect().bottom);
-          return rect.top < top ||
-            rect.bottom > document.querySelector("footer").getBoundingClientRect().top;
-        }
-        // Layout changes (image, preview size, Show/Hide, field or viewport resize).
-        function repairSceneFocus() {
-          const focused = document.activeElement;
-          if (focused === sceneFocusTarget && !sceneUserScrolled &&
-              sceneFocusCovered(focused))
-            revealSceneFocus(focused);
-        }
         let observedScenePreview = null,
           sceneLayoutKey = "",
           sceneLayoutPending = false;
@@ -3356,7 +3322,6 @@
             "--scene-preview-clearance",
             sticky ? `${height + 12}px` : "0px",
           );
-          repairSceneFocus();
         }
         function scheduleScenePreviewRoom() {
           if (sceneLayoutPending) return;
@@ -3367,21 +3332,8 @@
           });
         }
         const scenePreviewResize = new ResizeObserver(scheduleScenePreviewRoom);
-        window.addEventListener("resize", () => {
-          // Scroll anchoring after a resize is not the user's earlier input.
-          sceneScrollIntentUntil = 0;
-          scheduleScenePreviewRoom();
-        });
+        window.addEventListener("resize", scheduleScenePreviewRoom);
         $("main").addEventListener("focusin", (event) => {
-          if (event.target.closest(".scene-controls, #scene-preview")) {
-            sceneFocusTarget = event.target;
-            sceneUserScrolled = false;
-            sceneScrollIntentUntil = 0;
-            requestAnimationFrame(() => {
-              if (event.target === document.activeElement && !sceneUserScrolled)
-                revealSceneFocus(event.target);
-            });
-          }
           if (event.target.closest(".compact-look"))
             requestAnimationFrame(() => {
               if (event.target === document.activeElement)

@@ -5,7 +5,7 @@
 - **Ledger:** 0034 · **Spec:** — (suggestion S26, accepted: "build the live s26") · **Plan:** — (T1 backend merged as #44; this is T2, the UI)
 - **Branch:** orch/0034-t2-stage-thumbnail · **Worktree:** created by T3
 - **PR:** <url once opened>
-- **Base commit:** main after #48 (0033 follow-up) merges
+- **Base commit:** main after #52 (0033 final) merged
 - **Port (if running a server):** 5542
 - **Status:** open
 
@@ -51,6 +51,7 @@ The operator can see what the projector shows from their phone. The control page
 ```
 
 ## Known gotchas / decisions already made
+- **0033 outcome (human decision, #52):** no JavaScript on the control page may scroll the page programmatically: no `scrollIntoView`, `scrollTo`, `scrollBy` or `scrollTop` writes. Focus visibility relies on CSS `scroll-padding` and `scroll-margin` from measured heights, kept up to date by a ResizeObserver. If the open thumbnail panel changes the header area's height, feed that into the same measured variables and keep the same no-programmatic-scroll rule. The Scenes tests in `tests/web/test_scene_sticky_preview.py` record programmatic scrolls and must keep passing with the panel open.
 - Lead decision: the panel is not sticky. Two sticky regions on a landscape phone left no room for controls in 0033's reviews.
 - /tmp on the build host has a small quota, so keep scratch files in your worktree.
 - GBrain: `projects/visualz-https-control-0030`. The page may be served over HTTPS on 443 as well as HTTP on 3502, so use relative URLs only.
@@ -60,14 +61,15 @@ None.
 
 ---
 ## Receiver ack
-I will add the approved non-sticky, collapsed-by-default On Air panel using the
-existing stage-mirror endpoint. Polling will serialize fetch/decode, stop when
-hidden or disconnected, retry initial 404s and back off on unavailable/error.
-I will preserve Scenes code from exact #52 head 040e42c, test coexistence and
-keyboard clearance, and change only owned HTML, new tests and task handoffs.
-Current main has no runtime dependency differences; #52 remains open, so the PR is stacked.
-GBrain read: Visualz Scene Builder release; Visualz phone layout release.
-No open questions.
+Adopted existing PR #53 on lead instruction, using local branch t2-adopt to
+preserve checkout isolation. I will merge origin/main, retain its final Scenes
+code and native focus behavior, and verify Stage polling and Scenes coexistence.
+The lead confirmed Text overlap accepted in #52 must be compared open versus
+closed, rather than repaired. Picker/compact-Look scrolling remains out of scope.
+I will fix the review's stale-JPEG finding using capture sequence/timestamp
+metadata and a real-route regression. Only the assigned HTML, thumbnail tests
+and task handoffs change relative to main. GBrain pages read: Visualz preview
+picker for styled choices; Visualz stage engine merged.
 
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)

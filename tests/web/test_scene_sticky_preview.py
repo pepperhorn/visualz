@@ -9,6 +9,37 @@ from PIL import Image
 from visualz.schema import defaults
 
 
+# Record scroll calls whose stack includes page code; test evaluations are anonymous.
+RECORD_PAGE_SCROLLS = """(() => {
+    window.__pageScrolls = [];
+    const record = (name) => {
+        const stack = new Error().stack;
+        if (stack.includes(location.origin)) window.__pageScrolls.push(`${name}\n${stack}`);
+    };
+    const wrap = (target, name) => {
+        const original = target[name];
+        target[name] = function (...args) {
+            record(name);
+            return original.apply(this, args);
+        };
+    };
+    for (const name of ["scrollIntoView", "scrollIntoViewIfNeeded", "scrollTo", "scrollBy", "scroll"])
+        wrap(Element.prototype, name);
+    for (const name of ["scrollTo", "scrollBy", "scroll"]) wrap(window, name);
+    for (const name of ["scrollTop", "scrollLeft"]) {
+        const property = Object.getOwnPropertyDescriptor(Element.prototype, name);
+        Object.defineProperty(Element.prototype, name, {
+            ...property,
+            set(value) {
+                record(name);
+                property.set.call(this, value);
+            },
+        });
+    }
+})()"""
+FRAMES = "() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))"
+
+
 @pytest.fixture
 async def preview_page(api, request):
     playwright = pytest.importorskip("playwright.async_api")
@@ -18,10 +49,13 @@ async def preview_page(api, request):
     async with playwright.async_playwright() as p:
         browser = await p.chromium.launch(ignore_default_args=getattr(request, "param", []))
         page = await browser.new_page()
+        await page.add_init_script(RECORD_PAGE_SCROLLS)
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         yield page
         assert not errors
+        # The Scenes page leaves every scroll to the browser and the user.
+        assert await page.evaluate("window.__pageScrolls") == []
         await browser.close()
 
 
@@ -235,7 +269,7 @@ async def assert_scene_focus_visible(page):
 
 
 @pytest.mark.parametrize("width,height", [(375, 667), (1280, 900), (667, 375)])
-async def test_late_preview_and_resize_preserve_focused_control(api, preview_page, width, height):
+async def test_late_image_show_hide_and_resize_keep_focus(api, preview_page, width, height):
     from playwright.async_api import expect
 
     page = preview_page
@@ -256,25 +290,26 @@ async def test_late_preview_and_resize_preserve_focused_control(api, preview_pag
     await expect(update).to_be_focused()
     await assert_scene_focus_visible(page)
     before = await page.locator("#scene-preview").bounding_box()
+    scroll = await page.evaluate("scrollY")
     release.set()
     image = c.get_by_alt_text("Unsaved scene composite preview")
     await expect(image).to_be_visible()
     await image.evaluate("img => img.decode()")
+    await page.evaluate(FRAMES)
+    # The reserved frame keeps the first image from moving anything.
+    assert await page.evaluate("scrollY") == scroll
     await assert_scene_focus_visible(page)
     after = await page.locator("#scene-preview").bounding_box()
     assert abs(before["height"] - after["height"]) < 1
-    await expect(update).to_be_focused()
-    # Keep focus in the draft while its sticky obstruction changes size.
     toggle = page.locator("#scene-preview-toggle")
     for _ in range(2):
         await toggle.evaluate("button => button.click()")
+        await page.evaluate(FRAMES)
         await expect(update).to_be_focused()
-        await assert_scene_focus_visible(page)
     for viewport in ({"width": 667, "height": 375}, {"width": width, "height": height}):
         await page.set_viewport_size(viewport)
+        await page.evaluate(FRAMES)
         await expect(update).to_be_focused()
-        await assert_scene_focus_visible(page)
-
 
 
 @pytest.mark.parametrize("width,height", [(600, 375), (667, 375), (568, 320), (375, 667), (1280, 900)])
@@ -359,7 +394,6 @@ async def test_late_image_does_not_undo_deliberate_scroll(api, preview_page, wid
     await expect(update).to_be_focused()
 
 
-
 async def text_layer_for_room_test(api, page):
     from playwright.async_api import expect
 
@@ -380,7 +414,6 @@ async def tab_to_scene_text(page, c):
     await page.keyboard.press("Shift+Tab")
     await page.keyboard.press("Tab")
     await expect(text).to_be_focused()
-    await assert_scene_focus_visible(page)
     return text
 
 
@@ -397,10 +430,12 @@ async def test_measured_room_above_old_cutoff(api, preview_page, width):
     await expect(c.get_by_role("button", name="Update scene", exact=True)).to_be_focused()
     await assert_scene_focus_visible(page)
     await tab_to_scene_text(page, c)
-    assert await page.locator("#scene-preview").evaluate("e => getComputedStyle(e).position") == "static"
-    # A native textarea resize also changes the room needed by the tallest control.
+    preview = page.locator("#scene-preview")
+    assert await preview.evaluate("e => getComputedStyle(e).position") == "static"
+    # A taller Text field needs even more room, so the preview stays in normal flow.
     await c.get_by_label("Text", exact=True).evaluate("node => { node.style.height = '150px'; }")
-    await assert_scene_focus_visible(page)
+    await page.evaluate(FRAMES)
+    assert await preview.evaluate("e => getComputedStyle(e).position") == "static"
 
 
 @pytest.mark.parametrize("width", [320, 1280])
@@ -412,33 +447,32 @@ async def test_room_height_sweep_and_hysteresis(api, preview_page, width):
     c = await text_layer_for_room_test(api, page)
     text = await tab_to_scene_text(page, c)
     preview = page.locator("#scene-preview")
-    for height in [*range(480, 561), *range(559, 479, -1)]:
+
+    async def position(height):
         await page.set_viewport_size({"width": width, "height": height})
+        await page.evaluate(FRAMES)
+        return await preview.evaluate("e => getComputedStyle(e).position")
+
+    for heights in (range(480, 561), range(560, 479, -1)):
+        modes = [await position(height) for height in heights]
+        # One switch at most in each direction: no flicker while sweeping.
+        assert sum(a != b for a, b in zip(modes, modes[1:])) <= 1, modes
         await expect(text).to_be_focused()
-        await assert_scene_focus_visible(page)
-    await page.set_viewport_size({"width": width, "height": 900})
-    await assert_scene_focus_visible(page)
-    assert await preview.evaluate("e => getComputedStyle(e).position") == "sticky"
+    assert await position(900) == "sticky"
     # Find the measured exit threshold, then jitter inside its hysteresis band.
     for height in range(896, 399, -4):
-        await page.set_viewport_size({"width": width, "height": height})
-        await assert_scene_focus_visible(page)
-        if await preview.evaluate("e => getComputedStyle(e).position") == "static":
+        if await position(height) == "static":
             break
     else:
         pytest.fail("preview did not switch to normal flow as space ran out")
     for delta in (2, -2, 1, -1, 2, 0):
-        await page.set_viewport_size({"width": width, "height": height + delta})
-        await assert_scene_focus_visible(page)
-        assert await preview.evaluate("e => getComputedStyle(e).position") == "static"
-    await page.set_viewport_size({"width": width, "height": 900})
-    await assert_scene_focus_visible(page)
-    assert await preview.evaluate("e => getComputedStyle(e).position") == "sticky"
+        assert await position(height + delta) == "static"
+    assert await position(900) == "sticky"
     if width == 320:
-        await page.set_viewport_size({"width": width, "height": height - 8})
+        await position(height - 8)
         for opened in (False, True, False):
             await page.locator("#more").evaluate("(node, opened) => { node.open = opened; }", opened)
-            await assert_scene_focus_visible(page)
+            await page.evaluate(FRAMES)
             expected = "static" if opened else "sticky"
             assert await preview.evaluate("e => getComputedStyle(e).position") == expected, await page.evaluate("""() => ({
                 height: innerHeight, nav: document.querySelector('#nav').scrollHeight,
@@ -448,10 +482,8 @@ async def test_room_height_sweep_and_hysteresis(api, preview_page, width):
             })""")
         await c.get_by_role("button", name="Update scene", exact=True).click()
         await expect(page.locator("#notice")).to_have_text("Scene saved")
-        await text.focus()
-        await assert_scene_focus_visible(page)
         await expect(page.locator("#notice")).to_be_hidden(timeout=6000)
-        await assert_scene_focus_visible(page)
+        await page.evaluate(FRAMES)
         assert await preview.evaluate("e => getComputedStyle(e).position") == "sticky"
 
 
@@ -512,142 +544,50 @@ async def resize_scene_text(page, c):
     return text
 
 
-@pytest.mark.parametrize("source,preview_page", [
-    ("wheel", []), ("keyboard", []), ("touch", []),
-    ("scrollbar", ["--hide-scrollbars"]), ("programmatic", []),
-], indirect=["preview_page"], ids=["wheel", "keyboard", "touch", "scrollbar", "programmatic"])
-async def test_user_scroll_vetoes_actual_preview_overlap(api, preview_page, source):
+@pytest.mark.parametrize("width,height", [(375, 667), (1280, 900)])
+async def test_page_down_in_text_then_late_image_keeps_scroll(api, preview_page, width, height):
     from playwright.async_api import expect
 
     page = preview_page
-    c, release = await held_resizable_scene(api, page, 1280, 900)
-    if source == "scrollbar":
-        await page.add_style_tag(content="html::-webkit-scrollbar { width: 16px; }")
-    await resize_scene_text(page, c)
-    update = c.get_by_role("button", name="Update scene", exact=True)
-    # Start with Update under the preview so focusing it lands at the preview edge.
-    await update.evaluate("""node => scrollBy(0, node.getBoundingClientRect().top -
-        document.querySelector('#scene-preview').getBoundingClientRect().top)""")
-    await update.focus()
-    await assert_scene_focus_visible(page)
+    c, release = await held_resizable_scene(api, page, width, height)
+    text = await resize_scene_text(page, c)
     start = await page.evaluate("scrollY")
-    footer = await page.locator("footer").bounding_box()
-    await page.mouse.move(1260, footer["y"] - 30)
-    if source == "wheel":
-        await page.mouse.wheel(0, 40)
-    elif source == "keyboard":
-        await page.keyboard.press("ArrowDown")
-    elif source == "touch":
-        session = await page.context.new_cdp_session(page)
-        await session.send("Emulation.setTouchEmulationEnabled", {"enabled": True})
-        y = footer["y"] - 30
-        await session.send("Input.dispatchTouchEvent", {
-            "type": "touchStart", "touchPoints": [{"x": 20, "y": y, "id": 1}],
-        })
-        for step in range(1, 11):
-            await session.send("Input.dispatchTouchEvent", {
-                "type": "touchMove", "touchPoints": [{"x": 20, "y": y - step * 10, "id": 1}],
-            })
-            await page.wait_for_timeout(10)
-        await page.wait_for_timeout(100)
-        await session.send("Input.dispatchTouchEvent", {
-            "type": "touchMove", "touchPoints": [{"x": 20, "y": y - 100, "id": 1}],
-        })
-        await session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
-    elif source == "scrollbar":
-        geometry = await page.evaluate("""() => ({
-            width: innerWidth, client: document.documentElement.clientWidth,
-            thumb: innerHeight * innerHeight / document.documentElement.scrollHeight,
-            top: scrollY * innerHeight / document.documentElement.scrollHeight,
-            delta: 40 * innerHeight / document.documentElement.scrollHeight
-        })""")
-        assert geometry["width"] > geometry["client"]
-        y = geometry["top"] + geometry["thumb"] / 2
-        await page.mouse.move(1272, y)
-        await page.mouse.down()
-        await page.mouse.move(1272, y + geometry["delta"], steps=5)
-        await page.mouse.up()
-    else:
-        await page.evaluate("scrollBy(0, 40)")
-    await page.wait_for_function("start => scrollY > start + 20", arg=start, timeout=3000)
-    await page.wait_for_timeout(250)
+    await page.keyboard.press("PageDown")
+    await page.wait_for_function("start => scrollY > start", arg=start, timeout=3000)
+    await page.wait_for_timeout(150)
     before = await page.evaluate("scrollY")
-    await expect(update).to_be_focused()
-    covered = await update.evaluate("""node => {
-        const rect = node.getBoundingClientRect();
-        const preview = document.querySelector('#scene-preview').getBoundingClientRect();
-        return rect.top < preview.bottom && rect.bottom > preview.top;
-    }""")
-    assert covered
     release.set()
     image = c.get_by_alt_text("Unsaved scene composite preview")
     await expect(image).to_be_visible()
     await image.evaluate("node => node.decode()")
     await page.wait_for_timeout(150)
-    await expect(update).to_be_focused()
-    # A one-pixel viewport change rechecks overlap without moving the layout.
-    await page.set_viewport_size({"width": 1279, "height": 900})
-    await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))")
-    if source == "programmatic":
-        await assert_scene_focus_visible(page)
-        assert await page.evaluate("scrollY") < before - 20
-    else:
-        assert abs(await page.evaluate("scrollY") - before) < 1
+    await expect(text).to_be_focused()
+    assert await page.evaluate("scrollY") == before
 
 
-async def scene_with_text(api, page, width, height):
+async def test_click_on_update_near_footer_saves(api, preview_page):
     from playwright.async_api import expect
 
-    assert (await api[0].post("/api/scenes/sticky/layers/from-template",
-                            json={"template_id": "title-card"})).status == 200
-    await page.set_viewport_size({"width": width, "height": height})
+    page = preview_page
+    await page.set_viewport_size({"width": 1280, "height": 900})
     await page.route("**/api/scenes/*/preview?*", lambda route: route.fulfill(
         content_type="image/png", body=preview_png()))
     c = await edit_scene(api, page)
     await expect(c.get_by_alt_text("Unsaved scene composite preview")).to_be_visible()
-    return c
-
-
-@pytest.mark.parametrize("width,height,shown", [
-    (375, 667, True), (375, 667, False), (667, 501, True), (667, 501, False),
-])
-async def test_forward_tab_to_text_clears_footer(api, preview_page, width, height, shown):
-    from playwright.async_api import expect
-
-    page = preview_page
-    c = await scene_with_text(api, page, width, height)
-    toggle = page.locator("#scene-preview-toggle")
-    if shown:
-        await c.get_by_role("button", name="Refresh scene preview", exact=True).focus()
-    else:
-        await toggle.click()
-        await expect(page.locator("#scene-preview-body")).to_be_hidden()
-        await toggle.focus()
-    text = c.get_by_label("Text", exact=True)
-    for _ in range(80):
-        await page.keyboard.press("Tab")
-        await assert_scene_focus_visible(page)
-        if await text.evaluate("node => node === document.activeElement"):
-            break
-    else:
-        pytest.fail("Tab never reached the Text field")
-
-
-async def test_text_inner_scroll_keeps_resize_correction(api, preview_page):
-    page = preview_page
-    c = await scene_with_text(api, page, 1280, 900)
-    text = c.get_by_label("Text", exact=True)
-    await text.fill("\n".join(f"Line {n}" for n in range(30)))
-    await tab_to_scene_text(page, c)
-    start = await page.evaluate("scrollY")
-    rect = await text.bounding_box()
-    await page.mouse.move(rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2)
-    await page.mouse.wheel(0, 60)
-    await text.evaluate("""node => new Promise(resolve => {
-        const check = () => node.scrollTop >= 60 ? resolve() : requestAnimationFrame(check);
-        check();
-    })""")
-    assert abs(await page.evaluate("scrollY") - start) < 1
-    await page.set_viewport_size({"width": 1280, "height": 660})
-    await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))")
-    await assert_scene_focus_visible(page)
+    update = c.get_by_role("button", name="Update scene", exact=True)
+    # Leave Update fully visible, 3 px above the footer.
+    await update.evaluate("""node => scrollBy(0, node.getBoundingClientRect().bottom -
+        document.querySelector('footer').getBoundingClientRect().top + 3)""")
+    await page.evaluate(FRAMES)
+    box = await update.bounding_box()
+    footer = await page.locator("footer").bounding_box()
+    assert 0 < footer["y"] - (box["y"] + box["height"]) < 6
+    scroll = await page.evaluate("scrollY")
+    await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] - 2)
+    await page.mouse.down()
+    await page.wait_for_timeout(160)
+    assert await page.evaluate("scrollY") == scroll
+    await page.mouse.up()
+    assert await page.evaluate("scrollY") == scroll
+    # The press stayed on the button, so the click saved the scene.
+    await expect(page.locator("#notice")).to_have_text("Scene saved")
