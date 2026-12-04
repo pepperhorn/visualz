@@ -18,21 +18,21 @@ Keep live capture available when the camera microphone cannot open, and recover 
 - GBrain read: `projects/visualz-camera-api-0027-t3` (status nesting and capture lifecycle). No GBrain writes.
 
 ## Scope
-- **In / files owned:** `visualz/capture/__init__.py`, new `tests/capture/test_capture_microphone.py`, own 0041 handoffs.
-- **Out:** audio Analyser, API/UI, deployment, other work items, dependencies.
+- **In / files owned:** `visualz/capture/__init__.py`, `visualz/camera/service.py` (ownership extended by human and lead in fix round 1), new `tests/capture/test_capture_microphone.py`, own 0041 handoffs.
+- **Out:** audio Analyser, UI, deployment, other work items, dependencies.
 - Existing capture tests were not modified.
 
 ## Acceptance criteria
 - Busy or otherwise failing ALSA input falls back to video-only within one restart and publishes the stderr reason.
 - Free input keeps the existing audio command and reports active after media arrives; disabled input remains disabled.
 - A still-busy retry falls back once and sets another 60-second cooldown.
-- Recovery waits for recording/finalization and reserved pre-roll setup. An incoming Start cannot reserve a retired generation.
+- Recovery waits for queued/pending starts, recording/finalization and reserved pre-roll setup. A start arriving during retry waits for the new capture owner.
 - Subprocess cleanup and stderr operations remain outside the state lock; process poll behavior is unchanged.
 
 ## Verify with
 ```bash
 python3.11 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-.venv/bin/ruff check . && .venv/bin/pytest --basetemp=.venv/test-tmp
+.venv/bin/ruff check . && .venv/bin/pytest --basetemp=.venv/fix-full
 ```
 
 ## Open questions
@@ -41,20 +41,25 @@ None.
 ## Return
 - **Outcome:** done.
 - **PR:** https://github.com/pepperhorn/visualz/pull/58 (draft).
-- **Commits:** fea7b9e (ack), fa816c5 (implementation, tests, return); this commit records the PR URL.
+- **Commits:** fea7b9e (ack), fa816c5 (implementation, tests, return); 87e0f82 (PR URL); this fix-round commit adds inbox intent protection and independent decoder fallback.
 - **What changed:** capture detects ALSA errors from the bounded stderr tail, omits ALSA input and audio mapping on fallback, exposes `microphone: {state, reason}`, and retries while idle.
 - **Verification output:**
   ```text
   All checks passed!
-  ================= 937 passed, 317 skipped in 232.79s (0:03:52) =================
+  ================= 944 passed, 317 skipped in 230.03s (0:03:50) =================
   ```
-  Both full runs passed (first: 937 passed, 317 skipped in 237.09s). All 10 new microphone tests passed. Skips are the suite's existing optional environment/browser tests.
-- **orch-deslop:** reviewed code, tests, return prose, and PR prose. No unnecessary comments or defensive code needed removal. Final verification above includes the microphone status lifecycle correction.
+  Both fix-round full runs passed (first: 944 passed, 317 skipped in 232.09s). All 17 microphone tests passed. Focused microphone and camera lifecycle verification: 32 passed in 23.62s. Skips are the suite's existing optional environment/browser tests.
+- **orch-deslop:** reviewed code, tests, return prose, and PR prose. No unnecessary comments or defensive code needed removal. Fix-round verification above passed after the cleanup review; no code cleanup was needed.
 - **Decisions made:**
   - Detect errors from the actual capture subprocess instead of opening the microphone a second time or consulting the Analyser. Recognize ALSA error lines and explicit microphone-input open errors; unrelated camera failures retain audio on restart.
   - Retry 60 seconds after a microphone failure, or at a natural restart once that cooldown has elapsed. Failed retries return to video-only. An idle retry briefly interrupts preview and rebuilds the pre-roll buffer.
-  - Check for no reservation and no unfinished recording under `Service._lock`, and retire the owner in that same critical section. Process termination, joins, and restart happen outside the lock. Starts arriving after retirement fail as offline and cannot attach to the discarded pre-roll.
+  - Check for no reservation and no unfinished recording under `Service._lock`, and retire the owner in that same critical section. Process termination, joins, and restart happen outside the lock.
+  - Queued manual, linked, and resynced-open starts hold a memory-only capture intent from inbox receipt through application, including rejection. Direct capture starts hold the same intent through setup.
+  - Starts arriving after retirement wait outside all locks for the new stream (up to 10 seconds, then report failure if capture has not recovered), and use its pre-roll or pending-keyframe path. Shutdown wakes waiters.
+  - Decide ALSA and decoder fallback independently. Preserve VAAPI after confirmed microphone errors and deliberate mic retries; keep software fallback for unrelated capture/decoder failures. Fake-ffmpeg regressions cover both working and failing VAAPI, independent of videopc hardware availability.
   - Report `active` only after receiving media, `unavailable` with the last microphone failure reason during fallback, `starting` during an audio attempt, `offline` when an attempted/active input loses its capture owner, and `disabled` when no microphone is configured. Successful audio capture clears the reason.
+- **Fix round 1:** [review r1](https://github.com/pepperhorn/visualz/pull/58#pullrequestreview-6186593250) found an inbox-to-reservation gap and unconditional decoder fallback. Added receipt-to-application start intents without changing inbox ordering. Added a retry-completion event so late starts wait for media instead of failing offline. Microphone-only failure and deliberate retry preserve the decoder selection; actual capture failures retain software fallback.
+- **Fix round 1 verification:** Ruff and both full pytest runs passed; orch-deslop completed. No live deployment or hardware check performed.
 - **Out-of-scope issues found:** none.
 - **Follow-ups:** lead must restore the configured camera microphone on videopc and check both hardware states after merge, as specified in the dispatch.
 - **For GBrain (lead to promote):** camera audio is optional per capture generation; the audio Analyser remains independent. Retrying audio must preserve recording reservations as well as active recordings.
