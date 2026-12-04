@@ -2,6 +2,10 @@
 
 import queue
 import threading
+import time
+from collections import deque
+from datetime import datetime
+from uuid import uuid4
 
 import numpy as np
 
@@ -39,6 +43,12 @@ class Recorder:
         self.capture_error = None
         self.failure_revision = 0
         self.take_id = None
+        self.take_start_at = None
+        self.take_timestamp = None
+        self.take_session = uuid4().hex
+        self.take_events = deque(maxlen=64)
+        self.take_sequence = 0
+        self._event_active = False
         self.channels = list(range(1, source.channels + 1))
         self.depth, self.frames, self.written, self.dropouts = 24, 0, 0, 0
         self.meters = [dict(peak=0.0, clip=False) for _ in self.channels]
@@ -59,6 +69,10 @@ class Recorder:
                 error=self.error,
                 take=self.take,
                 take_id=self.take_id,
+                take_start_at=self.take_start_at,
+                take_timestamp=self.take_timestamp,
+                take_session=self.take_session,
+                take_events=[dict(event) for event in self.take_events],
                 rate=self.source.rate,
                 channel_count=self.source.channels,
                 channels=list(self.channels),
@@ -70,6 +84,16 @@ class Recorder:
                 dropouts=self.dropouts,
                 meters=[dict(channel=i + 1, **m) for i, m in enumerate(self.meters)],
             )
+
+    def _take_event_locked(self, action):
+        if action == "stop" and not self._event_active:
+            return
+        self._event_active = action == "start"
+        self.take_sequence += 1
+        self.take_events.append(dict(
+            sequence=self.take_sequence, action=action, take_id=self.take_id,
+            start_at=self.take_start_at, take_timestamp=self.take_timestamp,
+        ))
 
     def _request(self, kind, data):
         event = threading.Event()
@@ -108,7 +132,10 @@ class Recorder:
                     self.take, self.take_id = name, take_id
                     self.channels, self.depth = sorted(channels), bit_depth
                     self.frames = self.written = self.dropouts = 0
+                    self.take_start_at = time.monotonic()
+                    self.take_timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
                     self.error, self.state = None, "recording"
+                    self._take_event_locked("start")
             if failed:
                 self._request("stop", None)
                 raise ValueError(
@@ -143,6 +170,7 @@ class Recorder:
                 if self.state not in ("recording", "paused", "error"):
                     raise ValueError("Recorder has no take to stop")
                 self.state = "stopping"
+                self._take_event_locked("stop")
                 frames = self.frames if not self.error else None
             self._request("stop", frames)
             with self.lock:
@@ -163,6 +191,7 @@ class Recorder:
             if self.frames + missing + count - self.written > self.backlog_limit:
                 self.error, self.state = "USB drive too slow: audio backlog exceeded limit", "error"
                 self.failure_revision += 1
+                self._take_event_locked("stop")
                 self.abort_write.set()
                 self.queue.put(("abort", None, None, None))
                 return
@@ -187,12 +216,14 @@ class Recorder:
                 self.capture_error = str(error)
                 self.failure_revision += 1
                 self.error, self.state = str(error), "error"
+                self._take_event_locked("stop")
             self.queue.put(("capture_error", None, None, None))
 
     def _fail(self, error):
         with self.lock:
             self.failure_revision += 1
             self.error, self.state = str(error), "error"
+            self._take_event_locked("stop")
 
     def _write_loop(self):
         take, drive = None, None

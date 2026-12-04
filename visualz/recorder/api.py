@@ -63,6 +63,12 @@ def create_app(recorder):
 
     async def shutdown(app):
         nonlocal shutting_down
+        # Publish the final take-stop event before retiring the status transport.
+        await asyncio.to_thread(recorder.close)
+        await asyncio.gather(
+            *(socket.send_json({"type": "status", **recorder.status()})
+              for socket in list(sockets)), return_exceptions=True,
+        )
         shutting_down = True
         await asyncio.gather(
             *(socket.close(code=1001, message=b"Service stopping") for socket in list(sockets))

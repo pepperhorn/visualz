@@ -14,7 +14,7 @@ from visualz.camera import Worker
 from visualz.gl import Context
 from visualz.overlay import Overlay
 from visualz.render import Engine
-from visualz.server import DEFAULT_PORT, Server
+from visualz.server import DEFAULT_PORT, Server, CameraAPI
 from visualz.state import Store
 from visualz.schema.profiles import stage_size
 from visualz.media import register_commands
@@ -41,6 +41,13 @@ def main():
     parser.add_argument("--tls-port", type=int, default=443)
     parser.add_argument("--data-dir", default="data")
     parser.add_argument("--size", type=size_arg, default=None)
+    parser.add_argument("--live-camera", help="UVC device for live capture (otherwise stills only)")
+    parser.add_argument("--camera-format", choices=("h264", "mjpeg"), default="h264")
+    parser.add_argument("--camera-microphone", default="hw:CARD=Tiny,DEV=0",
+                        help="ALSA scratch mic; empty string disables it")
+    parser.add_argument("--recording-uuid", help="Pinned VZREC filesystem UUID")
+    parser.add_argument("--recorder-url", default="http://127.0.0.1:5212",
+                        help="Loopback recorder URL; take timing requires the same host")
     args = parser.parse_args()
     stopped = False
 
@@ -56,7 +63,17 @@ def main():
             cleanup.callback(store.close)
             runtime = store.runtime
             runtime.publish_status("stage", {"hardware_profile": None})
-            audio, camera = Analyser(store), Worker(store)
+            capture, camera_control = None, None
+            if args.live_camera:
+                from visualz.capture import Service
+
+                capture = Service(args.live_camera, input_format=args.camera_format,
+                                  microphone=args.camera_microphone or None,
+                                  expected_uuid=args.recording_uuid)
+                camera_control = CameraAPI(store, capture)
+                cleanup.callback(camera_control.close)
+                camera_control.start()
+            audio, camera = Analyser(store), Worker(store, capture_service=capture)
             for worker in (audio, camera):
                 cleanup.callback(worker.close)
                 worker.start()
@@ -129,7 +146,8 @@ def main():
                 ),
             )
             server = Server(store, args.port, tls_cert=args.tls_cert,
-                            tls_key=args.tls_key, tls_port=args.tls_port)
+                            tls_key=args.tls_key, tls_port=args.tls_port,
+                            camera_control=camera_control, recorder_url=args.recorder_url)
             cleanup.callback(server.close)
             server.start()
             print(f"Control: http://0.0.0.0:{args.port}/control", flush=True)

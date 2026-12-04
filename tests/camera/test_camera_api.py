@@ -1,0 +1,303 @@
+import errno
+import threading
+import time
+
+import pytest
+
+from visualz.server import CameraAPI
+from visualz.state import Store
+from test_ptz import FakeV4L2
+
+
+def wait_for(predicate, timeout=3):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+    raise AssertionError("camera worker timed out")
+
+
+class Capture:
+    device = "/dev/fake"
+
+    def __init__(self):
+        self.started, self.closed = False, False
+        self.recording = False
+        self.gate = None
+        self.calls = []
+        self.metadata = {}
+
+    def start(self):
+        self.started = True
+
+    def start_recording(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.gate:
+            self.gate.wait(3)
+        self.recording = True
+        return {}
+
+    def stop_recording(self):
+        self.recording = False
+
+    def status(self):
+        return dict(recording=self.recording, **self.metadata)
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def camera_api(tmp_path):
+    store, capture, fake = Store(tmp_path), Capture(), FakeV4L2()
+    control = fake.controller()
+    api = CameraAPI(store, capture, lambda device: control)
+    api.start()
+    wait_for(lambda: api.ptz is not None)
+    try:
+        yield api, store, capture, fake, control
+    finally:
+        if capture.gate:
+            capture.gate.set()
+        api.close()
+        store.close()
+
+
+def test_absolute_save_rename_recall_and_restart(camera_api):
+    api, store, capture, fake, control = camera_api
+    api.absolute(pan=999999, tilt=-999999, zoom=99)
+    wait_for(lambda: bool(control.status()["pending"]))
+    for _ in range(3):
+        fake.advance(control)
+    assert fake.values["pan_absolute"] == 468000
+    assert fake.values["tilt_absolute"] == -324000
+    api.save_position(2)
+    wait_for(lambda: store.get()["settings"]["camera"]["positions"][2]["pan"] == 468000)
+    api.rename_position(2, "Drummer")
+    wait_for(lambda: store.get()["settings"]["camera"]["positions"][2]["name"] == "Drummer")
+    api.absolute(pan=0, tilt=0, zoom=0)
+    wait_for(lambda: control.status()["pending"])
+    for _ in range(3):
+        fake.advance(control)
+    api.recall_position(2, duration=0.1)
+    wait_for(lambda: control.status()["moving"])
+    for _ in range(8):
+        fake.advance(control)
+    assert fake.values["pan_absolute"] == 468000
+    assert fake.values["zoom_absolute"] == 99
+    assert capture.started
+
+
+def test_deadman_survives_blocked_recording_and_refreshes(camera_api):
+    api, store, capture, fake, control = camera_api
+    capture.gate = threading.Event()
+    api.start_recording()
+    wait_for(lambda: capture.calls)
+    api.hold(pan=80)
+    wait_for(lambda: control.status()["pending"])
+    fake.advance(control)
+    assert fake.values["pan_speed"] == 80
+    for _ in range(3):
+        time.sleep(0.2)
+        api.hold(pan=80)
+        time.sleep(0.03)
+        fake.advance(control)
+        assert fake.values["pan_speed"] == 80
+    wait_for(lambda: fake.values["pan_speed"] == 0, timeout=1)
+    assert not capture.recording
+    api.hold(pan=80)
+    wait_for(lambda: control.status()["pending"])
+    fake.advance(control)
+    api.stop_motion()
+    wait_for(lambda: fake.values["pan_speed"] == 0)
+
+
+def test_stale_hold_never_moves_and_unplug_is_reported(camera_api):
+    api, store, capture, fake, control = camera_api
+    api.hold(pan=80, _received_at=time.monotonic() - 1)
+    wait_for(lambda: "expired" in (store.runtime.status().get("camera_control", {}).get("command_error") or ""))
+    fake.advance(control)
+    assert fake.values["pan_speed"] == 0
+    fake.device_error = errno.ENODEV
+    wait_for(lambda: store.runtime.status()["camera_control"].get("gone"))
+    assert store.runtime.status()["camera_control"]["ptz"] is False
+    assert api.threads[0].is_alive()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_non_ptz_and_missing_camera_are_clean_errors(tmp_path, missing):
+    store, capture = Store(tmp_path), Capture()
+    fake = FakeV4L2({"brightness": (0, 100, 1)})
+    control = fake.controller()
+
+    def factory(device):
+        if missing:
+            raise FileNotFoundError("camera missing")
+        return control
+
+    api = CameraAPI(store, capture, factory)
+    api.start()
+    try:
+        api.absolute(pan=100)
+        wait_for(lambda: store.runtime.status().get("camera_control", {}).get("command_error"))
+        assert store.runtime.status()["camera_control"]["ptz"] is False
+        assert api.threads[0].is_alive()
+        api.rename_position(0, "Spare")
+        wait_for(lambda: store.get()["settings"]["camera"]["positions"][0]["name"] == "Spare")
+    finally:
+        api.close()
+        control.close()
+        store.close()
+
+
+def test_deadman_survives_blocked_preset_persistence(camera_api, monkeypatch):
+    api, store, capture, fake, control = camera_api
+    api.hold(pan=60)
+    wait_for(lambda: control.status()["pending"])
+    fake.advance(control)
+    entered, release = threading.Event(), threading.Event()
+    transaction = store.transaction
+
+    def slow_transaction(change):
+        entered.set()
+        release.wait(3)
+        return transaction(change)
+
+    monkeypatch.setattr(store, "transaction", slow_transaction)
+    api.rename_position(0, "Slow disk")
+    assert entered.wait(1)
+    try:
+        wait_for(lambda: fake.values["pan_speed"] == 0, timeout=1)
+    finally:
+        release.set()
+
+
+def recorder_snapshot(events=(), *, state="idle", session="session"):
+    last = events[-1] if events else {}
+    return dict(take_session=session, take_events=list(events), state=state,
+                take_id=last.get("take_id"), take_start_at=last.get("start_at"),
+                take_timestamp=last.get("take_timestamp"))
+
+
+def event(sequence, action, take_id="take1"):
+    return dict(sequence=sequence, action=action, take_id=take_id,
+                start_at=time.monotonic() - 0.25, take_timestamp="2026-12-04_12-00-00")
+
+
+def test_short_take_events_reconnect_and_disabled_link(camera_api):
+    api, store, capture, fake, control = camera_api
+    start, stop = event(1, "start"), event(2, "stop")
+    stop["start_at"] = start["start_at"]
+    api._recorder_update(recorder_snapshot())
+    api._recorder_update(recorder_snapshot([start], state="recording"))
+    assert not capture.calls  # Disabled setting never starts video.
+    store.patch({"settings": {"camera": {"record_with_take": True}}})
+    api._recorder_update(recorder_snapshot([start], state="recording"))
+    assert capture.calls == [{k: start[k] for k in ("take_id", "start_at", "take_timestamp")}]
+    api._recorder_update(recorder_snapshot([start], state="recording"))
+    assert len(capture.calls) == 1  # Reconnect/status replay is idempotent.
+    api._recorder_update(recorder_snapshot([start, stop]))
+    assert not capture.recording
+    assert api.linked_take is None
+    # A whole short take between WS snapshots is still delivered in sequence.
+    start2, stop2 = event(3, "start", "short"), event(4, "stop", "short")
+    api._recorder_update(recorder_snapshot([start, stop, start2, stop2]))
+    assert capture.calls[-1]["take_id"] == "short"
+    assert not capture.recording
+
+
+def test_link_fallback_is_visible_and_disabling_stops_video(camera_api):
+    api, store, capture, fake, control = camera_api
+    store.patch({"settings": {"camera": {"record_with_take": True}}})
+    capture.metadata = dict(pending=False, preroll_fallback="start_before_buffer", take_offset_ms=-300)
+    api.recorder_status(recorder_snapshot([event(1, "start")], state="recording"))
+    wait_for(lambda: store.runtime.status().get("video", {}).get("coverage_error"))
+    assert store.runtime.status()["video"]["take_covered"] is False
+    assert store.runtime.status()["video"]["take_offset_ms"] == -300
+    store.patch({"settings": {"camera": {"record_with_take": False}}})
+    wait_for(lambda: api.linked_take is None)
+    assert not capture.recording
+
+
+async def test_http_and_ws_hold_deadlines_include_queue_delay(camera_api):
+    import asyncio
+    from aiohttp.test_utils import TestClient, TestServer
+    from visualz.server import create_app
+
+    api, store, capture, fake, control = camera_api
+    async with TestClient(TestServer(create_app(store))) as client:
+        for websocket in (False, True):
+            command = dict(target="camera", name="hold", args={"pan": 80})
+            if websocket:
+                ws = await client.ws_connect("/ws")
+                await ws.receive_json()
+                await ws.send_json({"type": "command", **command})
+                while (await ws.receive_json()).get("type") != "command":
+                    pass
+                await ws.close()
+            else:
+                response = await client.post("/api/stage/command", json=command)
+                assert response.status == 202
+            await asyncio.sleep(0.55)
+            store.runtime.drain_commands()
+            for _ in range(50):
+                error = store.runtime.status().get("camera_control", {}).get("command_error") or ""
+                if "expired" in error:
+                    break
+                await asyncio.sleep(0.01)
+            assert "expired" in error
+            fake.advance(control)
+            assert fake.values["pan_speed"] == 0
+
+
+def test_unplug_during_hold_does_not_kill_deadman(camera_api):
+    api, store, capture, fake, control = camera_api
+    api.hold(pan=60)
+    wait_for(lambda: control.status()["pending"])
+    fake.advance(control)
+    fake.device_error = errno.ENODEV
+    wait_for(lambda: control.status()["gone"])
+    time.sleep(0.6)
+    assert api.threads[2].is_alive()
+    assert store.runtime.status()["camera_control"]["ptz"] is False
+
+
+def test_lost_take_events_stop_linked_video_before_resync(camera_api):
+    api, store, capture, fake, control = camera_api
+    store.patch({"settings": {"camera": {"record_with_take": True}}})
+    api._recorder_update(recorder_snapshot([event(1, "start")], state="recording"))
+    assert capture.recording
+    with pytest.raises(ValueError, match="lost"):
+        api._recorder_update(recorder_snapshot([event(70, "stop")]))
+    assert not capture.recording
+    assert api.linked_take is None
+    api._recorder_update(recorder_snapshot([event(70, "stop")]))
+    assert api.session == "session"
+
+
+async def test_disconnected_websocket_hold_expires(camera_api):
+    import asyncio
+    from aiohttp.test_utils import TestClient, TestServer
+    from visualz.server import create_app
+
+    api, store, capture, fake, control = camera_api
+    async with TestClient(TestServer(create_app(store))) as client:
+        ws = await client.ws_connect("/ws")
+        await ws.receive_json()
+        await ws.send_json(dict(type="command", target="camera", name="hold", args={"pan": 70}))
+        while (await ws.receive_json()).get("type") != "command":
+            pass
+        store.runtime.drain_commands()
+        for _ in range(50):
+            if control.status()["pending"]:
+                break
+            await asyncio.sleep(0.01)
+        fake.advance(control)
+        assert fake.values["pan_speed"] == 70
+        await ws.close()
+        for _ in range(80):
+            if fake.values["pan_speed"] == 0:
+                break
+            await asyncio.sleep(0.01)
+        assert fake.values["pan_speed"] == 0
