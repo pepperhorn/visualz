@@ -654,7 +654,8 @@ class _Recording:
         return dict(
             recording=self.thread.is_alive() and not self.end.is_set(),
             pending=self.pending and not self.end.is_set(),
-            finalizing=self.end.is_set() and self.thread.is_alive(),
+            finalizing=self.end.is_set() and self.finished is None,
+            recording_finalized=self.finished is not None,
             video_packets=self.video_packets,
             first_video_frame_verified=self.first_video_frame_verified,
             first_frame_verification_error=self.first_frame_verification_error,
@@ -1139,7 +1140,7 @@ class Service:
                     if (recording is None or recording.end.is_set() or recording.error
                             or self._owner_error_locked(self._process) is not None
                             or (recording.last_relay_frame is not None
-                                and recording.last_relay_frame + 1 / self.fps >= stop_at)):
+                                and recording.last_relay_frame >= stop_at)):
                         break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or self._stop.wait(min(.02, remaining)):
@@ -1168,10 +1169,13 @@ class Service:
                 restarts=self._restarts,
                 recording=False,
                 error=self._error,
+                capture_error=self._error,
+                recording_error=None,
             )
             if recording:
                 capture_error = result["error"]
                 result.update(recording._status_locked())
+                result["recording_error"] = recording.error
                 result["error"] = result["error"] or capture_error
             return result
 

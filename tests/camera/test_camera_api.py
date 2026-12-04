@@ -268,8 +268,8 @@ def test_lost_take_events_stop_linked_video_before_resync(camera_api):
     store.patch({"settings": {"camera": {"record_with_take": True}}})
     api._recorder_update(recorder_snapshot([event(1, "start")], state="recording"))
     assert capture.recording
-    with pytest.raises(ValueError, match="lost"):
-        api._recorder_update(recorder_snapshot([event(70, "stop")]))
+    api._recorder_update(recorder_snapshot([event(70, "stop")]))
+    assert "lost" in store.runtime.status()["video"]["command_error"]
     assert not capture.recording
     assert api.linked_take is None
     api._recorder_update(recorder_snapshot([event(70, "stop")]))

@@ -62,3 +62,112 @@ def test_single_frame_file_only_covers_a_take_within_its_video_interval(tmp_path
         service.stop_recording()
         api.unsubscribe()
         store.close()
+
+
+def real_relay(tmp_path, frames):
+    from visualz.capture import cluster_blocks, cluster_slice
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not shutil.which("ffprobe"):
+        pytest.skip("real ffmpeg and ffprobe required")
+    source = tmp_path / "relay.mkv"
+    subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=s=32x32:r=30",
+                    "-frames:v", str(frames), "-c:v", "libx264", "-threads", "1", "-g", "1",
+                    "-f", "matroska", "-live", "1", str(source)], check=True)
+    service = Service(vaapi=False, microphone=None, expected_uuid="fake",
+                      drive_factory=lambda uuid: Drive(tmp_path))
+    owner = SimpleNamespace(exit_code=None)
+    owner.poll = lambda: owner.exit_code
+    pieces = []
+    for header, cluster in clusters(BytesIO(source.read_bytes())):
+        base, blocks = cluster_blocks(cluster)
+        for start, _, track, relative, _ in blocks:
+            if track == 1:
+                pieces.append(((base + relative) / 1000,
+                               cluster_slice(cluster, start, start + 1)))
+    first_at = time.monotonic() - 1
+    with service._lock:
+        service._process = owner
+        service._set_owner_state_locked(owner, "online", header=header)
+        service._relay_cluster_locked(pieces[0][1], first_at)
+    return service, owner, first_at, pieces
+
+
+def test_linked_stop_waits_for_delayed_covering_pts_outside_capture_lock(tmp_path):
+    import threading
+
+    service, owner, first_at, pieces = real_relay(tmp_path, 3)
+    assert [pts for pts, _ in pieces] == [0, .033, .067]
+    service.start_recording("delayed-tail", start_at=first_at + .001)
+    with service._lock:
+        service._relay_cluster_locked(pieces[1][1], first_at + .033)
+    waiting, release = threading.Event(), threading.Event()
+    original_wait = service._stop.wait
+
+    def gated_wait(seconds):
+        waiting.set()
+        assert release.wait(2)
+        return original_wait(seconds)
+
+    service._stop.wait = gated_wait
+    results = []
+    stopping = threading.Thread(target=lambda: results.append(
+        service.stop_recording(stop_at=first_at + .0662)))
+    stopping.start()
+    try:
+        # Old nominal-duration logic ended immediately and never reached this gate.
+        assert waiting.wait(1)
+        assert service._lock.acquire(blocking=False)
+        try:
+            assert not service._recording.end.is_set()
+            service._relay_cluster_locked(pieces[2][1], first_at + .067)
+        finally:
+            service._lock.release()
+        release.set()
+        stopping.join(5)
+        assert not stopping.is_alive()
+        assert results[0]["video_packets"] == 3
+        assert results[0]["video_end_monotonic"] >= first_at + .1 - .001
+        assert results[0]["recording_error"] is None
+    finally:
+        release.set()
+        stopping.join(5)
+        service._stop.wait = original_wait
+        service.stop_recording()
+
+
+@pytest.mark.parametrize("failure_at", ["during_recording", "after_finalization"])
+def test_verified_file_result_is_separate_from_later_device_health(tmp_path, failure_at):
+    from copy import deepcopy
+
+    service, owner, first_at, _ = real_relay(tmp_path, 1)
+    store = Store(tmp_path / "state")
+    store.patch({"settings": {"camera": {"record_with_take": True}}})
+    api = CameraAPI(store, service, clock=lambda: first_at - 1)
+    start = dict(sequence=1, action="start", take_id="stable", start_at=first_at + .005,
+                 stop_at=None, take_timestamp="2026-12-04_12-00-00")
+    stop = dict(start, sequence=2, action="stop", stop_at=first_at + .025)
+    try:
+        api._recorder_update(dict(take_session="session", state="idle", take_events=[start]))
+        if failure_at == "during_recording":
+            owner.exit_code = 1
+            service.status()  # Latch a real owner fault while the take is still open.
+        api._recorder_update(dict(take_session="session", state="idle", take_events=[start, stop]))
+        api._publish_video()
+        take = api.takes["session", "stable"]
+        saved = deepcopy(take.result)
+        assert saved["take_covered"] is (failure_at == "after_finalization")
+        assert bool(saved["recording_error"]) is (failure_at == "during_recording")
+        owner.exit_code = 1
+        for _ in range(3):
+            api._publish_video()
+            assert take.result == saved
+            status = store.runtime.status()["video"]
+            assert status["take_covered"] == saved["take_covered"]
+            assert status["recording_error"] == saved["recording_error"]
+            assert status["capture_error"] and not status["streaming"]
+            assert not status["preroll_available"]  # Live health is not frozen with the file.
+    finally:
+        service.stop_recording()
+        api.unsubscribe()
+        store.close()
