@@ -1,10 +1,9 @@
 from pathlib import Path
 import time
-from threading import Event, Thread, current_thread
+from threading import Event, Thread
 
 from visualz.camera.service import CameraAPI
 from visualz.state import Store
-import visualz.capture as capture_module
 
 import pytest
 
@@ -54,36 +53,70 @@ def start_busy(fixture):
     return service, busy, attempts
 
 
-def retry_now(service):
-    with service._lock:
-        service._microphone_retry_at = time.monotonic() - 1
+def restart_capture(service):
+    """A natural restart: the capture process dies, as on a camera or process failure."""
+    owner = service._process
+    owner.kill()
+    wait_for(lambda: service._process is not owner and service.status()["streaming"])
 
 
-def test_busy_microphone_falls_back_once_and_recovers(microphone_capture):
+def test_busy_microphone_keeps_video_online_without_restarts(microphone_capture):
+    service, _, attempts = start_busy(microphone_capture)
+    owner = service._process
+    time.sleep(1.5)
+    assert service._process is owner
+    assert service.status()["streaming"]
+    assert service.status()["restarts"] == 1
+    assert service.status()["microphone"]["state"] == "unavailable"
+    assert attempts.read_text().splitlines() == ["True", "False"]
+
+
+def test_freed_microphone_waits_for_a_natural_restart(microphone_capture):
     service, busy, attempts = start_busy(microphone_capture)
     owner = service._process
-    time.sleep(0.7)
-    assert service._process is owner
-    assert service.status()["restarts"] == 1
-    assert service._microphone_retry_at > time.monotonic() + 50
     busy.unlink()
-    retry_now(service)
+    time.sleep(1)
+    assert service._process is owner
+    assert service.status()["microphone"]["state"] == "unavailable"
+    restart_capture(service)
     wait_for(lambda: service.status()["microphone"]["state"] == "active")
     assert service.status()["microphone"]["reason"] is None
-    assert service._process is not owner
     assert attempts.read_text().splitlines() == ["True", "False", "True"]
 
 
-def test_still_busy_retry_returns_to_video_without_loop(microphone_capture):
+def test_natural_restart_with_busy_microphone_returns_to_video_once(microphone_capture):
     service, _, attempts = start_busy(microphone_capture)
-    retry_now(service)
-    wait_for(lambda: attempts.read_text().splitlines() == ["True", "False", "True", "False"])
+    restart_capture(service)
+    wait_for(lambda: len(attempts.read_text().splitlines()) == 4)
     wait_for(lambda: service.status()["streaming"])
     owner = service._process
-    time.sleep(0.7)
+    time.sleep(1)
     assert service._process is owner
     assert service.status()["microphone"]["state"] == "unavailable"
-    assert service._microphone_retry_at > time.monotonic() + 50
+    assert attempts.read_text().splitlines() == ["True", "False", "True", "False"]
+
+
+def test_service_restart_picks_up_freed_microphone(microphone_capture):
+    service, busy, attempts = start_busy(microphone_capture)
+    busy.unlink()
+    service.close()
+    service.start()
+    wait_for(lambda: service.status()["microphone"]["state"] == "active")
+    assert attempts.read_text().splitlines() == ["True", "False", "True"]
+
+
+def test_freed_microphone_never_restarts_a_recording(microphone_capture):
+    service, busy, _ = start_busy(microphone_capture)
+    service.start_recording("video-only")
+    wait_for(lambda: service.status()["file_size"] > 0)
+    owner = service._process
+    busy.unlink()
+    time.sleep(1)
+    assert service._process is owner
+    result = service.stop_recording()
+    assert result["error"] is None and result["video_packets"] > 0
+    assert Path(result["file"]).exists()
+    assert service._process is owner
 
 
 def test_free_microphone(microphone_capture):
@@ -104,60 +137,6 @@ def test_disabled_microphone(fake_ffmpeg):  # noqa: F811
         assert service.status()["restarts"] == 0
     finally:
         service.close()
-
-
-def test_recovery_waits_for_recording_and_preserves_file(microphone_capture):
-    service, busy, _ = start_busy(microphone_capture)
-    service.start_recording("video-only")
-    wait_for(lambda: service.status()["file_size"] > 0)
-    owner = service._process
-    busy.unlink()
-    retry_now(service)
-    time.sleep(0.3)
-    assert service._process is owner
-    assert service.status()["recording"]
-    result = service.stop_recording()
-    assert result["error"] is None
-    assert result["video_packets"] > 0
-    assert Path(result["file"]).exists()
-    wait_for(lambda: service.status()["microphone"]["state"] == "active")
-
-
-def test_recovery_waits_for_pending_preroll_setup(microphone_capture):
-    service, busy, _ = start_busy(microphone_capture)
-    paused, release = Event(), Event()
-    original_factory = service.drive_factory
-    outcomes = []
-
-    def factory(uuid):
-        paused.set()
-        assert release.wait(5)
-        return original_factory(uuid)
-
-    service.drive_factory = factory
-    owner = service._process
-
-    def record():
-        outcomes.append(service.start_recording("reserved"))
-
-    starter = Thread(target=record)
-    starter.start()
-    try:
-        assert paused.wait(2)
-        assert service._buffer.reservation is not None
-        busy.unlink()
-        retry_now(service)
-        time.sleep(0.3)
-        assert service._process is owner
-        assert service.status()["streaming"]
-    finally:
-        release.set()
-        starter.join(5)
-    assert not starter.is_alive()
-    assert outcomes[0]["recording"]
-    assert service._process is owner
-    assert service.stop_recording()["error"] is None
-    wait_for(lambda: service.status()["microphone"]["state"] == "active")
 
 
 def test_non_audio_failure_does_not_disable_microphone(microphone_capture):
@@ -218,119 +197,6 @@ def linked_camera(microphone_capture, tmp_path):
         store.close()
 
 
-def enqueue_start(api, kind):
-    if kind == "manual":
-        api.start_recording()
-        return
-    start = time.monotonic()
-    event = dict(
-        sequence=1,
-        action="start",
-        take_id="queued",
-        start_at=start,
-        take_timestamp="2026-12-04_12-00-00",
-    )
-    api.recorder_status(
-        dict(
-            take_session="session",
-            take_events=[event] if kind == "linked" else [],
-            state="recording",
-            take_id="queued",
-            take_start_at=start,
-            take_timestamp=event["take_timestamp"],
-        )
-    )
-
-
-def assert_recording(api, kind):
-    owner = api.manual if kind == "manual" else api.takes["session", "queued"]
-    assert owner.state == "recording"
-    assert api.capture.status()["recording"]
-    assert api.capture._pending_starts == 0
-
-
-@pytest.mark.parametrize("kind", ["linked", "manual", "open"])
-def test_queued_start_prevents_retry(microphone_capture, linked_camera, monkeypatch, kind):
-    service, busy, _ = start_busy(microphone_capture)
-    api = linked_camera
-    owner = service._process
-    paused, release, cycled = Event(), Event(), Event()
-    original_select = capture_module.select.select
-
-    def gated_select(*args):
-        if current_thread() is service._thread:
-            if not paused.is_set():
-                paused.set()
-                assert release.wait(5)
-            else:
-                cycled.set()
-        return original_select(*args)
-
-    monkeypatch.setattr(capture_module.select, "select", gated_select)
-    try:
-        assert paused.wait(2)
-        enqueue_start(api, kind)
-        assert service._pending_starts > 0
-        busy.unlink()
-        retry_now(service)
-    finally:
-        release.set()
-    assert cycled.wait(2)
-    assert service._process is owner
-    assert service.status()["preroll_available"]
-    api.process_pending()
-    assert_recording(api, kind)
-    assert service._process is owner
-    assert service.status()["take_offset_ms"] >= 0
-
-
-@pytest.mark.parametrize("kind", ["linked", "manual", "open"])
-def test_start_during_retry_waits_for_new_owner(
-    microphone_capture, linked_camera, monkeypatch, kind
-):
-    service, busy, _ = start_busy(microphone_capture)
-    api = linked_camera
-    owner = service._process
-    paused, release, waiting, done = Event(), Event(), Event(), Event()
-    terminate = owner.terminate
-    wait = service._microphone_retry_finished.wait
-
-    def gated_terminate():
-        paused.set()
-        assert release.wait(5)
-        terminate()
-
-    def observed_wait(timeout):
-        waiting.set()
-        return wait(timeout)
-
-    def drain():
-        api.process_pending()
-        done.set()
-
-    monkeypatch.setattr(owner, "terminate", gated_terminate)
-    monkeypatch.setattr(service._microphone_retry_finished, "wait", observed_wait)
-    worker = Thread(target=drain)
-    busy.unlink()
-    retry_now(service)
-    try:
-        assert paused.wait(2)
-        assert not service.status()["streaming"]
-        enqueue_start(api, kind)
-        worker.start()
-        assert waiting.wait(2)
-        assert not done.is_set()
-        assert service._recording is None
-    finally:
-        release.set()
-        if worker.ident is not None:
-            worker.join(5)
-    assert done.is_set()
-    assert_recording(api, kind)
-    assert service._process is not owner
-    assert service.status()["microphone"]["state"] == "active"
-
-
 @pytest.mark.parametrize("vaapi_fails", [False, True])
 def test_microphone_and_decoder_fallbacks_are_independent(microphone_capture, vaapi_fails):
     service, busy, attempts = microphone_capture
@@ -347,128 +213,11 @@ def test_microphone_and_decoder_fallbacks_are_independent(microphone_capture, va
     service.start()
     wait_for(lambda: service.status()["streaming"])
     assert service.status()["microphone"]["state"] == "unavailable"
-    assert service.status()["decoder"] == ("software" if vaapi_fails else "vaapi")
-    busy.unlink()
-    retry_now(service)
-    wait_for(lambda: service.status()["microphone"]["state"] == "active")
+    # A VAAPI failure is a natural restart, so it tries the mic once more.
     expected = ["True,True", "True,False"]
     if vaapi_fails:
-        expected += ["False,False", "False,True"]
-    else:
-        expected += ["True,True"]
+        expected += ["False,True", "False,False"]
     assert attempts.read_text().splitlines() == expected
-    assert service.status()["decoder"] == ("software" if vaapi_fails else "vaapi")
-
-
-@pytest.mark.parametrize("kind", ["manual", "linked"])
-def test_shutdown_cancels_three_starts_waiting_for_no_media(
-    microphone_capture, linked_camera, tmp_path, monkeypatch, kind
-):
-    service, busy, _ = start_busy(microphone_capture)
-    api = linked_camera
-    owner = service._process
-    stall = tmp_path / "stall"
-    script = Path(service.ffmpeg)
-    script.write_text(
-        script.read_text().replace(
-            "if 'v4l2' in args:",
-            f"if 'v4l2' in args and Path({str(stall)!r}).exists(): time.sleep(60)\n"
-            "if 'v4l2' in args:",
-        )
-    )
-    stall.touch()
-    busy.unlink()
-    retry_now(service)
-    wait_for(lambda: service._process is not None and service._process is not owner)
-    assert not service.status()["streaming"]
-    waiting, closed = Event(), Event()
-    original_wait, original_error = service._microphone_retry_finished.wait, api._error
-    errors = []
-
-    def observed_wait(timeout):
-        waiting.set()
-        return original_wait(timeout)
-
-    def record_error(error):
-        if error:
-            errors.append(str(error))
-        original_error(error)
-
-    monkeypatch.setattr(service._microphone_retry_finished, "wait", observed_wait)
-    monkeypatch.setattr(api, "_error", record_error)
-    if kind == "manual":
-        for _ in range(3):
-            api.start_recording()
-            api.stop_recording()
-    else:
-        start = time.monotonic()
-        events = [
-            dict(
-                sequence=2 * n - 1 + stop,
-                action="stop" if stop else "start",
-                take_id=f"queued{n}",
-                start_at=start,
-                take_timestamp="2026-12-04_12-00-00",
-                stop_at=start if stop else None,
-            )
-            for n in range(1, 4)
-            for stop in (0, 1)
-        ]
-        api.recorder_status(dict(take_session="session", take_events=events, state="idle"))
-        api.recorder_disconnected()
-    worker = Thread(target=api._record_loop, name="camera-recording")
-    api.threads = [worker]
-    worker.start()
-    assert waiting.wait(2)
-
-    def close():
-        api.close()
-        closed.set()
-
-    closer = Thread(target=close)
-    started = time.monotonic()
-    closer.start()
-    try:
-        assert closed.wait(2), "shutdown waited for replacement media or repeated start timeouts"
-        assert time.monotonic() - started < 2
-        assert not worker.is_alive()
-        assert service._pending_starts == 0
-        assert len([e for e in errors if "Camera start cancelled: stage shutdown" in e]) == 3
-        assert not api.inbox
-        if kind == "linked":
-            assert len(api.takes) == 3
-            for take in api.takes.values():
-                assert take.state == "failed" and take.stop_received
-                assert take.result["take_error"] == "Camera start cancelled: stage shutdown"
-        else:
-            assert api.manual.state == "failed"
-            assert api.manual.result["reason"] == "Camera start cancelled: stage shutdown"
-        assert not service._thread.is_alive()
-    finally:
-        service.cancel_recording_starts()
-        closer.join(3)
-
-
-def test_queued_starts_share_one_retry_deadline(microphone_capture, monkeypatch):
-    service, _, _ = microphone_capture
-    service._microphone_retry_finished.clear()
-    service._microphone_retrying = True
-    now = [100.0]
-    service._microphone_retry_deadline = 110.0
-    waits = []
-    monkeypatch.setattr(capture_module.time, "monotonic", lambda: now[0])
-
-    def no_media(timeout):
-        waits.append(timeout)
-        now[0] += timeout
-        return False
-
-    monkeypatch.setattr(service._microphone_retry_finished, "wait", no_media)
-    for _ in range(3):
-        with pytest.raises(ValueError, match="did not restore streaming"):
-            service.start_recording()
-    assert waits == [10.0, 0.0, 0.0]
-    assert service._pending_starts == 0
 
 
 def queue_take(api, kind):
@@ -488,10 +237,10 @@ def queue_take(api, kind):
     api.recorder_disconnected()
 
 
-def close_with_held_worker(api, service, monkeypatch):
-    """Close while the live worker holds its first item until the cancellation hook has run."""
-    held, release, cancelled = Event(), Event(), Event()
-    apply, cancel = api._apply, service.cancel_recording_starts
+def hold_worker(api, monkeypatch):
+    """Start the live worker, holding it before its first inbox item."""
+    held, release = Event(), Event()
+    apply = api._apply
 
     def gated_apply(item):
         if not held.is_set():
@@ -499,50 +248,43 @@ def close_with_held_worker(api, service, monkeypatch):
             assert release.wait(5)
         apply(item)
 
-    def observed_cancel():
-        cancel()
-        cancelled.set()
-
     monkeypatch.setattr(api, "_apply", gated_apply)
-    monkeypatch.setattr(service, "cancel_recording_starts", observed_cancel)
     worker = Thread(target=api._record_loop, name="camera-recording")
     api.threads = [worker]
     worker.start()
-    return held, release, cancelled
+    return held, release
 
 
 @pytest.mark.parametrize("kind", ["linked", "manual"])
-@pytest.mark.parametrize("microphone", ["disabled", "unavailable", "recovered"])
+@pytest.mark.parametrize("microphone", ["disabled", "unavailable", "active"])
 def test_shutdown_drains_queued_take_on_healthy_capture(
     microphone_capture, linked_camera, monkeypatch, kind, microphone
 ):
-    service, busy, _ = microphone_capture
+    service = microphone_capture[0]
     api = linked_camera
-    if microphone == "disabled":
-        service.microphone, service._microphone_state = None, "disabled"
+    if microphone == "unavailable":
+        start_busy(microphone_capture)
+    else:
+        if microphone == "disabled":
+            service.microphone, service._microphone_state = None, "disabled"
         service.start()
         wait_for(lambda: service.status()["streaming"])
-    else:
-        start_busy(microphone_capture)
-    if microphone == "recovered":
-        busy.unlink()
-        retry_now(service)
-        wait_for(lambda: service.status()["microphone"]["state"] == "active")
+    assert service.status()["microphone"]["state"] == microphone
     wait_for(lambda: service.status()["preroll_available"])
-    held, release, cancelled = close_with_held_worker(api, service, monkeypatch)
+    held, release = hold_worker(api, monkeypatch)
     queue_take(api, kind)
     assert held.wait(2)
     closer = Thread(target=api.close)
     started = time.monotonic()
     closer.start()
     try:
-        assert cancelled.wait(2)
+        wait_for(lambda: api.closing)
     finally:
         release.set()
     closer.join(10)
     assert not closer.is_alive()
     assert time.monotonic() - started < 5
-    assert not api.inbox and service._pending_starts == 0
+    assert not api.inbox
     owner = api.manual if kind == "manual" else api.takes["session", "queued"]
     assert owner.state == ("stopped" if kind == "manual" else "finalized"), owner.result
     result = owner.result

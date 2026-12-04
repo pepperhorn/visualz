@@ -114,7 +114,6 @@ class CameraAPI:
         self.take_history = 64  # Runtime outcomes kept for status; open takes stay.
         self.manual = None
         self.capture_owner = None
-        self._start_pending = getattr(capture, "recording_start_pending", lambda delta: None)
         self.lost_events = 0
         self.unsubscribe = store.subscribe(self._settings_changed)
         commands = {
@@ -173,14 +172,7 @@ class CameraAPI:
 
     # Receipt: turn every input into ordered inbox items. Never blocks on I/O.
 
-    @staticmethod
-    def _is_start(item):
-        return (item[0] == "open" or item[:2] == ("manual", "start")
-                or (item[0] == "event" and item[1]["action"] == "start"))
-
     def _push(self, *item):
-        if self._is_start(item):
-            self._start_pending(1)
         self.inbox.append(item)
         self.wake.set()
 
@@ -443,14 +435,11 @@ class CameraAPI:
                 elif item[0] == "manual":
                     self.queued_commands -= 1
             applied += 1
+            self._observe()
             try:
-                self._observe()
                 self._apply(item)
             except Exception as exc:
                 self._error(exc)
-            finally:
-                if self._is_start(item):
-                    self._start_pending(-1)
             if item[0] == "shutdown":
                 return True
         self._observe()
@@ -726,7 +715,6 @@ class CameraAPI:
             if not self.closing:
                 self.closing = True
                 self._push("shutdown")
-        getattr(self.capture, "cancel_recording_starts", lambda: None)()
         self.unsubscribe()
         self.quit.set()
         recording = next((t for t in self.threads if t.name == "camera-recording"), None)

@@ -29,8 +29,6 @@ CLUSTER = b"\x1f\x43\xb6\x75"
 MAX_CLUSTER = 16 * 1024 * 1024
 STDERR_TAIL_BYTES = 4096
 PREVIEW_READER_TIMEOUT = 1.0
-MICROPHONE_RETRY_SECONDS = 60.0
-MICROPHONE_RETRY_TIMEOUT = 10.0
 logger = logging.getLogger(__name__)
 
 
@@ -719,13 +717,6 @@ class Service:
         self.microphone, self.expected_uuid = microphone, expected_uuid
         self._microphone_state = "offline" if microphone else "disabled"
         self._microphone_reason = None
-        self._microphone_retry_at = 0.0
-        self._pending_starts = 0
-        self._starts_cancelled = False
-        self._microphone_retrying = False
-        self._microphone_retry_deadline = 0.0
-        self._microphone_retry_finished = Event()
-        self._microphone_retry_finished.set()
         self.minimum_free_bytes, self.vaapi, self.ffmpeg = minimum_free_bytes, vaapi, ffmpeg
         self.drive_factory = drive_factory
         self.ffprobe = ffprobe
@@ -813,7 +804,6 @@ class Service:
             if self._thread and (self._thread.is_alive() or not self._capture_started.is_set()):
                 return
             self._stop.clear()
-            self._starts_cancelled = self._microphone_retrying = False
             self._set_owner_state_locked(self._process, "starting")
             thread = Thread(target=self._run, name="camera-capture", daemon=True)
             started = Event()
@@ -868,19 +858,22 @@ class Service:
 
     def _run(self):
         hardware = self.vaapi and self.input_format == "h264"
+        # A confirmed mic failure drops audio for the next attempt only; any other
+        # restart tries the mic again. A working stream is never restarted for it.
+        microphone_failure = False
         while not self._stop.is_set():
+            microphone = bool(self.microphone) and not microphone_failure
             read_fd, write_fd = os.pipe()
             frames = stderr_reader = None
             stderr_tail = bytearray()
             stderr_finished = Event()
             process = None
-            microphone_failure = retrying_microphone = False
+            microphone_failure = False
             try:
                 with self._lock:
                     if self._stop.is_set():
                         break
                     self._set_owner_state_locked(self._process, "starting")
-                    microphone = bool(self.microphone) and time.monotonic() >= self._microphone_retry_at
                     if microphone:
                         self._microphone_state = "starting"
                 process = subprocess.Popen(
@@ -923,20 +916,6 @@ class Service:
                         if io_error is not None:
                             self._fail_owner_locked(process, str(io_error))
                             raise io_error
-                        if (not microphone and self.microphone
-                                and time.monotonic() >= self._microphone_retry_at
-                                and self._buffer.reservation is None
-                                and self._pending_starts == 0
-                                and not self._starts_cancelled
-                                and (self._recording is None or self._recording.finished is not None)):
-                            # Retire atomically with the idle check so Start cannot
-                            # reserve this generation's pre-roll before cleanup.
-                            self._microphone_retry_deadline = time.monotonic() + MICROPHONE_RETRY_TIMEOUT
-                            self._microphone_retrying = True
-                            self._microphone_retry_finished.clear()
-                            retrying_microphone = True
-                            self._set_owner_state_locked(process, "offline")
-                            break
                         if chunk is None:
                             continue
                         if not chunk:
@@ -951,8 +930,6 @@ class Service:
                         self._owner_deadline = time.monotonic() + 5
                         for header, cluster in decoded:
                             self._set_owner_state_locked(process, "online", header=header)
-                            self._microphone_retrying = False
-                            self._microphone_retry_finished.set()
                             if microphone:
                                 self._microphone_state = "active"
                                 self._microphone_reason = None
@@ -986,7 +963,6 @@ class Service:
                             with self._lock:
                                 self._microphone_state = "unavailable"
                                 self._microphone_reason = reason
-                                self._microphone_retry_at = time.monotonic() + MICROPHONE_RETRY_SECONDS
                     if process.returncode and not self._stop.is_set():
                         logger.warning("Camera capture exited (%s); stderr tail: %s",
                                        process.returncode, stderr_text)
@@ -997,7 +973,7 @@ class Service:
                 if read_fd is not None:
                     os.close(read_fd)
                 self.stop_recording()
-            if hardware and not (microphone_failure or retrying_microphone):
+            if hardware and not microphone_failure:
                 hardware = False
             if not self._stop.wait(0.5):
                 with self._lock:
@@ -1128,34 +1104,7 @@ class Service:
             recording.end.set()
         return recording
 
-    def recording_start_pending(self, delta):
-        """Memory-only receipt hook: retain pre-roll until a queued start is handled."""
-        with self._lock:
-            self._pending_starts += delta
-
-    def cancel_recording_starts(self):
-        """Stop mic retries and fail starts waiting on one; starts on healthy capture proceed."""
-        with self._lock:
-            self._starts_cancelled = True
-            self._microphone_retry_finished.set()
-
     def start_recording(self, take_id=None, start_at=None, *, take_timestamp=None):
-        self.recording_start_pending(1)
-        try:
-            # Do not hold the lifecycle lock while the supervisor finalizes its old owner.
-            with self._lock:
-                deadline = self._microphone_retry_deadline
-            self._microphone_retry_finished.wait(max(0, deadline - time.monotonic()))
-            with self._lock:
-                if self._microphone_retrying:
-                    if self._starts_cancelled:
-                        raise ValueError("Camera start cancelled: stage shutdown")
-                    raise ValueError("Camera microphone retry did not restore streaming")
-            return self._start_recording(take_id, start_at, take_timestamp=take_timestamp)
-        finally:
-            self.recording_start_pending(-1)
-
-    def _start_recording(self, take_id=None, start_at=None, *, take_timestamp=None):
         """Reuse an audio take's id and YYYY-MM-DD_HH-MM-SS timestamp when linked."""
         requested = time.monotonic() if start_at is None else start_at
         requested_wall = time.time() + (requested - time.monotonic())
@@ -1308,8 +1257,6 @@ class Service:
                 self._end_recording_locked()
                 self._set_owner_state_locked(self._process, "closing")
                 self._stop.set()
-                self._starts_cancelled = True
-                self._microphone_retry_finished.set()
                 thread, started = self._thread, self._capture_started
         if already_closing:
             self._closed.wait()
