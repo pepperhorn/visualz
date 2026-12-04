@@ -56,5 +56,7 @@ Keep scratch files in the worktree, not /tmp, because /tmp has a small quota. Th
 ---
 ## Receiver ack
 
+Acknowledged by codex on 2026-12-04. I will add opt-in phase timings and a bounded 600-interval summary to stage status at the existing fps cadence, with deterministic clock tests. Rendering, swap pacing, and the GL context remain outside scope. Only the declared code/test files and my 0040 handoffs will change. No open questions. GBrain search: visualz project outcome pages reviewed; the fps keyword search returned no task-specific guidance (coverage degraded).
+
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)
