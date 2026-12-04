@@ -3,6 +3,8 @@
 - **Date:** 2026-12-04
 - **Type:** return
 - **Ledger:** 0042 (quick lane; no separate spec or plan)
+- **PR:** https://github.com/pepperhorn/visualz/pull/59 (draft)
+- **Implementation commit:** 97d93d6fe2a83d6da022275c2f9fe232dd831087
 - **Branch:** orch/0042-mirror-swap-timed
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-8b5f473e-2f9fdd79b493e823
 - **Port:** 5620 (unused)
