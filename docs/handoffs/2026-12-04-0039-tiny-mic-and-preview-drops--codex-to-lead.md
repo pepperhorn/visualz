@@ -7,6 +7,8 @@
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-1733b750-e2673df0361bc7d2
 - **Base commit:** 3ae3432af7796063b53b3cc8dbc5ae0b06e84049
 - **Port:** 5590 (no server started)
+- **PR:** https://github.com/pepperhorn/visualz/pull/56 (draft)
+- **Commits:** c335c03 (ack), 04ef6bc (implementation and return)
 - **Status:** closed
 
 ## Goal and context
