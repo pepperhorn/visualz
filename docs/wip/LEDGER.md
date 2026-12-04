@@ -33,9 +33,9 @@ Next ID: 0018
 | 0038 | [quick] Camera API follow-ups from #50 r6: stale PTZ hold after disconnect; bounded overflow summary | merged | — (r3 P3s → S28/S29; on videopc with next deploy) | implement: codex/gpt-6.1-sol | orch/0038-camera-r6-followups | [#55](https://github.com/pepperhorn/visualz/pull/55) | — | 0038-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0038-camera-r6-followups--lead-to-codex.md) | 2026-12-04 |
 | 0039 | [quick] Tiny camera mic fails on hardware (hw: is stereo-only; use plughw:), ffmpeg stderr in logs, preview drop count; ignore .cloudflare/ | closed | — (mic contention → 0041) | implement: codex/gpt-6.1-sol | orch/0039-tiny-mic-and-preview-drops | [#56](https://github.com/pepperhorn/visualz/pull/56) | — | 0039-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0039-tiny-mic-and-preview-drops--lead-to-codex.md) | 2026-12-04 |
 | 0040 | [quick] Per-frame timing summary to explain ~59 fps on videopc (S27) | closed | — | implement: codex/gpt-6.1-sol | orch/0040-frame-timing-log | [#57](https://github.com/pepperhorn/visualz/pull/57) | — | 0040-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0040-frame-timing-log--lead-to-codex.md) | 2026-12-04 |
-| 0041 | [quick] Camera mic falls back to video-only when the mic is taken; re-acquire when free (human decision) | in-review | review 0041-r5 (simplified 862683d; merge when green) | implement: codex/gpt-6.1-sol | orch/0041-camera-mic-fallback | [#58](https://github.com/pepperhorn/visualz/pull/58) | — | 0041-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0041-camera-mic-fallback--lead-to-codex.md) | 2026-12-04 |
+| 0041 | [quick] Camera mic falls back to video-only when the mic is taken; re-acquire when free (human decision) | in-review | review 0041-r5 (simplified 862683d); merge ok, deploy after the gig | implement: codex/gpt-6.1-sol | orch/0041-camera-mic-fallback | [#58](https://github.com/pepperhorn/visualz/pull/58) | — | 0041-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0041-camera-mic-fallback--lead-to-codex.md) | 2026-12-04 |
 | 0042 | [quick] Regression: `--frame-timing` crashes the stage — StageMirror.swap drops `timed` kwarg and return value | closed | — | implement: codex/gpt-6.1-sol | orch/0042-mirror-swap-timed | [#59](https://github.com/pepperhorn/visualz/pull/59) | — | 0042-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0042-mirror-swap-timed--lead-to-codex.md) | 2026-12-04 |
-| 0043 | [quick] Deadline-based frame pacing to fix ~59 fps (S27) | changes-requested | child 0043-fix-r2 (reset rule loses time near one period) | implement: codex/gpt-6.1-sol | orch/0043-deadline-pacing | [#60](https://github.com/pepperhorn/visualz/pull/60) | — | 0043-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0043-deadline-pacing--lead-to-codex.md) | 2026-12-04 |
+| 0043 | [quick] Deadline-based frame pacing to fix ~59 fps (S27) | in-review | review 0043-r3 (1edd886); merge ok, deploy after the gig (human away with videopc) | implement: codex/gpt-6.1-sol | orch/0043-deadline-pacing | [#60](https://github.com/pepperhorn/visualz/pull/60) | — | 0043-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0043-deadline-pacing--lead-to-codex.md) | 2026-12-04 |
 
 ## Done / closed
 
@@ -104,6 +104,8 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+
+2026-12-04 human taking videopc to a gig to test. Deployed build stays at e2bf72a (live camera video-only, --frame-timing). No deploys until it returns; X18 will appear in the Audio input picker (10 s device rescan).
 
 2026-12-04 human decision — 0041: remove the live mic retry; mic is checked at capture start and on natural capture/service restarts only (busy → video-only with reason). Restart the stage after the X18 move.
 
