@@ -10,7 +10,7 @@
 - **Base:** exact PR #52 head 040e42c8b24b6d18387a3ca452c6b4f5b32723c2; current main 5b38124 inspected, with no runtime dependency differences
 - **Port:** 5542 (no development server started)
 - **Status:** closed; outcome done
-- **PR:** pending
+- **PR:** https://github.com/pepperhorn/visualz/pull/53 (draft, stacked on #52)
 
 ## Goal and scope
 The operator can open a non-sticky On Air thumbnail of actual stage output on
