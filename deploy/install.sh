@@ -211,6 +211,9 @@ install_packages() {
         python3-serial python3-numpy python3-pygame python3-opengl python3-alsaaudio \
         libsdl2-2.0-0 libgles2 libegl1 libgl1-mesa-dri libgbm1 \
         ffmpeg v4l-utils alsa-utils avahi-daemon rsync
+    if [[ $(dpkg --print-architecture) == amd64 ]]; then
+        apt-get install -y intel-media-va-driver vainfo
+    fi
 }
 
 configure_pi() {
