@@ -4,7 +4,7 @@
 - **Type:** return
 - **Ledger:** 0038 (quick)
 - **PR:** https://github.com/pepperhorn/visualz/pull/55 (draft)
-- **Implementation:** 2817125 (acknowledgement b126607)
+- **Initial implementation:** 2817125 (acknowledgement b126607)
 - **Branch:** orch/0038-camera-r6-followups
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-c7568629-c9617013d010f2ee
 - **Base:** f416abe (includes #50, f6e69e0)
@@ -18,7 +18,7 @@ Fix both [#50 r6 findings](https://github.com/pepperhorn/visualz/pull/50#pullreq
 Changed `visualz/camera/service.py`, the lead-approved additive hold guard in `visualz/camera/ptz.py`, `tests/camera/test_camera_api.py`, `tests/camera/test_take_lifecycle.py`, and own 0038 handoffs. No server edits were needed. Hardware qualification, UI, capture/recorder code, settings and ledger are outside this task.
 
 ## Changes and decisions made
-- Each connection has a cancellation Event. Disconnect sets it without acquiring the PTZ condition or performing device I/O. Holds carry a guard into PTZ's per-axis pending writes; the worker evaluates it under its condition immediately before committing each write. The guard also checks hold expiry. The existing 20 Hz limiter remains the only limiter. This additive `ptz.py` change was explicitly approved by the lead during implementation.
+- Each connection has a `HoldCancellation` Event with a short claim condition. Disconnect sets the flag under that condition. Dispatch evaluates cancellation and deadline and commits the write under the same condition; the ioctl follows after releasing it. A write committed before cancellation acquired the condition is allowed and is followed by the dead-man stop. The condition is separate from existing controller I/O serialization, so slow device I/O cannot block disconnect. The existing 20 Hz limiter remains the only limiter. The lead approved this additive `ptz.py` change and the separate claim condition.
 - A trailing overflow summary stores the lost-event count and the latest open take, including idle snapshots clearing it. Receipt mutates it only under the inbox lock. Retained events or other ordered inputs end that interval; they are never reordered across its summary. The worker removes the summary under the lock, then interrupts for the gap and reconciles its final open state outside the lock. Window losses within that interval join the same count. EOF remains after the summary.
 - The seeded 3,000-sequence receipt oracle and lifecycle model now understand overflow summaries. Manual Stop remains manual-only.
 
@@ -36,7 +36,7 @@ git diff --check
 git diff --stat origin/main...HEAD
 ```
 
-## Verification output
+## Initial verification output
 First full run: Ruff clean; 925 passed, 309 skipped in 229.24s. Final verification after orch-deslop:
 
 ```text
@@ -50,10 +50,13 @@ All checks passed!
 Orch-deslop reviewed the code diff, tests and return prose. Cancellation clears obsolete hold guards; the hold docstring states its nonblocking dispatch contract. The regression explicitly checks the speed is pending before disconnect. No new I/O or write limiter was added.
 
 ## Known gotchas
-GBrain consulted: `projects/visualz-camera-api-0027-t3`. Physical movement and media timing still require hardware qualification; this task uses fake hardware. A speed already committed to an ioctl cannot be recalled; disconnect cancels pending writes and the existing dead-man stops active motion off the event loop.
+GBrain consulted: `projects/visualz-camera-api-0027-t3`. Physical movement and media timing still require hardware qualification; this task uses fake hardware. A speed already committed by the claim cannot be recalled; disconnect cancels pending writes and the existing dead-man stops active motion off the event loop.
 
-## Open questions and follow-ups
+## Open questions
 None for this software scope. Lead performs independent review and handles the ledger and merge.
+
+## Follow-ups
+The existing `PTZController._condition` spans device I/O: `_run` holds it around `tick`, which calls `_write`; read and stop paths also use it across ioctls. This PR leaves that serialization unchanged, as the lead requested. Track a separate suggestion to separate state locking from device I/O; the new per-connection claim condition contains no I/O.
 
 ## Receiver ack
 Lead acknowledges through the ledger.
@@ -61,3 +64,19 @@ Lead acknowledges through the ledger.
 ## Return
 - **Outcome:** done; ready for independent review.
 - **For GBrain (lead to promote):** pending holds need cancellation checked at PTZ dispatch, and overflow bookkeeping needs a bound as well as its event queue.
+
+## Fix round 1
+- **Review:** [r1](https://github.com/pepperhorn/visualz/pull/55#pullrequestreview-6184481504), reviewed head `a75d8da305a77ee461810e57af6d12fabc6ad199`.
+- **Cause:** the old callback read cancellation before checking the deadline. Disconnect could set the Event during that evaluation, leaving a stale successful result.
+- **Fix:** `HoldCancellation.claim` and `set` share a short per-connection condition. The claim evaluates the flag and deadline and returns its committed decision under the condition. The hardware write runs after that condition is released. The controller's existing I/O condition and limiter are unchanged. Overflow code is unchanged.
+- **Regression:** a real aiohttp socket and normal autostart PTZ worker with production monotonic time are gated after the cancellation read and before deadline evaluation. The socket closes at that point. Instrumenting condition entry releases dispatch when cancellation attempts the claim condition. The old Event-only code cancels immediately, producing `flag → cancel requested → cancelled → deadline → write`; the test fails on that order at `a75d8da`. The fixed code commits before cancellation completes. The fake ioctl waits until cancellation completes, asserts the claim condition is free, then writes the already-committed speed. The dead-man follows it with zero. Existing pre-submission and pending-speed tests cover cancellation winning before commitment. Events gate the interleaving; no sleep determines it.
+- **Focused verification:** 78 camera, PTZ and lifecycle tests passed, including the new regression and existing slow-stop responsiveness and seeded oracle.
+- **Full verification / orch-deslop:** first full run passed: Ruff clean; 926 passed, 309 skipped in 221.11s. Cleanup tightened the test gate so the lock assertion runs after cancellation releases the condition, avoiding an assertion racing with the cancellation thread. Final verification passed:
+
+```text
+$ TMPDIR="$PWD/.venv/task-tmp" .venv/bin/ruff check . && TMPDIR="$PWD/.venv/task-tmp" .venv/bin/pytest
+All checks passed!
+================= 926 passed, 309 skipped in 215.75s (0:03:35) =================
+```
+
+`git diff --check` passed. Only the two camera implementation files, the camera API regression test and this return handoff changed in fix round 1.

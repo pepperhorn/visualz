@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from queue import Empty, Full, Queue
 from uuid import uuid4
 
+from visualz.camera.ptz import HoldCancellation
 from visualz.state.runtime import CommandQueueFull
 
 # Take: armed -> starting -> recording -> stopping -> finalized | failed | interrupted.
@@ -143,7 +144,7 @@ class CameraAPI:
         token = uuid4().hex
         with self.connection_lock:
             self.connections.add(token)
-            self.connection_cancels[token] = threading.Event()
+            self.connection_cancels[token] = HoldCancellation()
         return token
 
     def disconnect(self, token):
@@ -334,8 +335,8 @@ class CameraAPI:
             if requested:
                 raise ValueError(f"Cannot move axes: {requested}")
             speeds = {name: speeds[name] for name in selected}
-            self.ptz.hold(_guard=lambda: (cancelled is None or not cancelled.is_set())
-                          and self.clock() < args["expires"], **speeds)
+            cancellation = cancelled if cancelled is not None else HoldCancellation()
+            self.ptz.hold(_guard=lambda: cancellation.claim(args["expires"], self.clock), **speeds)
             self.deadline = args["expires"]
             self.hold_owner = owner
         elif action == "recall":

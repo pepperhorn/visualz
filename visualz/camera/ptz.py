@@ -11,7 +11,7 @@ import fcntl
 import math
 import os
 import struct
-from threading import Condition, Thread
+from threading import Condition, Event, Thread
 import time
 
 
@@ -100,6 +100,23 @@ def discover_controls(fd, ioctl=fcntl.ioctl):
             kind,
         )
     return result
+
+
+class HoldCancellation(Event):
+    """Order disconnect against a speed's commit without waiting for device I/O."""
+
+    def __init__(self):
+        super().__init__()
+        self.claim_condition = Condition()
+
+    def set(self):
+        with self.claim_condition:
+            super().set()
+
+    def claim(self, expires, clock):
+        with self.claim_condition:
+            committed = not self.is_set() and clock() < expires
+            return committed  # A successful claim cannot be revoked by a later disconnect.
 
 
 class PTZController:

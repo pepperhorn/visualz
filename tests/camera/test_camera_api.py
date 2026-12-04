@@ -631,3 +631,91 @@ async def test_disconnect_cancels_hold_at_dispatch(tmp_path, monkeypatch, pendin
         release.set()
         await asyncio.to_thread(api.close)
         store.close()
+
+
+async def test_disconnect_during_hold_claim_is_ordered_before_or_after_commit(tmp_path, monkeypatch):
+    """Review r1: close between the cancellation read and deadline evaluation."""
+    import asyncio
+    import struct
+    from aiohttp.test_utils import TestClient, TestServer
+    from visualz.camera import ptz
+    from visualz.server import create_app
+
+    flag_read, release, cancelled_done = (threading.Event() for _ in range(3))
+    order = []
+    claim_condition = threading.Condition(threading.Lock())
+
+    class ClaimCondition:
+        def __enter__(self):
+            if threading.current_thread().name != "camera-ptz" and flag_read.is_set():
+                release.set()  # Cancel is trying to enter the claim critical section.
+            return claim_condition.__enter__()
+
+        def __exit__(self, *args):
+            return claim_condition.__exit__(*args)
+
+    class CheckedV4L2(FakeV4L2):
+        def __call__(self, fd, request, data):
+            if (request == ptz.VIDIOC_S_CTRL
+                    and self.names[struct.unpack_from("=I", data)[0]] == "pan_speed"
+                    and struct.unpack_from("=i", data, 4)[0] == 70):
+                assert cancelled_done.wait(3)
+                assert claim_condition.acquire(blocking=False), "ioctl inside claim condition"
+                claim_condition.release()
+                order.append("write")
+            return super().__call__(fd, request, data)
+
+    fake, store, capture = CheckedV4L2(), Store(tmp_path), Capture()
+    control = ptz.PTZController(12, ioctl=fake)
+    api = CameraAPI(store, capture, lambda device: control)
+    clock = api.clock
+
+    def deadline_clock():
+        if threading.current_thread().name == "camera-ptz":
+            order.append("deadline")
+        return clock()
+
+    api.clock = deadline_clock
+    api.start()
+    try:
+        await asyncio.to_thread(wait_for, lambda: api.ptz is not None)
+        async with TestClient(TestServer(create_app(store, camera_control=api))) as client:
+            ws = await client.ws_connect("/ws")
+            await ws.receive_json()
+            token = next(iter(api.connections))
+            cancellation = api.connection_cancels[token]
+            cancellation.claim_condition = ClaimCondition()
+            read, cancel = cancellation.is_set, cancellation.set
+
+            def gated_read():
+                result = read()
+                if threading.current_thread().name == "camera-ptz" and not flag_read.is_set():
+                    order.append("flag")
+                    flag_read.set()
+                    assert release.wait(3)
+                return result
+
+            def traced_cancel():
+                order.append("cancel_requested")
+                cancel()
+                order.append("cancelled")
+                cancelled_done.set()
+                release.set()  # On the old Event-only code, cancel wins before releasing dispatch.
+
+            monkeypatch.setattr(cancellation, "is_set", gated_read)
+            monkeypatch.setattr(cancellation, "set", traced_cancel)
+            await ws.send_json(dict(type="command", target="camera", name="hold", args={"pan": 70}))
+            while (await ws.receive_json()).get("type") != "command":
+                pass
+            store.runtime.drain_commands()
+            assert await asyncio.to_thread(flag_read.wait, 1)
+            assert [v for _, name, v in fake.writes if name == "pan_speed"] == [0]
+            await ws.close()
+            await asyncio.to_thread(wait_for, lambda: "cancelled" in order)
+            await asyncio.to_thread(wait_for, lambda: "write" in order and fake.values["pan_speed"] == 0)
+            assert order.index("flag") < order.index("cancel_requested") < order.index("deadline")
+            assert order.index("deadline") < order.index("cancelled"), order
+    finally:
+        release.set()
+        await asyncio.to_thread(api.close)
+        store.close()
