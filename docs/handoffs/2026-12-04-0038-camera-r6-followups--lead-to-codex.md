@@ -26,7 +26,7 @@ Fix the two findings from review r6 on PR #50: https://github.com/pepperhorn/vis
 - The randomised test in `tests/camera/` must keep passing. Extend its reference model if the overflow summary changes the expected outcomes.
 
 ## Files you own
-`visualz/camera/service.py`, `visualz/server/__init__.py` (the PTZ WebSocket path only), tests under `tests/camera/` and `tests/server/` for these cases, and your own 0038 handoff files.
+`visualz/camera/service.py`, `visualz/server/__init__.py` (the PTZ WebSocket path only), `visualz/camera/ptz.py` (added 2026-12-04 at the implementer's request: only a small additive, cancellable hold guard checked at dispatch under the controller's condition; keep the existing 20 Hz limit and don't hold the condition across new I/O), tests under `tests/camera/` and `tests/server/` for these cases, and your own 0038 handoff files.
 
 ## Acceptance criteria
 - [ ] Both reproductions from the r6 review fail on f6e69e0 and pass after the fix.
