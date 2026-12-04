@@ -40,7 +40,8 @@ None.
 
 ## Return
 - **Outcome:** done.
-- **PR:** pending creation.
+- **PR:** https://github.com/pepperhorn/visualz/pull/58 (draft).
+- **Commits:** fea7b9e (ack), fa816c5 (implementation, tests, return); this commit records the PR URL.
 - **What changed:** capture detects ALSA errors from the bounded stderr tail, omits ALSA input and audio mapping on fallback, exposes `microphone: {state, reason}`, and retries while idle.
 - **Verification output:**
   ```text
