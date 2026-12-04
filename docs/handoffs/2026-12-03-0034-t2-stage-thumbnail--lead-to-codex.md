@@ -65,7 +65,7 @@ existing stage-mirror endpoint. Polling will serialize fetch/decode, stop when
 hidden or disconnected, retry initial 404s and back off on unavailable/error.
 I will preserve Scenes code from exact #52 head 040e42c, test coexistence and
 keyboard clearance, and change only owned HTML, new tests and task handoffs.
-Current main is merged for dependencies; #52 remains open, so the PR is stacked.
+Current main has no runtime dependency differences; #52 remains open, so the PR is stacked.
 GBrain read: Visualz Scene Builder release; Visualz phone layout release.
 No open questions.
 

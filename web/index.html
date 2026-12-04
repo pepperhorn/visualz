@@ -82,6 +82,30 @@
         color: #b9c0d0;
         margin-top: 5px;
       }
+      #stage-panel {
+        padding: 12px 18px;
+        border-bottom: 1px solid var(--line);
+      }
+      #stage-frame {
+        aspect-ratio: 16 / 9;
+        width: min(100%, 480px, 62dvh);
+        margin: auto;
+        background: #000;
+        display: grid;
+        place-items: center;
+      }
+      #stage-frame > * {
+        grid-area: 1 / 1;
+      }
+      #stage-image {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+      }
+      #stage-message {
+        padding: 12px;
+        text-align: center;
+      }
       .connection {
         font-size: 13px;
       }
@@ -947,8 +971,21 @@
         <span id="connection" class="connection" role="status">Connecting…</span
         ><br /><small id="fps">Stage status pending</small
         ><small id="save-status" role="status">Changes saved</small>
+        <button
+          id="stage-toggle"
+          aria-expanded="false"
+          aria-controls="stage-panel"
+        >
+          Show On Air
+        </button>
       </div>
     </header>
+    <section id="stage-panel" aria-label="On Air" hidden>
+      <div id="stage-frame">
+        <img id="stage-image" alt="On Air stage output" hidden />
+        <p id="stage-message" role="status">Waiting for stage preview…</p>
+      </div>
+    </section>
     <nav aria-label="Control sections" id="nav"></nav>
     <div id="notice" class="notice" role="status" hidden></div>
     <main id="main"><p>Connecting to your stage…</p></main>
@@ -1216,6 +1253,115 @@
           scenePreviewShown =
             localStorage.getItem("scene-preview-shown") !== "false";
         } catch {}
+        let stageShown = false,
+          stageVisible = false,
+          stageTimer,
+          stageRequest = null,
+          stageURL = null,
+          stageEpoch = 0,
+          stageMissingSince = null,
+          stageSlow = false,
+          stageSequence = 0;
+        try {
+          stageShown = localStorage.getItem("stage-preview-shown") === "true";
+        } catch {}
+        function stageMessage(message) {
+          $("stage-message").textContent = message;
+          $("stage-message").hidden = false;
+          $("stage-image").hidden = true;
+        }
+        function stageWanted() {
+          return (
+            stageShown && stageVisible && connected &&
+            !document.hidden && refreshActive
+          );
+        }
+        function suspendStage() {
+          clearTimeout(stageTimer);
+          stageEpoch++;
+          stageRequest?.abort();
+        }
+        function scheduleStage(delay = 0) {
+          clearTimeout(stageTimer);
+          if (stageWanted() && !stageRequest)
+            stageTimer = setTimeout(pollStage, delay);
+        }
+        async function pollStage() {
+          if (!stageWanted() || stageRequest) return;
+          const controller = new AbortController(),
+            epoch = stageEpoch,
+            started = performance.now(),
+            timeout = setTimeout(() => controller.abort(), 8000);
+          stageRequest = controller;
+          let url;
+          try {
+            const response = await fetch(
+              `/api/stage/image/stage-mirror?frame=${Date.now()}-${++stageSequence}`,
+              { signal: controller.signal, cache: "no-store" },
+            );
+            if (!response.ok) throw Error("Stage preview unavailable");
+            url = URL.createObjectURL(await response.blob());
+            const next = new Image();
+            next.src = url;
+            await next.decode();
+            if (epoch !== stageEpoch || !stageWanted()) return;
+            if (status.stage?.mirror_error) {
+              stageSlow = true;
+              stageMessage(String(status.stage.mirror_error));
+              return;
+            }
+            $("stage-image").src = url;
+            $("stage-image").hidden = false;
+            $("stage-message").hidden = true;
+            if (stageURL) URL.revokeObjectURL(stageURL);
+            stageURL = url;
+            url = null;
+            stageMissingSince = null;
+            stageSlow = false;
+          } catch {
+            if (epoch !== stageEpoch || !stageWanted()) return;
+            stageMissingSince ??= performance.now();
+            if (status.stage?.mirror_error || performance.now() - stageMissingSince >= 5000) {
+              stageSlow = true;
+              stageMessage(
+                status.stage?.mirror_error || "Stage preview unavailable on this device",
+              );
+            }
+          } finally {
+            clearTimeout(timeout);
+            if (url) URL.revokeObjectURL(url);
+            stageRequest = null;
+            scheduleStage(
+              epoch === stageEpoch
+                ? Math.max(0, (stageSlow ? 5000 : 500) - (performance.now() - started))
+                : 0,
+            );
+          }
+        }
+        function showStage() {
+          $("stage-panel").hidden = !stageShown;
+          $("stage-toggle").textContent = stageShown
+            ? "Hide On Air" : "Show On Air";
+          $("stage-toggle").setAttribute("aria-expanded", String(stageShown));
+          suspendStage();
+          stageMissingSince = null;
+          stageSlow = !!status.stage?.mirror_error;
+          stageMessage(status.stage?.mirror_error || "Waiting for stage preview…");
+          scheduleStage();
+        }
+        $("stage-toggle").onclick = () => {
+          stageShown = !stageShown;
+          try {
+            localStorage.setItem("stage-preview-shown", String(stageShown));
+          } catch {}
+          showStage();
+        };
+        new IntersectionObserver(([entry]) => {
+          stageVisible = entry.isIntersecting;
+          if (!stageVisible) suspendStage();
+          else scheduleStage();
+        }).observe($("stage-panel"));
+        showStage();
         function dismissNotice() {
           clearTimeout(noticeTimer);
           noticeSource = undefined;
@@ -1264,6 +1410,10 @@
               connectionEpoch++;
             }
             connected = online;
+            if (!online) {
+              suspendStage();
+              stageMessage("Reconnecting to stage…");
+            } else if (!wasConnected) scheduleStage();
             if (!online) suspendRefresh();
             else {
               refreshProtected();
@@ -1809,7 +1959,16 @@
             JSON.stringify([value.audio?.devices, value.camera?.devices]);
           if (value.media?.error && value.media.error !== status.media?.error)
             notify(value.media.error, true);
+          const mirrorChanged =
+            status.stage?.mirror_error !== value.stage?.mirror_error;
           status = value;
+          if (mirrorChanged) {
+            suspendStage();
+            stageSlow = !!value.stage?.mirror_error;
+            stageMissingSince = null;
+            stageMessage(value.stage?.mirror_error || "Waiting for stage preview…");
+            scheduleStage(stageSlow ? 5000 : 0);
+          }
           if (devicesChanged) {
             if (editing) editing.revision = "";
             render();
@@ -4639,15 +4798,22 @@
         };
         window.addEventListener("pagehide", () => {
           refreshActive = false;
+          suspendStage();
           suspendRefresh();
         });
         window.addEventListener("pageshow", () => {
           refreshActive = true;
+          scheduleStage();
           refreshProtected();
         });
         document.addEventListener("visibilitychange", () => {
-          if (document.hidden) suspendRefresh();
-          else refreshProtected();
+          if (document.hidden) {
+            suspendStage();
+            suspendRefresh();
+          } else {
+            scheduleStage();
+            refreshProtected();
+          }
         });
         async function start() {
           try {
