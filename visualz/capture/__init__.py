@@ -715,6 +715,8 @@ class Service:
         self.device, self.input_format = device, input_format
         self.capture_size, self.frame_size, self.fps = capture_size, frame_size, fps
         self.microphone, self.expected_uuid = microphone, expected_uuid
+        self._microphone_state = "offline" if microphone else "disabled"
+        self._microphone_reason = None
         self.minimum_free_bytes, self.vaapi, self.ffmpeg = minimum_free_bytes, vaapi, ffmpeg
         self.drive_factory = drive_factory
         self.ffprobe = ffprobe
@@ -738,7 +740,7 @@ class Service:
     def devices(self):
         return [dict(id=self.device, name=self.device)]
 
-    def command(self, frame_fd, hardware):
+    def command(self, frame_fd, hardware, *, microphone=True):
         command = [self.ffmpeg, "-nostdin", "-v", "error", "-threads", "1"]
         if hardware:
             command += [
@@ -761,11 +763,11 @@ class Service:
             "-i",
             self.device,
         ]
-        if self.microphone:
-            microphone = "plug" + self.microphone if self.microphone.startswith("hw:") else self.microphone
-            command += ["-thread_queue_size", "256", "-f", "alsa", "-i", microphone]
+        if self.microphone and microphone:
+            device = "plug" + self.microphone if self.microphone.startswith("hw:") else self.microphone
+            command += ["-thread_queue_size", "256", "-f", "alsa", "-i", device]
         command += ["-map", "0:v:0", "-c:v", "copy"]
-        if self.microphone:
+        if self.microphone and microphone:
             command += ["-map", "1:a:0", "-c:a", "aac", "-b:a", "128k"]
         command += [
             "-cluster_time_limit",
@@ -856,19 +858,26 @@ class Service:
 
     def _run(self):
         hardware = self.vaapi and self.input_format == "h264"
+        # A confirmed mic failure drops audio for the next attempt only; any other
+        # restart tries the mic again. A working stream is never restarted for it.
+        microphone_failure = False
         while not self._stop.is_set():
+            microphone = bool(self.microphone) and not microphone_failure
             read_fd, write_fd = os.pipe()
             frames = stderr_reader = None
             stderr_tail = bytearray()
             stderr_finished = Event()
             process = None
+            microphone_failure = False
             try:
                 with self._lock:
                     if self._stop.is_set():
                         break
                     self._set_owner_state_locked(self._process, "starting")
+                    if microphone:
+                        self._microphone_state = "starting"
                 process = subprocess.Popen(
-                    self.command(write_fd, hardware),
+                    self.command(write_fd, hardware, microphone=microphone),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     pass_fds=(write_fd,),
@@ -921,6 +930,9 @@ class Service:
                         self._owner_deadline = time.monotonic() + 5
                         for header, cluster in decoded:
                             self._set_owner_state_locked(process, "online", header=header)
+                            if microphone:
+                                self._microphone_state = "active"
+                                self._microphone_reason = None
                             self._relay_cluster_locked(cluster, time.monotonic())
             except (OSError, ValueError) as exc:
                 with self._lock:
@@ -939,9 +951,21 @@ class Service:
                     if stderr_reader and stderr_reader.ident is not None:
                         stderr_reader.join()
                     process.stderr.close()
+                    stderr_text = stderr_tail.decode("utf-8", errors="replace")
+                    if microphone and process.returncode and not self._stop.is_set():
+                        reason = next((line for line in stderr_text.splitlines() if re.search(
+                            r"\[alsa @|cannot (open audio device|set (channel count|sample rate))"
+                            r"|Error opening input file " + re.escape(self.microphone), line,
+                            re.IGNORECASE,
+                        )), None)
+                        if reason:
+                            microphone_failure = True
+                            with self._lock:
+                                self._microphone_state = "unavailable"
+                                self._microphone_reason = reason
                     if process.returncode and not self._stop.is_set():
                         logger.warning("Camera capture exited (%s); stderr tail: %s",
-                                       process.returncode, stderr_tail.decode("utf-8", errors="replace"))
+                                       process.returncode, stderr_text)
                     process.stdout.close()
                 if frames:
                     frames.join()
@@ -949,7 +973,7 @@ class Service:
                 if read_fd is not None:
                     os.close(read_fd)
                 self.stop_recording()
-            if hardware:
+            if hardware and not microphone_failure:
                 hardware = False
             if not self._stop.wait(0.5):
                 with self._lock:
@@ -1025,6 +1049,8 @@ class Service:
         if self._process is not owner:
             return
         self._owner_state = state
+        if state in {"offline", "failed", "closing"} and self._microphone_state in {"active", "starting"}:
+            self._microphone_state = "offline"
         if state == "starting":
             self._owner_deadline = time.monotonic() + 5
         elif state not in {"online", "starting"}:
@@ -1204,6 +1230,7 @@ class Service:
                 preroll_reason=self._buffer.reason,
                 device=self.device,
                 capture_state=self._owner_state,
+                microphone=dict(state=self._microphone_state, reason=self._microphone_reason),
                 streaming=healthy,
                 decoder=self._decoder,
                 frames=self._frames,

@@ -45,5 +45,7 @@ Keep scratch files in the worktree, not /tmp, because /tmp has a small quota. Af
 ---
 ## Receiver ack
 
+I will keep capture online without audio when ffmpeg reports a microphone-open failure, expose the microphone state and reason, and retry while idle without interrupting a recording or reserved pre-roll. I will preserve stderr draining and nonblocking owner polling. Scope is the capture module, capture tests, and these 0041 handoffs. No open questions.
+
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)
