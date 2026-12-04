@@ -417,10 +417,7 @@ def create_app(store, telemetry=None, web_dir=None, *, camera_control=None,
         finally:
             clients.discard(ws)
             if camera_control is not None:
-                try:
-                    camera_control.disconnect(connection)
-                except (OSError, ValueError) as exc:
-                    store.runtime.publish_status("camera_control", {"command_error": str(exc)})
+                camera_control.disconnect(connection)
         return ws
 
     async def upload(request):

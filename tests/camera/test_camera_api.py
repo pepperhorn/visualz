@@ -436,9 +436,10 @@ def test_disconnect_stops_only_the_connections_active_hold(camera_api):
         fake.advance(control)
     assert fake.values["pan_speed"] == 80
     api.disconnect(first)
-    assert fake.values["pan_speed"] == 80
+    time.sleep(0.1)  # Several dead-man passes: the other connection's hold is untouched.
+    assert fake.values["pan_speed"] == 80 and api.hold_owner == second
     api.disconnect(second)
-    assert fake.values["pan_speed"] == 0
+    wait_for(lambda: fake.values["pan_speed"] == 0)
 
 
 def test_write_only_speed_controls_survive_polling_and_track_actual_writes(tmp_path):
@@ -519,6 +520,60 @@ def test_mixed_axis_save_recall_and_explicit_set_share_capability_rules(tmp_path
             fake.advance(control)
         api._publish_ptz()
         assert store.runtime.status()["camera_control"]["values"]["zoom_absolute"] == 40
+    finally:
+        api.close()
+        store.close()
+
+
+async def test_slow_zero_write_after_disconnect_does_not_block_server(tmp_path):
+    """Review r5: the stop ioctl runs on the dead-man thread, not the event loop."""
+    import asyncio
+    import struct
+    from aiohttp.test_utils import TestClient, TestServer
+    from visualz.camera import ptz
+    from visualz.server import create_app
+
+    entered = threading.Event()
+
+    class SlowStop(FakeV4L2):
+        slow = False
+
+        def __call__(self, fd, request, data):
+            if (self.slow and request == ptz.VIDIOC_S_CTRL
+                    and self.names.get(struct.unpack_from("=I", data)[0]) == "pan_speed"
+                    and struct.unpack_from("=i", data, 4)[0] == 0):
+                entered.set()
+                time.sleep(0.75)
+            return super().__call__(fd, request, data)
+
+    fake = SlowStop()
+    control = fake.controller()
+    store, capture = Store(tmp_path), Capture()
+    api = CameraAPI(store, capture, lambda device: control)
+    api.start()
+    try:
+        wait_for(lambda: api.ptz is not None)
+        async with TestClient(TestServer(create_app(store, camera_control=api))) as client:
+            ws = await client.ws_connect("/ws")
+            await ws.receive_json()
+            await ws.send_json(dict(type="command", target="camera", name="hold", args={"pan": 70}))
+            while (await ws.receive_json()).get("type") != "command":
+                pass
+            store.runtime.drain_commands()
+            await asyncio.to_thread(wait_for, lambda: control.status()["pending"])
+            fake.advance(control)
+            assert fake.values["pan_speed"] == 70
+            fake.slow = True
+            started = time.monotonic()
+            await ws.close()
+            assert await asyncio.to_thread(entered.wait, 1)
+            reply = await client.get("/api/stage/status")
+            assert reply.status == 200
+            other = await client.ws_connect("/ws")  # Setup takes no lock held across I/O.
+            await other.receive_json()
+            assert time.monotonic() - started < 0.5  # The zero write alone takes 0.75 s.
+            await other.close()
+            await asyncio.to_thread(wait_for, lambda: fake.values["pan_speed"] == 0)
     finally:
         api.close()
         store.close()

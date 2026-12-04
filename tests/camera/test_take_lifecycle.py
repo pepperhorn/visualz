@@ -67,14 +67,20 @@ class Capture:
         if take_id is None:
             self.manual_count += 1
         name = take_id or f"manual-{self.manual_count}"
-        self.active = dict(file=name, finalized=False, error=None)
+        self.active = dict(file=name, finalized=False, finalizing=False, error=None)
         return {"file": name}
 
     def stop_recording(self, *, stop_at=None):
         self.calls.append(("stop", self.active and self.active["file"]))
         if self.active:
-            self.active["finalized"] = True
+            self.active.update(finalized=True, finalizing=False)
         return self.status()
+
+    def exit_while_finalizing(self):
+        """Camera exit latched; capture ends the file but its final probe has not finished."""
+        self.streaming = False
+        if self.active and not self.active["finalized"]:
+            self.active.update(finalizing=True, error="Camera capture exited (1)")
 
     def unplug(self):
         self.streaming = False
@@ -88,8 +94,9 @@ class Capture:
         live = dict(streaming=self.streaming, capture_error=None if self.streaming else "offline",
                     recording=False, recording_error=None, error=None, preroll_available=True)
         if self.active:
-            live.update(recording=not self.active["finalized"],
-                        recording_finalized=self.active["finalized"], finalizing=False,
+            live.update(recording=not (self.active["finalized"] or self.active["finalizing"]),
+                        recording_finalized=self.active["finalized"],
+                        finalizing=self.active["finalizing"],
                         file=self.active["file"], recording_error=self.active["error"],
                         error=self.active["error"], video_packets=10, pending=False,
                         first_video_frame_verified=True, first_video_frame_monotonic=-1,
@@ -98,26 +105,35 @@ class Capture:
         return live
 
 
+class Clock:
+    """Host monotonic clock shared by the recorder and the stage."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def tick(self):
+        self.now += 1
+        return self.now
+
+
 class Recorder:
     """The recorder's event log: sequenced start/stop events in a 64-event window."""
 
-    def __init__(self, name="s0"):
+    def __init__(self, name="s0", clock=None):
         self.session, self.sequence, self.events = name, 0, []
-        self.take, self.count, self.clock = None, 0, 0.0
+        self.take, self.count, self.clock = None, 0, clock or Clock()
 
     def _event(self, action):
         self.sequence += 1
-        self.clock += 1
         event = dict(sequence=self.sequence, action=action, take_id=self.take["take_id"],
                      start_at=self.take["start_at"], take_timestamp="2026-12-04_12-00-00",
-                     stop_at=self.clock if action == "stop" else None)
+                     stop_at=self.clock.tick() if action == "stop" else None)
         self.events.append(event)
 
     def start(self):
         if self.take is None:
             self.count += 1
-            self.clock += 1
-            self.take = dict(take_id=f"{self.session}-T{self.count}", start_at=self.clock)
+            self.take = dict(take_id=f"{self.session}-T{self.count}", start_at=self.clock.tick())
             self._event("start")
 
     def stop(self):
@@ -132,10 +148,10 @@ class Recorder:
                     take_start_at=take.get("start_at"), take_timestamp="2026-12-04_12-00-00")
 
 
-def make_api(store=None, capture=None):
+def make_api(store=None, capture=None, clock=None):
     store, capture = store or Store(), capture or Capture()
-    # Link enabled before every take: all recorder start times are later than this.
-    return CameraAPI(store, capture, clock=lambda: 0.0), store, capture
+    # Link enabled at time 0, before every take unless the clock is shared and advanced.
+    return CameraAPI(store, capture, clock=(lambda: clock.now) if clock else lambda: 0.0), store, capture
 
 
 def run(api):
@@ -356,7 +372,8 @@ class Model:
         self.takes, self.manual = {}, None
         self.holder, self.holder_dead = None, False
         self.camera_ok, self.fail_armed = True, False
-        self.session = None
+        self.session, self.enable_at = None, 0.0
+        self.stopped = set()  # Takes whose Stop was applied while the link was on.
 
     def unplug(self):
         self.camera_ok = False
@@ -401,15 +418,24 @@ class Model:
         self.settle()
         kind = item[0]
         if kind in ("event", "open"):
-            key = (self.session, item[1]["take_id"])
-            if kind == "open" or item[1]["action"] == "start":
+            if self.enable_at is None:
+                return  # Link off: events are skipped, not deferred.
+            info = item[1]
+            key = (self.session, info["take_id"])
+            linked = info["start_at"] >= self.enable_at
+            if kind == "open":
                 if key not in self.takes:
                     self.start_take(key)
-            elif key not in self.takes:
-                self.takes[key] = ("failed", "Take start event was lost")
-            elif self.takes[key][0] == "recording":
-                self.takes[key] = ("finalized", None)
-                self.holder = None
+            elif info["action"] == "start":
+                if key not in self.takes and linked:
+                    self.start_take(key)
+            elif key in self.takes or linked:
+                if key not in self.takes:
+                    self.takes[key] = ("failed", "Take start event was lost")
+                elif self.takes[key][0] == "recording":
+                    self.takes[key] = ("finalized", None)
+                    self.holder = None
+                self.stopped.add(key)
         elif kind == "session":
             self.interrupt("restarted")
             self.session = item[1]
@@ -417,6 +443,10 @@ class Model:
             self.interrupt("lost")
         elif kind == "disconnect":
             self.interrupt("disconnected")
+        elif kind == "link":
+            self.enable_at = item[2] if item[1] else None
+            if not item[1]:
+                self.interrupt("disabled")
         elif kind == "manual" and item[1] == "start":
             if self.manual != ("recording", None) and self.holder is None:
                 error = self.capture_start()
@@ -432,11 +462,20 @@ class Model:
 
 
 class Receipt:
-    """Expected inbox: every delivered event exactly once, in order, with markers."""
+    """Expected inbox: every delivered event exactly once, in order, with markers.
 
-    def __init__(self):
+    Recorder events past `event_limit` queued events are dropped and counted in one
+    overflow gap; manual commands past `command_limit` are refused.
+    """
+
+    def __init__(self, event_limit, command_limit):
         self.items, self.session, self.sequence = [], None, 0
         self.online, self.resync = True, False
+        self.event_limit, self.command_limit = event_limit, command_limit
+        self.lost = 0
+
+    def queued(self, kind):
+        return sum(1 for item in self.items if item[0] == kind)
 
     def deliver(self, snapshot):
         if not self.online:
@@ -449,9 +488,15 @@ class Receipt:
             self.resync = True
         fresh = [e for e in events if e["sequence"] > self.sequence]
         if fresh and fresh[0]["sequence"] > self.sequence + 1:
-            self.items.append(("gap", fresh[0]["sequence"] - self.sequence - 1))
+            self.items.append(("gap", fresh[0]["sequence"] - self.sequence - 1, "window"))
+            self.lost += fresh[0]["sequence"] - self.sequence - 1
             self.resync = True
-        self.items += [("event", e) for e in fresh]
+        room = max(0, self.event_limit - self.queued("event"))
+        self.items += [("event", e) for e in fresh[:room]]
+        if len(fresh) > room:
+            self.items.append(("gap", len(fresh) - room, "overflow"))
+            self.lost += len(fresh) - room
+            self.resync = True
         self.sequence = fresh[-1]["sequence"] if fresh else self.sequence
         if self.resync:
             self.resync = False
@@ -461,7 +506,7 @@ class Receipt:
                                                 take_timestamp=snapshot["take_timestamp"])))
 
 
-def check(api, model, frozen, delivered):
+def check(api, model, frozen):
     assert set(api.takes) == set(model.takes)
     for key, (state, why) in model.takes.items():
         take = api.takes[key]
@@ -471,8 +516,8 @@ def check(api, model, frozen, delivered):
             assert take.result["take_covered"] is (state == "finalized")
             frozen.setdefault(key, deepcopy(take.result))
             assert take.result == frozen[key], key  # Terminal results never change.
-    for key in delivered:
-        assert api.takes[key].stop_received  # A completed take is never dropped.
+    for key in model.stopped:
+        assert api.takes[key].stop_received  # A received Stop is never dropped.
     expected = model.manual[0] if model.manual else None
     assert (api.manual.state if api.manual else None) == expected
     video = api.store.runtime.status()["video"]
@@ -485,25 +530,30 @@ def check(api, model, frozen, delivered):
 
 OPS = (["rec_start"] * 6 + ["rec_stop"] * 6 + ["deliver"] * 10 + ["eof"] * 2 +
        ["reconnect"] * 3 + ["restart"] + ["burst"] + ["manual_start"] * 2 +
-       ["manual_stop"] * 2 + ["unplug"] + ["recover"] * 2 + ["fail_start"] + ["process"] * 6)
+       ["manual_stop"] * 2 + ["unplug"] + ["recover"] * 2 + ["fail_start"] +
+       ["toggle_link"] * 2 + ["process"] * 6)
 
 
 def test_random_event_orders_match_reference_model():
+    from visualz.state.runtime import CommandQueueFull
+
     rng = random.Random(20261204)
+    coverage = dict(toggles=0, overflow=0, refused=0, max_inbox=0)
     for iteration in range(3000):
-        api, store, capture = make_api()
+        clock = Clock()
+        api, store, capture = make_api(clock=clock)
         api.take_history = 1 << 20  # Retention is tested separately; the model keeps all.
-        recorder, model, receipt = Recorder(), Model(), Receipt()
-        frozen, delivered, sessions = {}, set(), 0
+        # Small caps in some sequences reach both overflow paths.
+        api.event_limit = rng.choice((2, 6, 4096, 4096))
+        api.command_limit = rng.choice((1, 3, 32, 32))
+        recorder, model = Recorder(clock=clock), Model()
+        receipt = Receipt(api.event_limit, api.command_limit)
+        frozen, sessions = {}, 0
 
         def deliver():
-            snapshot = recorder.snapshot()
-            api.recorder_status(snapshot)
-            if receipt.online:
-                receipt.deliver(snapshot)
-                starts = {e["take_id"] for e in snapshot["take_events"] if e["action"] == "start"}
-                delivered.update((recorder.session, e["take_id"]) for e in snapshot["take_events"]
-                                 if e["action"] == "stop" and e["take_id"] in starts)
+            api.recorder_status(recorder.snapshot())
+            receipt.deliver(recorder.snapshot())
+            coverage["max_inbox"] = max(coverage["max_inbox"], len(receipt.items))
 
         def process(count):
             assert list(api.inbox) == receipt.items, iteration
@@ -513,7 +563,7 @@ def test_random_event_orders_match_reference_model():
             del receipt.items[:count]
             api.process_pending(count)
             api._publish_video()
-            check(api, model, frozen, ())  # Completeness is checked once all is applied.
+            check(api, model, frozen)
 
         for _ in range(rng.randint(1, 40)):
             op = rng.choice(OPS)
@@ -540,7 +590,7 @@ def test_random_event_orders_match_reference_model():
                     receipt.online = False
                     receipt.items.append(("disconnect",))
                 sessions += 1
-                recorder = Recorder(f"s{sessions}")
+                recorder = Recorder(f"s{sessions}", clock)
             elif op == "burst":
                 for _ in range(rng.choice((31, 32, 33))):
                     recorder.start()
@@ -549,8 +599,22 @@ def test_random_event_orders_match_reference_model():
                     recorder.start()
             elif op in ("manual_start", "manual_stop"):
                 action = op.split("_")[1]
-                getattr(api, f"{action}_recording")()
-                receipt.items.append(("manual", action))
+                full = receipt.queued("manual") >= receipt.command_limit
+                try:
+                    getattr(api, f"{action}_recording")()
+                    assert not full
+                    receipt.items.append(("manual", action))
+                except CommandQueueFull:
+                    assert full
+                    coverage["refused"] += 1
+            elif op == "toggle_link":
+                camera = store.state["settings"]["camera"]
+                camera["record_with_take"] = not camera["record_with_take"]
+                clock.tick()
+                api._settings_changed(store.state)  # What the Store subscriber delivers.
+                receipt.items.append(("link", camera["record_with_take"], clock.now))
+                receipt.resync = receipt.resync or camera["record_with_take"]
+                coverage["toggles"] += 1
             elif op == "unplug":
                 capture.unplug()
                 model.unplug()
@@ -561,6 +625,8 @@ def test_random_event_orders_match_reference_model():
                 capture.fail_next = model.fail_armed = True
             elif op == "process":
                 process(rng.randint(0, len(receipt.items)))
+        coverage["overflow"] += sum(1 for item in receipt.items
+                                    if item[0] == "gap" and item[2] == "overflow")
         # Stage shutdown at this point: everything accepted is applied, then shutdown.
         assert list(api.inbox) == receipt.items, iteration
         api.close()
@@ -568,7 +634,101 @@ def test_random_event_orders_match_reference_model():
             model.apply(item)
         model.settle()
         receipt.items.clear()
-        assert delivered <= set(model.takes)
-        check(api, model, frozen, delivered)
+        check(api, model, frozen)
+        assert api.lost_events == receipt.lost  # Every dropped event is counted.
         assert not any(take.open for take in api.takes.values())
         assert api.manual is None or not api.manual.open
+    # The generator must actually reach the boundaries it claims to cover.
+    assert coverage["toggles"] > 1000 and coverage["overflow"] > 100
+    assert coverage["refused"] > 100 and coverage["max_inbox"] > 150
+
+
+# Review r5 finding 1: refused manual commands cannot crowd out recorder events.
+def test_full_command_queue_keeps_final_snapshot_before_eof():
+    from visualz.state.runtime import CommandQueueFull
+
+    api, store, capture = make_api()
+    recorder = Recorder()
+    recorder.start()
+    api.recorder_status(recorder.snapshot())
+    run(api)
+    with pytest.raises(CommandQueueFull):
+        for _ in range(2000):  # The worker is held back.
+            api.stop_recording()
+    recorder.stop()
+    recorder.start()
+    recorder.stop()
+    api.recorder_status(recorder.snapshot())  # The recorder's final snapshot, then EOF.
+    api.recorder_disconnected()
+    api.close()
+    a, b = api.takes["s0", "s0-T1"], api.takes["s0", "s0-T2"]
+    assert a.state == "finalized" and a.stop_received and a.result["take_covered"]
+    assert b.state == "finalized" and b.result["take_covered"]
+    assert api.lost_events == 0
+
+
+def test_recorder_event_overflow_is_explicit_and_counted():
+    api, store, capture = make_api()
+    api.event_limit = 2
+    recorder = Recorder()
+    recorder.start()
+    api.recorder_status(recorder.snapshot())
+    run(api)
+    for _ in range(3):
+        recorder.stop()
+        recorder.start()
+    api.recorder_status(recorder.snapshot())
+    api.recorder_disconnected()
+    assert [item[0] for item in api.inbox] == ["event", "event", "gap", "open", "disconnect"]
+    video = run(api)
+    a, b = api.takes["s0", "s0-T1"], api.takes["s0", "s0-T2"]
+    assert a.state == "finalized"
+    assert b.state == "interrupted" and "camera inbox full" in b.result["take_error"]
+    # T4 is still recording on the recorder, so the open-take marker links it late.
+    late = api.takes["s0", "s0-T4"]
+    assert late.state == "interrupted" and late.late and "disconnected" in late.result["take_error"]
+    assert ("s0", "s0-T3") not in api.takes  # Both its events were dropped: counted below.
+    assert video["lost_events"] == api.lost_events == 4
+    recorder.stop()
+    api.recorder_connected()
+    assert run(api)["lost_events"] == 4  # Lasting until the stage restarts.
+
+
+# Review r5 finding 3.
+@pytest.mark.parametrize("end", ["eof", "shutdown", "stop"])
+def test_camera_exit_while_finalizing_wins_over_later_input(end):
+    api, store, capture = make_api()
+    recorder = Recorder()
+    recorder.start()
+    api.recorder_status(recorder.snapshot())
+    run(api)
+    capture.exit_while_finalizing()
+    if end == "eof":
+        api.recorder_disconnected()
+    elif end == "stop":
+        recorder.stop()
+        api.recorder_status(recorder.snapshot())
+    if end == "shutdown":
+        api.close()
+    else:
+        run(api)
+    take = api.takes["s0", "s0-T1"]
+    assert take.state == "failed"
+    assert take.result["take_error"] == "Camera capture exited (1)"
+
+
+# Review r5 finding 4.
+def test_manual_start_publishes_starting_and_clears_previous_result():
+    api, store, capture = make_api()
+    seen = []
+    capture.gate = lambda take_id: seen.append(deepcopy(store.runtime.status()["video"]["manual"]))
+    api.start_recording()
+    run(api)
+    assert seen[-1] == dict(state="starting", reason=None, file=None, error=None)
+    api.stop_recording()
+    assert run(api)["manual"]["state"] == "stopped"
+    capture.streaming = False
+    api.start_recording()
+    video = run(api)
+    assert seen[-1]["state"] == "starting"  # The stopped result is gone before setup.
+    assert video["manual"]["state"] == "failed" and video["manual"]["file"] is None

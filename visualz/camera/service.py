@@ -37,7 +37,6 @@ TRANSITIONS = {
         "stopping": {"stopped", "failed"},
     },
 }
-INBOX_LIMIT = 1024  # Recorder events past this wait in the recorder's own window.
 
 
 @dataclass
@@ -53,6 +52,7 @@ class Recording:
     stop_at: float | None = None
     stop_received: bool = False
     late: bool = False
+    fault: str | None = None
     file: str | None = None
     result: dict | None = None
 
@@ -87,12 +87,19 @@ class CameraAPI:
         self.motion_lock = threading.Lock()
         self.epoch, self.deadline = 0, None
         self.ptz = None
-        self.connections = set()
+        # Connection tokens use their own lock so WS setup/teardown never waits on device I/O.
+        self.connection_lock = threading.Lock()
+        self.connections, self.dropped = set(), set()
+        self.motion_wake = threading.Event()
         self.hold_owner = None
         self.threads = []
         # Receipt side, guarded by inbox_lock (no I/O under it).
         self.inbox_lock = threading.Lock()
         self.inbox = deque()
+        # Manual commands can be refused; recorder events cannot be offered again once the
+        # recorder exits, so they are only dropped past a large cap, and then counted.
+        self.command_limit, self.event_limit = 32, 4096
+        self.queued_commands = self.queued_events = 0
         self.wake = threading.Event()
         self.closing = False
         self.recorder_online = True
@@ -107,6 +114,7 @@ class CameraAPI:
         self.take_history = 64  # Runtime outcomes kept for status; open takes stay.
         self.manual = None
         self.capture_owner = None
+        self.lost_events = 0
         self.unsubscribe = store.subscribe(self._settings_changed)
         commands = {
             "absolute": self.absolute, "hold": self.hold, "stop_motion": self.stop_motion,
@@ -132,17 +140,16 @@ class CameraAPI:
 
     def connect(self):
         token = uuid4().hex
-        with self.motion_lock:
+        with self.connection_lock:
             self.connections.add(token)
         return token
 
     def disconnect(self, token):
-        with self.motion_lock:
+        """Invalidate the token now; the dead-man thread stops its hold off the event loop."""
+        with self.connection_lock:
             self.connections.discard(token)
-            if self.hold_owner == token:
-                self.deadline, self.hold_owner = None, None
-                if self.ptz:
-                    self.ptz.stop()
+            self.dropped.add(token)
+        self.motion_wake.set()
 
     def hold(self, pan=0, tilt=0, zoom=0, _received_at=None, _connection=None):
         received = self.clock() if _received_at is None else _received_at
@@ -173,8 +180,9 @@ class CameraAPI:
         with self.inbox_lock:
             if self.closing:
                 raise ValueError("Camera service is stopping")
-            if len(self.inbox) >= INBOX_LIMIT:
+            if self.queued_commands >= self.command_limit:
                 raise CommandQueueFull("Camera worker queue is full; retry later")
+            self.queued_commands += 1
             self._push("manual", action)
         return {"queued": True}
 
@@ -216,16 +224,20 @@ class CameraAPI:
                 self._push("session", self.rx_session)
             fresh = [event for event in events if event["sequence"] > self.rx_sequence]
             if fresh and fresh[0]["sequence"] > self.rx_sequence + 1:
-                self._push("gap", fresh[0]["sequence"] - self.rx_sequence - 1)
-                self.rx_sequence = fresh[0]["sequence"] - 1
+                self._push("gap", fresh[0]["sequence"] - self.rx_sequence - 1, "window")
                 self.resync = True
-            room = max(0, INBOX_LIMIT - len(self.inbox))
-            for event in fresh[:room]:
+            kept = fresh[:max(0, self.event_limit - self.queued_events)]
+            for event in kept:
                 self._push("event", dict(event))
-                self.rx_sequence = event["sequence"]
+            self.queued_events += len(kept)
+            if fresh:
+                self.rx_sequence = fresh[-1]["sequence"]
+            if len(kept) < len(fresh):
+                self._push("gap", len(fresh) - len(kept), "overflow")
+                self.resync = True
             # After a gap, a new session or enabling the link, the recorder's open take
-            # may have no applicable start event; queue it once all its events are in.
-            if self.resync and len(fresh) <= room:
+            # may have no applicable start event.
+            if self.resync:
                 self.resync = False
                 if status["state"] in ("recording", "paused") and status.get("take_id"):
                     self._push("open", dict(take_id=status["take_id"],
@@ -286,7 +298,9 @@ class CameraAPI:
             self.deadline, self.hold_owner = None, None
         elif action == "hold":
             owner = args["connection"]
-            if owner is not None and owner not in self.connections:
+            with self.connection_lock:
+                closed = owner is not None and owner not in self.connections
+            if closed:
                 raise ValueError("Hold connection is closed")
             if self.clock() >= args["expires"]:
                 self.ptz.stop()
@@ -344,11 +358,15 @@ class CameraAPI:
         self.store.runtime.publish_status("camera_control", {**status, "values": values})
 
     def _watch_motion(self):
-        while not self.quit.wait(0.025):
+        while not self.quit.is_set():
+            self.motion_wake.wait(0.025)
+            self.motion_wake.clear()
             try:
+                with self.connection_lock:
+                    dropped, self.dropped = self.dropped, set()
                 with self.motion_lock:
-                    if self.release.is_set() or (self.deadline is not None
-                                                 and self.clock() >= self.deadline):
+                    if self.release.is_set() or self.hold_owner in dropped or (
+                            self.deadline is not None and self.clock() >= self.deadline):
                         self.release.clear()
                         self.deadline, self.hold_owner = None, None
                         if self.ptz:
@@ -412,6 +430,10 @@ class CameraAPI:
                 if not self.inbox:
                     break
                 item = self.inbox.popleft()
+                if item[0] == "event":
+                    self.queued_events -= 1
+                elif item[0] == "manual":
+                    self.queued_commands -= 1
             applied += 1
             self._observe()
             try:
@@ -446,9 +468,11 @@ class CameraAPI:
         except Exception as exc:
             self._error(exc)
             return
+        # A recording error latched before a later input wins, however long finalizing takes.
+        owner.fault = owner.fault or _recording_error(live)
         if live.get("recording_finalized"):
-            reason = _recording_error(live) or "Video recording ended before it was stopped"
-            self._settle(owner, "failed", live, reason)
+            self._settle(owner, "failed", live,
+                         owner.fault or "Video recording ended before it was stopped")
 
     def _apply(self, item):
         kind = item[0]
@@ -461,7 +485,10 @@ class CameraAPI:
             self._interrupt("Recorder restarted; linked video stopped")
             self.session = item[1]
         elif kind == "gap":
-            self._interrupt("Recorder take events were lost; linked video stopped", always=True)
+            self.lost_events += item[1]
+            why = "camera inbox full" if item[2] == "overflow" else "recorder window rolled over"
+            self._interrupt(f"{item[1]} recorder take events were lost ({why}); "
+                            "linked video stopped", always=True)
         elif kind == "disconnect":
             self._interrupt("Recorder disconnected; linked video stopped")
         elif kind == "link":
@@ -554,7 +581,9 @@ class CameraAPI:
         except Exception as exc:
             status = {"recording": False, "error": str(exc), "recording_error": str(exc)}
         error = _recording_error(status)
-        if interrupted:
+        if owner.fault:
+            self._settle(owner, "failed", status, owner.fault)
+        elif interrupted:
             self._settle(owner, "interrupted", status, interrupted)
         elif error:
             self._settle(owner, "failed", status, error)
@@ -593,6 +622,7 @@ class CameraAPI:
         if take is not None:
             raise ValueError(f"Linked take {take.take_id} is recording video")
         manual = self.manual = Recording("manual", "starting")
+        self._publish_video()
         try:
             started = self.capture.start_recording()
         except Exception as exc:
@@ -668,6 +698,7 @@ class CameraAPI:
             else:
                 status["manual"] = dict(state=manual.state, reason=None, file=manual.file, error=None)
             owner = self.capture_owner
+            status["lost_events"] = self.lost_events
             status["linked_take"] = owner.take_id if owner is not None and owner.kind == "take" else None
             status["take_results"] = [
                 {"session": t.session, "take_id": t.take_id, "phase": t.state,
