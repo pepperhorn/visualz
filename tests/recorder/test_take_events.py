@@ -31,7 +31,9 @@ def test_actual_take_start_is_stable_and_failures_emit_stop(tmp_path, finish):
             recorder.submit(missing=200)
         stopped = recorder.status()
         end = stopped["take_events"][-1]
-        assert end == {**start, "action": "stop", "sequence": start["sequence"] + 1}
+        assert end["stop_at"] >= start["start_at"]
+        assert end == {**start, "action": "stop", "sequence": start["sequence"] + 1,
+                       "stop_at": stopped["take_stop_at"]}
         assert stopped["take_start_at"] == start["start_at"]
     finally:
         recorder.close()

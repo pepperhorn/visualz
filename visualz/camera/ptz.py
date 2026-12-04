@@ -18,7 +18,7 @@ import time
 VIDIOC_QUERYCTRL = 0xC0445624
 VIDIOC_G_CTRL = 0xC008561B
 VIDIOC_S_CTRL = 0xC008561C
-DISABLED, READ_ONLY = 1, 4
+DISABLED, READ_ONLY, WRITE_ONLY = 1, 4, 0x40
 DEVICE_GONE = {errno.ENODEV, errno.ENXIO, errno.ESHUTDOWN, errno.EBADF}
 QUERY = struct.Struct("=II32siiiiIII")
 CONTROL_IDS = {
@@ -59,6 +59,10 @@ class Control:
     @property
     def writable(self):
         return not self.flags & (DISABLED | READ_ONLY)
+
+    @property
+    def readable(self):
+        return not self.flags & (DISABLED | WRITE_ONLY)
 
     def normalize(self, value):
         if not math.isfinite(value):
@@ -120,6 +124,7 @@ class PTZController:
             raise
         self._condition = Condition()
         self._pending = {}
+        self._last_written = {}
         self._active_speeds = set()
         self._stop_pending = set()
         self._last_stop_attempt = -math.inf
@@ -151,6 +156,8 @@ class PTZController:
         return control.normalize(value)
 
     def _read(self, name):
+        if not self.controls[name].readable:
+            raise ValueError(f"{name} is write-only")
         data = bytearray(struct.pack("=Ii", self.controls[name].id, 0))
         try:
             self._ioctl(self.fd, VIDIOC_G_CTRL, data)
@@ -165,6 +172,7 @@ class PTZController:
         if name in SPEEDS and value:
             self._active_speeds.add(name)  # A failed ioctl may still have reached the device.
         self._ioctl(self.fd, VIDIOC_S_CTRL, data)
+        self._last_written[name] = value
         if name in SPEEDS and value == 0:
             self._active_speeds.discard(name)
 
@@ -178,7 +186,9 @@ class PTZController:
             return dict(
                 ptz=self.has_ptz,
                 message=None if self.has_ptz else "no PTZ",
-                controls={name: asdict(c) for name, c in self.controls.items()},
+                controls={name: {**asdict(c), "readable": c.readable, "writable": c.writable}
+                          for name, c in self.controls.items()},
+                last_written=dict(self._last_written),
                 moving=None
                 if self._gone
                 else bool(self._glide or self._active_speeds or self._stop_pending),

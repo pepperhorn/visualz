@@ -47,7 +47,11 @@ def ffmpeg(tmp_path):
 import os, sys, time, json
 from pathlib import Path
 args = sys.argv[1:]
-if '-show_data_hash' in args:
+if 'packet=pts_time,duration_time' in args:
+    import re
+    for base in re.findall(rb'\xe7\x82(..)\xa3\x85', Path(args[-1]).read_bytes()):
+        print(str(int.from_bytes(base, 'big') / 1000) + ',0.033333333')
+elif '-show_data_hash' in args:
     import hashlib
     print(json.dumps({'packets': [{'data_hash': 'SHA256:' + hashlib.sha256(b'x').hexdigest()}]}))
 elif '-count_packets' in args:
@@ -217,5 +221,74 @@ async def test_recorder_process_disconnect_stops_linked_video(tmp_path, ffmpeg):
                 assert "disconnected" in store.runtime.status()["video"]["command_error"]
     finally:
         gone.set()
+        await asyncio.to_thread(api.close)
+        store.close()
+
+
+async def test_completed_snapshot_is_processed_before_eof_with_busy_consumer(tmp_path):
+    import threading
+    from types import SimpleNamespace
+    from aiohttp import web
+
+    store = Store(tmp_path)
+    store.patch({"settings": {"camera": {"record_with_take": True}}})
+    calls = []
+    capture = SimpleNamespace(device="/dev/fake", start=lambda: None, close=lambda: None,
+                              start_recording=lambda **args: calls.append(("start", args)),
+                              stop_recording=lambda **args: calls.append(("stop", args)),
+                              status=lambda: {"recording": False})
+    def absent(device):
+        raise FileNotFoundError("no PTZ")
+    api = CameraAPI(store, capture, absent)
+    entered, release = threading.Event(), threading.Event()
+    update = api._recorder_update
+
+    def busy(status):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(3)
+        update(status)
+
+    api._recorder_update = busy
+    api.start()
+    sent = False
+
+    async def socket(request):
+        nonlocal sent
+        if sent:
+            raise web.HTTPServiceUnavailable()
+        sent = True
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        base = dict(state="idle", take_session="short", take_events=[],
+                    take_id=None, take_start_at=None, take_timestamp=None)
+        await ws.send_json(base)
+        assert await asyncio.to_thread(entered.wait, 1)
+        start_at = time.monotonic()
+        event = dict(take_id="complete", start_at=start_at, take_timestamp="2026-12-04_12-00-00")
+        await ws.send_json({**base, "take_events": [
+            dict(event, sequence=1, action="start", stop_at=None),
+            dict(event, sequence=2, action="stop", stop_at=time.monotonic()),
+        ]})
+        await ws.close()
+        return ws
+
+    remote_app = web.Application()
+    remote_app.router.add_get("/ws", socket)
+    try:
+        async with TestServer(remote_app) as remote:
+            async with TestClient(TestServer(create_app(
+                store, camera_control=api, recorder_url=str(remote.make_url(""))
+            ))):
+                await wait_for(lambda: entered.is_set() and not api.recorder_online)
+                assert not calls
+                release.set()
+                await wait_for(lambda: len(calls) == 2)
+                assert [action for action, _ in calls] == ["start", "stop"]
+                assert api.sequence == 2
+                assert api.interrupted_take is None
+                assert api.take_stop_at is not None
+    finally:
+        release.set()
         await asyncio.to_thread(api.close)
         store.close()

@@ -38,7 +38,7 @@ class Capture:
         self.recording = True
         return {}
 
-    def stop_recording(self):
+    def stop_recording(self, *, stop_at=None):
         self.recording = False
 
     def status(self):
@@ -182,7 +182,7 @@ def recorder_snapshot(events=(), *, state="idle", session="session"):
 
 def event(sequence, action, take_id="take1"):
     return dict(sequence=sequence, action=action, take_id=take_id,
-                start_at=time.monotonic(), take_timestamp="2026-12-04_12-00-00")
+                start_at=time.monotonic(), stop_at=time.monotonic() if action == "stop" else None, take_timestamp="2026-12-04_12-00-00")
 
 
 def test_short_take_events_reconnect_and_disabled_link(camera_api):
@@ -416,3 +416,86 @@ def test_disconnect_stops_only_the_connections_active_hold(camera_api):
     assert fake.values["pan_speed"] == 80
     api.disconnect(second)
     assert fake.values["pan_speed"] == 0
+
+
+def test_write_only_speed_controls_survive_polling_and_track_actual_writes(tmp_path):
+    from visualz.camera import ptz
+
+    class WriteOnly(FakeV4L2):
+        reads = []
+
+        def __call__(self, fd, request, data):
+            import struct
+            name = self.names.get(struct.unpack_from("=I", data)[0])
+            if request == ptz.VIDIOC_G_CTRL:
+                self.reads.append(name)
+                if name in ("pan_speed", "tilt_speed"):
+                    raise OSError(errno.EACCES, "write-only")
+            return super().__call__(fd, request, data)
+
+    fake = WriteOnly()
+    fake.flags.update(pan_speed=ptz.WRITE_ONLY, tilt_speed=ptz.WRITE_ONLY)
+    control = fake.controller()
+    store, capture = Store(tmp_path), Capture()
+    api = CameraAPI(store, capture, lambda device: control)
+    api.start()
+    try:
+        for _ in range(4):
+            api.hold(pan=70)
+            wait_for(lambda: api.hold_owner is None and api.deadline is not None)
+            for _ in range(3):
+                fake.advance(control)
+            time.sleep(.2)  # Poll every 200 ms while refreshing faster than expiry.
+            assert fake.values["pan_speed"] == 70
+            api._publish_ptz()
+            assert store.runtime.status()["camera_control"]["values"]["pan_speed"] == 70
+        with pytest.raises(ValueError, match="write-only"):
+            control.get("pan_speed")
+        assert fake.values["pan_speed"] == 70
+        assert "pan_speed" not in fake.reads and "tilt_speed" not in fake.reads
+        assert not store.runtime.status()["camera_control"]["error"]
+        api.stop_motion()
+        wait_for(lambda: fake.values["pan_speed"] == 0)
+        api._publish_ptz()
+        assert store.runtime.status()["camera_control"]["values"]["pan_speed"] == 0
+    finally:
+        api.close()
+        store.close()
+
+
+def test_mixed_axis_save_recall_and_explicit_set_share_capability_rules(tmp_path):
+    from visualz.camera import ptz
+
+    fake = FakeV4L2()
+    fake.flags.update(tilt_absolute=ptz.READ_ONLY, zoom_absolute=ptz.WRITE_ONLY)
+    fake.values.update(pan_absolute=7200, tilt_absolute=14400)
+    control = fake.controller()
+    store, capture = Store(tmp_path), Capture()
+    api = CameraAPI(store, capture, lambda device: control)
+    api.start()
+    try:
+        api.save_position(0)
+        wait_for(lambda: store.get()["settings"]["camera"]["positions"][0]["pan"] == 7200)
+        saved = store.get()["settings"]["camera"]["positions"][0]
+        assert saved["tilt"] == 14400  # Read-only is still readable for Save.
+        assert store.runtime.status()["camera_control"]["skipped_axes"] == {"zoom_absolute": "write-only"}
+        fake.values["pan_absolute"] = 0
+        api.recall_position(0, duration=.1)
+        wait_for(lambda: control.status()["moving"])
+        for _ in range(8):
+            fake.advance(control)
+        assert fake.values["pan_absolute"] == 7200
+        assert fake.values["tilt_absolute"] == 14400
+        skipped = store.runtime.status()["camera_control"]["skipped_axes"]
+        assert skipped == {"tilt_absolute": "read-only", "zoom_absolute": "write-only"}
+        api.absolute(tilt=0)
+        wait_for(lambda: "read-only" in (store.runtime.status()["camera_control"].get("command_error") or ""))
+        api.absolute(zoom=40)  # Absolute write needs no read; this axis remains usable.
+        wait_for(lambda: control.status()["pending"])
+        for _ in range(3):
+            fake.advance(control)
+        api._publish_ptz()
+        assert store.runtime.status()["camera_control"]["values"]["zoom_absolute"] == 40
+    finally:
+        api.close()
+        store.close()

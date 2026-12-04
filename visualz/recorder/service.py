@@ -45,6 +45,7 @@ class Recorder:
         self.failure_revision = 0
         self.take_id = None
         self.take_start_at = None
+        self.take_stop_at = None
         self.take_timestamp = None
         self.take_session = uuid4().hex
         self.take_events = deque(maxlen=64)
@@ -71,6 +72,7 @@ class Recorder:
                 take=self.take,
                 take_id=self.take_id,
                 take_start_at=self.take_start_at,
+                take_stop_at=self.take_stop_at,
                 take_timestamp=self.take_timestamp,
                 take_session=self.take_session,
                 take_events=[dict(event) for event in self.take_events],
@@ -90,10 +92,11 @@ class Recorder:
         if action == "stop" and not self._event_active:
             return
         self._event_active = action == "start"
+        self.take_stop_at = time.monotonic() if action == "stop" else None
         self.take_sequence += 1
         self.take_events.append(dict(
             sequence=self.take_sequence, action=action, take_id=self.take_id,
-            start_at=self.take_start_at, take_timestamp=self.take_timestamp,
+            start_at=self.take_start_at, stop_at=self.take_stop_at, take_timestamp=self.take_timestamp,
         ))
 
     def _request(self, kind, data):

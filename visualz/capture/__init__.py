@@ -363,6 +363,10 @@ class _Recording:
         self.first_packet_hash = None
         self.first_video_frame_verified = False
         self.first_frame_verification_error = None
+        self.video_start_monotonic = self.video_end_monotonic = None
+        self.last_video_frame_monotonic = None
+        self.video_span_error = None
+        self.last_relay_frame = None
         self.preroll = ()
         self.metadata = {}
         self.fallback = None
@@ -527,6 +531,8 @@ class _Recording:
                         self.error = self.error or "Recording contains no video packets"
                 if packets:
                     self._verify_first_frame()
+                    if self.first_video_frame_verified:
+                        self._probe_video_span()
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 with self.service._lock:
                     self.error = self.error or f"Video recording validation failed: {exc}"
@@ -556,6 +562,75 @@ class _Recording:
             with self.service._lock:
                 self.first_frame_verification_error = str(exc)
 
+    def _probe_video_span(self):
+        """Stream packet timestamps with bounded memory; map from the verified first packet."""
+        process = None
+        try:
+            process = subprocess.Popen(
+                [self.service.ffprobe, "-v", "error", "-select_streams", "v:0",
+                 "-show_packets", "-show_entries", "packet=pts_time,duration_time",
+                 "-of", "csv=p=0", f"/proc/self/fd/{self.fd}"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(self.fd,),
+            )
+            deadline, pending = time.monotonic() + 30, b""
+            first = low = high = None
+            last_duration = 1 / self.service.fps
+
+            def accept(line):
+                nonlocal first, low, high, last_duration
+                if not line.strip():
+                    return
+                fields = line.decode().strip().split(",")
+                pts = float(fields[0])
+                if not math.isfinite(pts):
+                    raise ValueError("Video packet timestamp is not finite")
+                try:
+                    duration = float(fields[1])
+                except (ValueError, IndexError):
+                    duration = 1 / self.service.fps
+                if not math.isfinite(duration) or duration <= 0:
+                    duration = 1 / self.service.fps
+                if first is None:
+                    first = low = high = pts
+                low = min(low, pts)
+                if pts >= high:
+                    high, last_duration = pts, duration
+
+            while True:
+                if time.monotonic() >= deadline:
+                    raise OSError("Video timestamp probe timed out")
+                ready, _, _ = select.select([process.stdout], [], [], 0.1)
+                if not ready:
+                    continue
+                data = os.read(process.stdout.fileno(), 65536)
+                if not data:
+                    if pending:
+                        accept(pending)
+                    break
+                pending += data
+                lines = pending.split(b"\n")
+                pending = lines.pop()
+                if len(pending) > 4096:
+                    raise ValueError("Invalid video timestamp probe output")
+                for line in lines:
+                    accept(line)
+            if process.wait(timeout=max(.01, deadline - time.monotonic())) != 0 or first is None:
+                raise ValueError("No verified video timestamps in finalized file")
+            with self.service._lock:
+                origin = self.metadata["first_video_frame_monotonic"] - first
+                self.video_start_monotonic = origin + low
+                self.last_video_frame_monotonic = origin + high
+                self.video_end_monotonic = origin + high + last_duration
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            with self.service._lock:
+                self.video_span_error = str(exc)
+        finally:
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+                process.stdout.close()
+
     def _write_metadata(self):
         with self.service._lock:
             metadata = dict(self.metadata)
@@ -583,6 +658,10 @@ class _Recording:
             video_packets=self.video_packets,
             first_video_frame_verified=self.first_video_frame_verified,
             first_frame_verification_error=self.first_frame_verification_error,
+            video_start_monotonic=self.video_start_monotonic,
+            video_end_monotonic=self.video_end_monotonic,
+            last_video_frame_monotonic=self.last_video_frame_monotonic,
+            video_span_error=self.video_span_error,
             file=str(self.path),
             elapsed=(self.finished or time.monotonic()) - self.started,
             file_size=self.bytes,
@@ -866,6 +945,8 @@ class Service:
                 self._first_frame_locked(recording, selected[0].monotonic)
             try:
                 recording.queue.put_nowait(data)
+                if last is not None:
+                    recording.last_relay_frame = self._clock_offset + last
             except Full:
                 recording.error = recording.error or "Video recording queue overflow"
                 recording.end.set()
@@ -1047,8 +1128,22 @@ class Service:
                 with self._lock:
                     self._buffer.resolve(preparing, error="Recording setup cancelled", finish=True)
 
-    def stop_recording(self):
+    def stop_recording(self, *, stop_at=None):
+        if stop_at is not None and not math.isfinite(stop_at):
+            raise ValueError("Invalid take stop time")
         with self._lifecycle:
+            deadline = time.monotonic() + .5
+            while stop_at is not None:
+                with self._lock:
+                    recording = self._recording
+                    if (recording is None or recording.end.is_set() or recording.error
+                            or self._owner_error_locked(self._process) is not None
+                            or (recording.last_relay_frame is not None
+                                and recording.last_relay_frame + 1 / self.fps >= stop_at)):
+                        break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or self._stop.wait(min(.02, remaining)):
+                    break
             with self._lock:
                 recording = self._end_recording_locked()
             if recording:

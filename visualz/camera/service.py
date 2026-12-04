@@ -3,6 +3,7 @@
 import threading
 import time
 from queue import Empty, Full, Queue
+from collections import deque
 from uuid import uuid4
 
 from visualz.state.runtime import CommandQueueFull
@@ -24,7 +25,7 @@ class CameraAPI:
         self.quit, self.release = threading.Event(), threading.Event()
         self.motion_lock = threading.Lock()
         self.recorder_lock = threading.Lock()
-        self.recorder_pending = None
+        self.recorder_messages = deque()
         self.epoch, self.deadline = 0, None
         self.ptz = None
         self.connections = set()
@@ -32,8 +33,8 @@ class CameraAPI:
         self.session, self.sequence, self.linked_take = None, 0, None
         self.link_enabled = False
         self.recorder_online = True
-        self.disconnect_pending = False
         self.interrupted_take = None
+        self.take_start_at, self.take_stop_at = None, None
         self.enable_at = (self.clock() if store.snapshot()["settings"]["camera"]["record_with_take"]
                           else None)
         self.unsubscribe = store.subscribe(self._settings_changed)
@@ -111,17 +112,24 @@ class CameraAPI:
             self.recorder_online = True
 
     def recorder_disconnected(self):
+        # EOF follows received snapshots, including completed takes awaiting disk I/O.
         with self.recorder_lock:
+            if (self.recorder_online and
+                    (not self.recorder_messages or self.recorder_messages[-1][0] != "disconnect")):
+                self.recorder_messages.append(("disconnect", None))
             self.recorder_online = False
-            self.disconnect_pending = True
-            self.recorder_pending = None
 
     def recorder_status(self, status):
-        # Full snapshots carry a bounded event log: retain the newest snapshot
-        # while recording setup is busy, rather than queueing duplicate logs.
         with self.recorder_lock:
-            if self.recorder_online:
-                self.recorder_pending = status
+            if not self.recorder_online:
+                return
+            if (self.recorder_messages and self.recorder_messages[-1][0] == "status"
+                    and self.recorder_messages[-1][1]["take_session"] == status["take_session"]):
+                self.recorder_messages[-1] = ("status", status)
+            elif len(self.recorder_messages) < 32:
+                self.recorder_messages.append(("status", status))
+            else:
+                raise CommandQueueFull("Recorder input overflow; some take events were lost")
 
     def start(self):
         self.threads = [threading.Thread(target=work, daemon=True, name=name)
@@ -136,6 +144,22 @@ class CameraAPI:
         if type(slot) is not int or not 0 <= slot < 6:
             raise ValueError("Position slot must be 0..5")
         return self.store.snapshot()["settings"]["camera"]["positions"][slot]
+
+    def _select_controls(self, names, *, read=False, write=False):
+        selected, skipped = [], {}
+        for name in names:
+            control = self.ptz.controls.get(name) if self.ptz else None
+            reason = ("unavailable" if control is None else
+                      "read-only" if write and not control.writable else
+                      "write-only" if read and not control.readable else None)
+            if reason:
+                skipped[name] = reason
+            else:
+                selected.append(name)
+        return selected, skipped
+
+    def _report_skipped(self, skipped):
+        self.store.runtime.publish_status("camera_control", {"skipped_axes": skipped})
 
     def _execute_motion(self, action, args):
         slot = args.get("slot")
@@ -153,6 +177,10 @@ class CameraAPI:
                       if args[key] is not None}
             if not values:
                 raise ValueError("Supply pan, tilt or zoom")
+            _, skipped = self._select_controls(values, write=True)
+            self._report_skipped(skipped)
+            if skipped:
+                raise ValueError(f"Cannot set axes: {skipped}")
             self.ptz.set(**values)
             self.deadline, self.hold_owner = None, None
         elif action == "hold":
@@ -165,20 +193,33 @@ class CameraAPI:
                 raise ValueError("Hold expired; refresh the hold command")
             speeds = {"pan_speed": args["pan"], "tilt_speed": args["tilt"],
                       "zoom_continuous": args["zoom"]}
-            # A generic camera may expose only some axes; reject unsupported moves.
-            speeds = {k: v for k, v in speeds.items()
-                      if v or (k in self.ptz.controls and self.ptz.controls[k].writable)}
+            selected, skipped = self._select_controls(speeds, write=True)
+            self._report_skipped(skipped)
+            requested = {name: reason for name, reason in skipped.items() if speeds[name]}
+            if requested:
+                raise ValueError(f"Cannot move axes: {requested}")
+            speeds = {name: speeds[name] for name in selected}
             self.ptz.hold(**speeds)
             self.deadline = args["expires"]
             self.hold_owner = owner
         elif action == "recall":
+            selected, skipped = self._select_controls(controls.values(), read=True, write=True)
+            self._report_skipped(skipped)
+            if not selected:
+                raise ValueError("No readable, writable position axes for recall")
             self.ptz.glide({control: position[key] for key, control in controls.items()
-                            if control in self.ptz.controls}, duration=args["duration"])
+                            if control in selected}, duration=args["duration"])
             self.deadline, self.hold_owner = None, None
         elif action in ("save", "rename"):
-            values = ({key: self.ptz.get(control) if control in self.ptz.controls else 0
-                       for key, control in controls.items()} if action == "save"
-                      else {"name": args["name"]})
+            if action == "save":
+                selected, skipped = self._select_controls(controls.values(), read=True)
+                self._report_skipped(skipped)
+                if not selected:
+                    raise ValueError("No readable position axes to save")
+                values = {key: self.ptz.get(control) for key, control in controls.items()
+                          if control in selected}
+            else:
+                values = {"name": args["name"]}
 
             def change(state):
                 state["settings"]["camera"]["positions"][slot].update(values)
@@ -189,12 +230,16 @@ class CameraAPI:
         values = {}
         if self.ptz and not self.ptz.status()["closed"]:
             try:
-                values = {name: self.ptz.get(name) for name in self.ptz.controls}
+                selected, _ = self._select_controls(self.ptz.controls, read=True)
+                values = {name: self.ptz.get(name) for name in selected}
             except OSError:
                 pass  # PTZController latches the device fault and stops motion.
         status = self.ptz.status() if self.ptz else {"ptz": False, "message": "PTZ unavailable"}
         if status.get("closed") or status.get("gone"):
             status["ptz"] = False
+        for name, value in status.get("last_written", {}).items():
+            if not self.ptz.controls[name].readable:
+                values[name] = value
         self.store.runtime.publish_status("camera_control", {**status, "values": values})
 
     def _watch_motion(self):
@@ -264,6 +309,7 @@ class CameraAPI:
         self.capture.start_recording(take_id=event["take_id"], start_at=event["start_at"],
                                      take_timestamp=event["take_timestamp"])
         self.linked_take = event["take_id"]
+        self.take_start_at, self.take_stop_at = event["start_at"], None
         self.store.runtime.publish_status("video", {"command_error": None})
 
     def _recorder_update(self, status):
@@ -299,7 +345,8 @@ class CameraAPI:
             if event["action"] == "start" and event["start_at"] >= boundary:
                 self._linked_start(event)
             elif event["action"] == "stop" and event["take_id"] == self.linked_take:
-                self.capture.stop_recording()
+                self.take_stop_at = event.get("stop_at")
+                self.capture.stop_recording(stop_at=self.take_stop_at)
                 self.linked_take = None
         # An already-active take may predate enabling or our first connection.
         if (enabling or not same_session) and status["state"] in ("recording", "paused"):
@@ -307,10 +354,7 @@ class CameraAPI:
                                     take_timestamp=status["take_timestamp"]))
 
     def _stop_disconnected(self):
-        with self.recorder_lock:
-            disconnected = self.disconnect_pending or not self.recorder_online
-            self.disconnect_pending = False
-        if disconnected and self.linked_take:
+        if self.linked_take:
             self.capture.stop_recording()
             self.interrupted_take, self.linked_take = self.linked_take, None
             self.store.runtime.publish_status("video", {
@@ -320,51 +364,72 @@ class CameraAPI:
     def _record_loop(self):
         while not self.quit.is_set():
             try:
-                self._stop_disconnected()
                 try:
                     action = self.record_jobs.get(timeout=0.1)
                 except Empty:
                     action = None
                 if action == "start":
                     self.capture.start_recording()
+                    self.take_start_at, self.take_stop_at = None, None
                 elif action == "stop":
                     self.capture.stop_recording()
                     self.linked_take = None
                 if action:
                     self.store.runtime.publish_status("video", {"command_error": None})
                 with self.recorder_lock:
-                    pending, self.recorder_pending = self.recorder_pending, None
-                if pending is not None and self.recorder_online:
-                    self._recorder_update(pending)
-                self._stop_disconnected()
+                    messages = list(self.recorder_messages)
+                    self.recorder_messages.clear()
+                for kind, payload in messages:
+                    try:
+                        if kind == "status":
+                            self._recorder_update(payload)
+                        else:
+                            self._stop_disconnected()
+                    except Exception as exc:
+                        self.store.runtime.publish_status("video", {"command_error": str(exc)})
                 if self.linked_take and not self.store.snapshot()["settings"]["camera"]["record_with_take"]:
                     self.capture.stop_recording()
                     self.linked_take = None
                     self.link_enabled = False
             except Exception as exc:
                 self.store.runtime.publish_status("video", {"command_error": str(exc)})
-            try:
-                status = self.capture.status()
-                offset = status.get("take_offset_ms")
-                verifying = status.get("recording", False) or status.get("finalizing", False)
-                status["take_covered"] = (not verifying and not status.get("error")
-                                          and status.get("video_packets", 0) > 0
-                                          and status.get("first_video_frame_verified", False)
-                                          and status.get("first_video_frame_monotonic") is not None
-                                          and not status.get("pending", False)
-                                          and offset is not None and offset >= 0
-                                          and not status.get("preroll_fallback"))
-                status["coverage_state"] = ("covered" if status["take_covered"] else
-                                            "pending_verification" if verifying else "uncovered")
-                status["coverage_error"] = (
-                    "Video pre-roll does not cover the audio take start"
-                    if (self.linked_take and not status["take_covered"]
-                        and (not verifying or offset is None or offset < 0
-                             or status.get("preroll_fallback"))) else None)
-                status["linked_take"] = self.linked_take
-                self.store.runtime.publish_status("video", status)
-            except Exception as exc:
-                self.store.runtime.publish_status("video", {"error": str(exc)})
+            self._publish_video()
+
+    def _publish_video(self):
+        try:
+            status = self.capture.status()
+            offset = status.get("take_offset_ms")
+            verifying = status.get("recording", False) or status.get("finalizing", False)
+            video_start = status.get("video_start_monotonic")
+            video_end = status.get("video_end_monotonic")
+            spans_take = (self.take_start_at is not None and self.take_stop_at is not None
+                          and self.take_stop_at >= self.take_start_at
+                          and video_start is not None and video_end is not None
+                          and video_start <= self.take_start_at
+                          and video_end + 1e-6 >= self.take_stop_at)
+            status["take_start_at"], status["take_stop_at"] = self.take_start_at, self.take_stop_at
+            status["take_covered"] = (spans_take and not verifying and not status.get("error")
+                                      and status.get("video_packets", 0) > 0
+                                      and status.get("first_video_frame_verified", False)
+                                      and status.get("first_video_frame_monotonic") is not None
+                                      and not status.get("pending", False)
+                                      and offset is not None and offset >= 0
+                                      and not status.get("preroll_fallback"))
+            status["coverage_state"] = ("covered" if status["take_covered"] else
+                                        "pending_verification" if verifying else "uncovered")
+            coverage_error = None
+            if self.take_start_at is not None and not status["take_covered"]:
+                if not verifying:
+                    coverage_error = (status.get("error") or status.get("video_span_error") or
+                                      ("Audio take stop time is unknown" if self.take_stop_at is None else
+                                       "Video does not span the whole audio take"))
+                elif offset is None or offset < 0 or status.get("preroll_fallback"):
+                    coverage_error = "Video pre-roll does not cover the audio take start"
+            status["coverage_error"] = coverage_error
+            status["linked_take"] = self.linked_take
+            self.store.runtime.publish_status("video", status)
+        except Exception as exc:
+            self.store.runtime.publish_status("video", {"error": str(exc)})
 
     def close(self):
         self.unsubscribe()
