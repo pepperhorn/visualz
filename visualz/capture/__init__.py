@@ -11,6 +11,7 @@ import os
 import json
 import hashlib
 import math
+import logging
 from queue import Empty, Full, Queue
 import re
 import select
@@ -26,6 +27,9 @@ from .storage import RecordingDrive
 
 CLUSTER = b"\x1f\x43\xb6\x75"
 MAX_CLUSTER = 16 * 1024 * 1024
+STDERR_TAIL_BYTES = 4096
+PREVIEW_READER_TIMEOUT = 1.0
+logger = logging.getLogger(__name__)
 
 
 class ClusterParser:
@@ -682,7 +686,7 @@ class Service:
         capture_size=(1920, 1080),
         frame_size=(640, 360),
         fps=30,
-        microphone="hw:CARD=Tiny,DEV=0",
+        microphone="plughw:CARD=Tiny,DEV=0",
         expected_uuid=None,
         minimum_free_bytes=256 * 1024 * 1024,
         preroll_max_bytes=8 * 1024 * 1024,
@@ -726,6 +730,7 @@ class Service:
         self._capture_started = Event()
         self._capture_started.set()
         self._frame_time = 0
+        self._last_read_time = None
         self._error = None
         self._frames = self._dropped = self._restarts = self._last_read = 0
         self._decoder = "software"
@@ -757,7 +762,8 @@ class Service:
             self.device,
         ]
         if self.microphone:
-            command += ["-thread_queue_size", "256", "-f", "alsa", "-i", self.microphone]
+            microphone = "plug" + self.microphone if self.microphone.startswith("hw:") else self.microphone
+            command += ["-thread_queue_size", "256", "-f", "alsa", "-i", microphone]
         command += ["-map", "0:v:0", "-c:v", "copy"]
         if self.microphone:
             command += ["-map", "1:a:0", "-c:a", "aac", "-b:a", "128k"]
@@ -823,16 +829,26 @@ class Service:
             with self._lock:
                 if self._process is not owner or self._owner_state not in {"starting", "online"}:
                     return
-                if self._frames > self._last_read:
+                now = time.monotonic()
+                if (self._last_read_time is not None
+                        and now - self._last_read_time < PREVIEW_READER_TIMEOUT
+                        and self._frames > self._last_read):
                     self._dropped += 1
-                self._frame, self._frame_time = image, time.monotonic()
+                self._frame, self._frame_time = image, now
                 self._frames += 1
+
+    @staticmethod
+    def _read_stderr(stream, tail):
+        while chunk := stream.read(STDERR_TAIL_BYTES):
+            tail.extend(chunk)
+            del tail[:-STDERR_TAIL_BYTES]
 
     def _run(self):
         hardware = self.vaapi and self.input_format == "h264"
         while not self._stop.is_set():
             read_fd, write_fd = os.pipe()
-            frames = None
+            frames = stderr_reader = None
+            stderr_tail = bytearray()
             process = None
             try:
                 with self._lock:
@@ -842,10 +858,14 @@ class Service:
                 process = subprocess.Popen(
                     self.command(write_fd, hardware),
                     stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
                     pass_fds=(write_fd,),
                     bufsize=0,
                 )
+                stderr_reader = Thread(
+                    target=self._read_stderr, args=(process.stderr, stderr_tail), daemon=True
+                )
+                stderr_reader.start()
                 with self._lock:
                     if self._stop.is_set() or self._closing:
                         break
@@ -903,6 +923,12 @@ class Service:
                     if process.poll() is None:
                         process.terminate()
                     reap(process)
+                    if stderr_reader and stderr_reader.ident is not None:
+                        stderr_reader.join()
+                    process.stderr.close()
+                    if process.returncode and not self._stop.is_set():
+                        logger.warning("Camera capture exited (%s); stderr tail: %s",
+                                       process.returncode, stderr_tail.decode("utf-8", errors="replace"))
                     process.stdout.close()
                 if frames:
                     frames.join()
@@ -964,7 +990,9 @@ class Service:
             return None
         try:
             image = self._frame
-            self._last_read = self._frames
+            if image is not None:
+                self._last_read = self._frames
+                self._last_read_time = time.monotonic()
         finally:
             self._lock.release()
         return image.copy() if image is not None else None
@@ -993,6 +1021,7 @@ class Service:
         else:
             self._buffer.reset(error or f"Camera capture is {state}")
             self._frame = None
+            self._last_read_time = None
             self._clock_offset = self._wall_offset = None
         if error is not None:
             self._error = error

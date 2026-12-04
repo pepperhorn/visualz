@@ -114,7 +114,7 @@ def test_frames_snapshot_and_recording_share_owner(capture):
     assert service.snapshot().getpixel((0, 0)) == (100, 50, 20)
     assert service.status()["decoder"] == "software"
     assert service.status()["restarts"] >= 1  # failed VAAPI has fallen back
-    assert service.status()["dropped_frames"] > 0
+    wait_for(lambda: service.status()["dropped_frames"] > 0)
     result = service.start_recording("take123", take_timestamp="2026-12-03_10-00-00")
     assert Path(result["file"]).name == "2026-12-03_10-00-00-take123-camera.mp4"
     wait_for(lambda: service.status()["file_size"] > 0)
@@ -200,7 +200,7 @@ def test_commands_stream_copy_mic_vaapi_and_mjpeg():
     command = service.command(99, True)
     assert command.count("/dev/video0") == 1
     assert command[command.index("-c:v") + 1] == "copy"
-    assert "hw:CARD=Tiny,DEV=0" in command
+    assert "plughw:CARD=Tiny,DEV=0" in command
     assert "hwdownload,format=nv12,scale=640:360" in command
     assert command[-1] == "pipe:99"
     service = Service(input_format="mjpeg", microphone=None)
@@ -865,3 +865,60 @@ def test_close_during_capture_launch_does_not_hold_state_lock_or_publish_owner(
     assert service._process is None
     assert service.status()["capture_state"] == "offline"
     assert all(process.poll() is not None for process in processes)
+
+
+def test_explicit_hw_microphone_uses_alsa_adaptation():
+    command = Service(microphone="hw:CARD=Tiny,DEV=0").command(99, False)
+    assert command[command.index("alsa") + 2] == "plughw:CARD=Tiny,DEV=0"
+    assert "hw:CARD=Tiny,DEV=0" not in command
+
+
+def test_preview_drops_require_a_recent_reader(monkeypatch):
+    service = Service(frame_size=(1, 1))
+    owner = object()
+    service._process = owner
+    service._owner_state = "online"
+    now = 10.0
+    monkeypatch.setattr("visualz.capture.time.monotonic", lambda: now)
+
+    def frames(count):
+        service._read_frames(BytesIO(b"\x01\x02\x03" * count), owner)
+
+    # Opening the preview before the first image does not activate a reader.
+    assert service.latest_frame() is None
+    frames(5)
+    assert service._frames == 5
+    assert service._dropped == 0
+    assert service.latest_frame().size == (1, 1)
+    frames(1)
+    assert service._dropped == 0
+    frames(2)
+    assert service._dropped == 2
+    now += 1.1
+    frames(5)
+    assert service._dropped == 2
+    service.latest_frame()
+    frames(2)
+    assert service._dropped == 3
+
+
+def test_failed_capture_logs_bounded_stderr(tmp_path, caplog):
+    script = tmp_path / "failed-ffmpeg"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "os.write(2, b'x' * 100000 + b'cannot set channel count to 2\\n')\n"
+        "sys.exit(251)\n"
+    )
+    script.chmod(0o755)
+    service = Service(ffmpeg=str(script), vaapi=False)
+    service.start()
+    try:
+        wait_for(lambda: any("stderr tail:" in record.message for record in caplog.records))
+        messages = [r.message for r in caplog.records if "stderr tail:" in r.message]
+        assert "Camera capture exited (251)" in messages[0]
+        assert messages[0].endswith("cannot set channel count to 2\n")
+        assert len(messages[0].split("stderr tail: ", 1)[1]) == 4096
+        assert "251" in service.status()["capture_error"]
+    finally:
+        service.close()
