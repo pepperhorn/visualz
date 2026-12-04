@@ -53,5 +53,7 @@ Keep scratch files in the worktree, not /tmp, because /tmp has a small quota. Th
 ---
 ## Receiver ack
 
+I will default camera audio to ALSA plughw, retain a bounded ffmpeg stderr tail for failed exits, and count preview overwrites only for a recently active reader. I will add the Cloudflare cache ignore, test these behaviors, run verification and orch-deslop, and return a draft PR. Scope and ownership are clear; no open questions. GBrain context read: projects/visualz-camera-api-0027-t3 (capture status and lifecycle context).
+
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)

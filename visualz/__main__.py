@@ -44,8 +44,8 @@ def main():
     parser.add_argument("--size", type=size_arg, default=None)
     parser.add_argument("--live-camera", help="UVC device for live capture (otherwise stills only)")
     parser.add_argument("--camera-format", choices=("h264", "mjpeg"), default="h264")
-    parser.add_argument("--camera-microphone", default="hw:CARD=Tiny,DEV=0",
-                        help="ALSA scratch mic; empty string disables it")
+    parser.add_argument("--camera-microphone", default="plughw:CARD=Tiny,DEV=0",
+                        help="ALSA scratch mic (hw: uses plughw: for channel/rate adaptation); empty string disables it")
     parser.add_argument("--recording-uuid", help="Pinned VZREC filesystem UUID")
     parser.add_argument("--recorder-url", default="http://127.0.0.1:5212",
                         help="Loopback recorder URL; take timing requires the same host")
