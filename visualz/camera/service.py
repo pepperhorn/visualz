@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from queue import Empty, Full, Queue
 from uuid import uuid4
 
+from visualz.camera.ptz import HoldCancellation
 from visualz.state.runtime import CommandQueueFull
 
 # Take: armed -> starting -> recording -> stopping -> finalized | failed | interrupted.
@@ -90,12 +91,14 @@ class CameraAPI:
         # Connection tokens use their own lock so WS setup/teardown never waits on device I/O.
         self.connection_lock = threading.Lock()
         self.connections, self.dropped = set(), set()
+        self.connection_cancels = {}
         self.motion_wake = threading.Event()
         self.hold_owner = None
         self.threads = []
         # Receipt side, guarded by inbox_lock (no I/O under it).
         self.inbox_lock = threading.Lock()
         self.inbox = deque()
+        self.pending_summaries = []
         # Manual commands can be refused; recorder events cannot be offered again once the
         # recorder exits, so they are only dropped past a large cap, and then counted.
         self.command_limit, self.event_limit = 32, 4096
@@ -142,12 +145,16 @@ class CameraAPI:
         token = uuid4().hex
         with self.connection_lock:
             self.connections.add(token)
+            self.connection_cancels[token] = HoldCancellation()
         return token
 
     def disconnect(self, token):
         """Invalidate the token now; the dead-man thread stops its hold off the event loop."""
         with self.connection_lock:
             self.connections.discard(token)
+            cancelled = self.connection_cancels.pop(token, None)
+            if cancelled is not None:
+                cancelled.set()
             self.dropped.add(token)
         self.motion_wake.set()
 
@@ -219,30 +226,54 @@ class CameraAPI:
             events = status["take_events"]
             if status["take_session"] != self.rx_session:
                 self.rx_session = status["take_session"]
+                self.pending_summaries.clear()
                 self.rx_sequence = events[0]["sequence"] - 1 if events else 0
                 self.resync = True
                 self._push("session", self.rx_session)
             fresh = [event for event in events if event["sequence"] > self.rx_sequence]
-            if fresh and fresh[0]["sequence"] > self.rx_sequence + 1:
-                self._push("gap", fresh[0]["sequence"] - self.rx_sequence - 1, "window")
+            if fresh:
+                stopped = {event["take_id"] for event in fresh if event["action"] == "stop"}
+                for pending in self.pending_summaries:
+                    opened = pending["open"]
+                    # Later events can retire an open take across manual/link markers too.
+                    if opened is not None and (opened["take_id"] in stopped
+                                              or opened["take_id"] != fresh[0]["take_id"]):
+                        pending["open"] = None
+            missing = (max(0, fresh[0]["sequence"] - self.rx_sequence - 1) if fresh else 0)
+            # A tail summary owns the overflow interval until events can be retained again.
+            summary = self.inbox[-1][1] if self.inbox and self.inbox[-1][0] == "overflow" else None
+            if missing:
+                if summary is not None:
+                    summary["lost"] += missing
+                else:
+                    self._push("gap", missing, "window")
                 self.resync = True
             kept = fresh[:max(0, self.event_limit - self.queued_events)]
             for event in kept:
                 self._push("event", dict(event))
             self.queued_events += len(kept)
+            if kept:
+                summary = None
             if fresh:
                 self.rx_sequence = fresh[-1]["sequence"]
             if len(kept) < len(fresh):
-                self._push("gap", len(fresh) - len(kept), "overflow")
+                if summary is None:
+                    summary = {"lost": 0, "open": None}
+                    self.pending_summaries.append(summary)
+                    self._push("overflow", summary)
+                summary["lost"] += len(fresh) - len(kept)
                 self.resync = True
-            # After a gap, a new session or enabling the link, the recorder's open take
-            # may have no applicable start event.
-            if self.resync:
+            opened = (dict(take_id=status["take_id"], start_at=status["take_start_at"],
+                           take_timestamp=status["take_timestamp"])
+                      if status["state"] in ("recording", "paused") and status.get("take_id")
+                      else None)
+            if summary is not None:
+                summary["open"] = opened
                 self.resync = False
-                if status["state"] in ("recording", "paused") and status.get("take_id"):
-                    self._push("open", dict(take_id=status["take_id"],
-                                            start_at=status["take_start_at"],
-                                            take_timestamp=status["take_timestamp"]))
+            elif self.resync:
+                self.resync = False
+                if opened:
+                    self._push("open", opened)
 
     def start(self):
         self.threads = [threading.Thread(target=work, daemon=True, name=name)
@@ -300,6 +331,7 @@ class CameraAPI:
             owner = args["connection"]
             with self.connection_lock:
                 closed = owner is not None and owner not in self.connections
+                cancelled = self.connection_cancels.get(owner)
             if closed:
                 raise ValueError("Hold connection is closed")
             if self.clock() >= args["expires"]:
@@ -314,7 +346,8 @@ class CameraAPI:
             if requested:
                 raise ValueError(f"Cannot move axes: {requested}")
             speeds = {name: speeds[name] for name in selected}
-            self.ptz.hold(**speeds)
+            cancellation = cancelled if cancelled is not None else HoldCancellation()
+            self.ptz.hold(_guard=lambda: cancellation.claim(args["expires"], self.clock), **speeds)
             self.deadline = args["expires"]
             self.hold_owner = owner
         elif action == "recall":
@@ -430,7 +463,10 @@ class CameraAPI:
                 if not self.inbox:
                     break
                 item = self.inbox.popleft()
-                if item[0] == "event":
+                if item[0] == "overflow":
+                    self.pending_summaries = [pending for pending in self.pending_summaries
+                                              if pending is not item[1]]
+                elif item[0] == "event":
                     self.queued_events -= 1
                 elif item[0] == "manual":
                     self.queued_commands -= 1
@@ -478,6 +514,10 @@ class CameraAPI:
         kind = item[0]
         if kind == "event":
             self._apply_event(item[1])
+        elif kind == "overflow":
+            self._apply(("gap", item[1]["lost"], "overflow"))
+            if item[1]["open"] is not None:
+                self._apply(("open", item[1]["open"]))
         elif kind == "open":
             if self.enable_at is not None and (self.session, item[1]["take_id"]) not in self.takes:
                 self._begin_take(item[1], late=True)

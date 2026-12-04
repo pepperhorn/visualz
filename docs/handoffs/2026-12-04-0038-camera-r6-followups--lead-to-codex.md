@@ -43,5 +43,7 @@ Keep scratch files in the worktree, not /tmp (small quota).
 ---
 ## Receiver ack
 
+I will reproduce both r6 findings, carry hold cancellation to PTZ dispatch, and bound overflow accounting with latest-state reconciliation. Keep retained events and EOF ordered and all r5 regressions passing. Lead approved additive cancellable hold dispatch in `visualz/camera/ptz.py`, including pending-speed coverage. GBrain consulted: `projects/visualz-camera-api-0027-t3`. No open questions.
+
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)
