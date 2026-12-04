@@ -5,6 +5,8 @@
 - **Ledger:** 0044 (quick lane, S32)
 - **Branch:** orch/0044-intel-va-driver
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-94686d58-daad061acfd0a061
+- **PR:** https://github.com/pepperhorn/visualz/pull/61 (draft)
+- **Implementation commit:** 1295135
 - **Base commit:** 3a5b348
 - **Status:** closed
 
