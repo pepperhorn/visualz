@@ -52,3 +52,10 @@ None. Lead must re-check the physical mono mic on videopc after merge.
 - **Out-of-scope issues found:** none.
 - **Follow-ups:** physical videopc test by the lead; preview dropped_frames remains a count of overwrites for an active consumer, not H.264 packet loss.
 - **For GBrain (lead to promote):** ALSA hw input may reject a mono Tiny mic because ffmpeg requests stereo; plughw adapts channels/rate.
+
+## Review r1 fix
+- **Review:** https://github.com/pepperhorn/visualz/pull/56#pullrequestreview-6184528107 (P3, inherited stderr prevents EOF).
+- **Root cause:** the stderr reader used blocking reads and cleanup joined it until EOF. A helper inheriting stderr could outlive ffmpeg indefinitely.
+- **Fix:** make stderr nonblocking and poll readability at 50 ms intervals. After ffmpeg is reaped, signal the collector to perform one nonblocking read of at most 64 KiB and exit. Retain only the final 4096 bytes. Cleanup joins that finite collector and closes the stream; all pipe I/O and logging remain outside Service._lock.
+- **Regression coverage:** wrappers spawn a helper that keeps stderr open for 60 seconds. The exit-251 case must restart within two seconds; close must also finish within two seconds. Both pass. Restoring the blocking reader made both regressions fail in 4.23 seconds; the fixed reader was restored before verification.
+- **Verification:** focused stderr tests: `3 passed, 37 deselected in 1.05s`. Ruff: `All checks passed!`. Full pytest: `926 passed, 309 skipped in 212.34s`. Orch-deslop found no cleanup needed; full verification rerun passed: `All checks passed!`; `926 passed, 309 skipped in 213.16s`. Optional browser/display skips remain unchanged.

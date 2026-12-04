@@ -922,3 +922,51 @@ def test_failed_capture_logs_bounded_stderr(tmp_path, caplog):
         assert "251" in service.status()["capture_error"]
     finally:
         service.close()
+
+
+@pytest.mark.parametrize("operation", ["restart", "close"])
+def test_inherited_stderr_does_not_block_capture_cleanup(tmp_path, operation, caplog):
+    import signal
+    from threading import Thread
+
+    script = tmp_path / "inherited-stderr-ffmpeg"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        f"directory = Path({str(tmp_path)!r})\n"
+        "first = not list(directory.glob('helper-*'))\n"
+        "helper = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+        "stdout=subprocess.DEVNULL)\n"
+        "(directory / f'helper-{os.getpid()}').write_text(str(helper.pid))\n"
+        "os.write(2, b'helper retains stderr\\n')\n"
+        f"if first and {operation == 'restart'!r}: sys.exit(251)\n"
+        "time.sleep(60)\n"
+    )
+    script.chmod(0o755)
+    service = Service(ffmpeg=str(script), vaapi=False)
+    closer = None
+    service.start()
+    try:
+        wait_for(lambda: list(tmp_path.glob("helper-*")))
+        if operation == "restart":
+            deadline = time.monotonic() + 2
+            while len(list(tmp_path.glob("helper-*"))) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert len(list(tmp_path.glob("helper-*"))) == 2
+            assert service.status()["restarts"] >= 1
+            assert any("Camera capture exited (251)" in r.message
+                       and "helper retains stderr" in r.message for r in caplog.records)
+        closer = Thread(target=service.close, daemon=True)
+        closer.start()
+        closer.join(2)
+        assert not closer.is_alive(), "capture close waited for inherited stderr EOF"
+    finally:
+        for marker in tmp_path.glob("helper-*"):
+            try:
+                os.kill(int(marker.read_text()), signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        if closer:
+            closer.join(5)
+        service.close()

@@ -838,10 +838,19 @@ class Service:
                 self._frames += 1
 
     @staticmethod
-    def _read_stderr(stream, tail):
-        while chunk := stream.read(STDERR_TAIL_BYTES):
+    def _read_stderr(stream, tail, finished):
+        os.set_blocking(stream.fileno(), False)
+        while True:
+            final_read = finished.is_set()
+            if not final_read and not select.select([stream], [], [], 0.05)[0]:
+                continue
+            chunk = stream.read(65536 if final_read else STDERR_TAIL_BYTES)
+            if not chunk:
+                return
             tail.extend(chunk)
             del tail[:-STDERR_TAIL_BYTES]
+            if final_read:
+                return
 
     def _run(self):
         hardware = self.vaapi and self.input_format == "h264"
@@ -849,6 +858,7 @@ class Service:
             read_fd, write_fd = os.pipe()
             frames = stderr_reader = None
             stderr_tail = bytearray()
+            stderr_finished = Event()
             process = None
             try:
                 with self._lock:
@@ -863,7 +873,7 @@ class Service:
                     bufsize=0,
                 )
                 stderr_reader = Thread(
-                    target=self._read_stderr, args=(process.stderr, stderr_tail), daemon=True
+                    target=self._read_stderr, args=(process.stderr, stderr_tail, stderr_finished), daemon=True
                 )
                 stderr_reader.start()
                 with self._lock:
@@ -923,6 +933,7 @@ class Service:
                     if process.poll() is None:
                         process.terminate()
                     reap(process)
+                    stderr_finished.set()
                     if stderr_reader and stderr_reader.ident is not None:
                         stderr_reader.join()
                     process.stderr.close()
