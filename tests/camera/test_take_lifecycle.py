@@ -36,7 +36,11 @@ class Store:
 
 
 class Capture:
-    """One recording slot, like visualz.capture.Service. Unplug ends the file with an error."""
+    """One recording slot, like visualz.capture.Service. Unplug ends the file with an error.
+
+    Models the start hooks too: receipt holds `pending`, and stage shutdown cancels only
+    starts that would wait on a stalled microphone retry.
+    """
 
     device = "/dev/fake"
 
@@ -46,6 +50,21 @@ class Capture:
         self.calls = []
         self.gate = None
         self.manual_count = 0
+        self.pending, self.retrying, self.cancelled = 0, False, False
+
+    def recording_start_pending(self, delta):
+        self.pending += delta
+        assert self.pending >= 0
+
+    def cancel_recording_starts(self):
+        self.cancelled = True
+
+    def stall_retry(self):
+        """Service retires its owner for a mic retry only while idle with no accepted start."""
+        if self.pending or (self.active and not self.active["finalized"]):
+            return False
+        self.retrying = True
+        return True
 
     def start(self):
         pass
@@ -57,6 +76,9 @@ class Capture:
         self.calls.append(("start", take_id))
         if self.gate is not None:
             self.gate(take_id)
+        if self.retrying:
+            raise ValueError("Camera start cancelled: stage shutdown" if self.cancelled
+                             else "Camera microphone retry did not restore streaming")
         if self.active and not self.active["finalized"]:
             raise ValueError("Camera is already recording")
         if not self.streaming:
@@ -372,6 +394,7 @@ class Model:
         self.takes, self.manual = {}, None
         self.holder, self.holder_dead = None, False
         self.camera_ok, self.fail_armed = True, False
+        self.retrying = self.cancelled = False
         self.session, self.enable_at = None, 0.0
         self.stopped = set()  # Takes whose Stop was applied while the link was on.
 
@@ -390,6 +413,8 @@ class Model:
 
     def capture_start(self):
         """Return an error for a refused start, consuming a one-shot failure."""
+        if self.retrying:
+            return "stage shutdown" if self.cancelled else "retry did not restore streaming"
         if not self.camera_ok:
             return "Camera is not streaming"
         if self.fail_armed:
@@ -538,7 +563,9 @@ def test_random_event_orders_match_reference_model():
     from visualz.state.runtime import CommandQueueFull
 
     rng = random.Random(20261204)
-    coverage = dict(toggles=0, overflow=0, refused=0, max_inbox=0)
+    # Separate stream, so mic retries leave the original op sequences unchanged.
+    retries = random.Random(41)
+    coverage = dict(toggles=0, overflow=0, refused=0, max_inbox=0, stalls=0, cancelled=0)
     for iteration in range(3000):
         clock = Clock()
         api, store, capture = make_api(clock=clock)
@@ -557,6 +584,7 @@ def test_random_event_orders_match_reference_model():
 
         def process(count):
             assert list(api.inbox) == receipt.items, iteration
+            assert capture.pending == sum(map(CameraAPI._is_start, api.inbox)), iteration
             for item in receipt.items[:count]:
                 model.apply(item)
             model.settle()
@@ -567,6 +595,12 @@ def test_random_event_orders_match_reference_model():
 
         for _ in range(rng.randint(1, 40)):
             op = rng.choice(OPS)
+            retry = retries.random()
+            if retry < .03 and capture.stall_retry():
+                model.retrying = True
+                coverage["stalls"] += 1
+            elif retry > .97:
+                capture.retrying = model.retrying = False
             if op == "rec_start":
                 recorder.start()
             elif op == "rec_stop":
@@ -630,17 +664,22 @@ def test_random_event_orders_match_reference_model():
         # Stage shutdown at this point: everything accepted is applied, then shutdown.
         assert list(api.inbox) == receipt.items, iteration
         api.close()
+        assert capture.cancelled and capture.pending == 0
+        model.cancelled = True
         for item in receipt.items + [("shutdown",)]:
             model.apply(item)
         model.settle()
         receipt.items.clear()
         check(api, model, frozen)
+        coverage["cancelled"] += sum(1 for state, why in model.takes.values()
+                                     if why == "stage shutdown")
         assert api.lost_events == receipt.lost  # Every dropped event is counted.
         assert not any(take.open for take in api.takes.values())
         assert api.manual is None or not api.manual.open
     # The generator must actually reach the boundaries it claims to cover.
     assert coverage["toggles"] > 1000 and coverage["overflow"] > 100
     assert coverage["refused"] > 100 and coverage["max_inbox"] > 150
+    assert coverage["stalls"] > 100 and coverage["cancelled"] > 20
 
 
 # Review r5 finding 1: refused manual commands cannot crowd out recorder events.

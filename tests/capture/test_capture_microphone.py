@@ -399,19 +399,23 @@ def test_shutdown_cancels_three_starts_waiting_for_no_media(
     if kind == "manual":
         for _ in range(3):
             api.start_recording()
+            api.stop_recording()
     else:
         start = time.monotonic()
         events = [
             dict(
-                sequence=n,
-                action="start",
+                sequence=2 * n - 1 + stop,
+                action="stop" if stop else "start",
                 take_id=f"queued{n}",
                 start_at=start,
                 take_timestamp="2026-12-04_12-00-00",
+                stop_at=start if stop else None,
             )
             for n in range(1, 4)
+            for stop in (0, 1)
         ]
         api.recorder_status(dict(take_session="session", take_events=events, state="idle"))
+        api.recorder_disconnected()
     worker = Thread(target=api._record_loop, name="camera-recording")
     api.threads = [worker]
     worker.start()
@@ -430,11 +434,15 @@ def test_shutdown_cancels_three_starts_waiting_for_no_media(
         assert not worker.is_alive()
         assert service._pending_starts == 0
         assert len([e for e in errors if "Camera start cancelled: stage shutdown" in e]) == 3
+        assert not api.inbox
         if kind == "linked":
             assert len(api.takes) == 3
-            assert all(take.state == "failed" for take in api.takes.values())
+            for take in api.takes.values():
+                assert take.state == "failed" and take.stop_received
+                assert take.result["take_error"] == "Camera start cancelled: stage shutdown"
         else:
             assert api.manual.state == "failed"
+            assert api.manual.result["reason"] == "Camera start cancelled: stage shutdown"
         assert not service._thread.is_alive()
     finally:
         service.cancel_recording_starts()
@@ -444,6 +452,7 @@ def test_shutdown_cancels_three_starts_waiting_for_no_media(
 def test_queued_starts_share_one_retry_deadline(microphone_capture, monkeypatch):
     service, _, _ = microphone_capture
     service._microphone_retry_finished.clear()
+    service._microphone_retrying = True
     now = [100.0]
     service._microphone_retry_deadline = 110.0
     waits = []
@@ -460,3 +469,83 @@ def test_queued_starts_share_one_retry_deadline(microphone_capture, monkeypatch)
             service.start_recording()
     assert waits == [10.0, 0.0, 0.0]
     assert service._pending_starts == 0
+
+
+def queue_take(api, kind):
+    """Queue a complete take: Start, Stop, then recorder EOF for a linked take."""
+    if kind == "manual":
+        api.start_recording()
+        api.stop_recording()
+        return
+    start = time.monotonic()
+    events = [
+        dict(sequence=1, action="start", take_id="queued", start_at=start,
+             take_timestamp="2026-12-04_12-00-00", stop_at=None),
+        dict(sequence=2, action="stop", take_id="queued", start_at=start,
+             take_timestamp="2026-12-04_12-00-00", stop_at=time.monotonic()),
+    ]
+    api.recorder_status(dict(take_session="session", take_events=events, state="idle"))
+    api.recorder_disconnected()
+
+
+def close_with_held_worker(api, service, monkeypatch):
+    """Close while the live worker holds its first item until the cancellation hook has run."""
+    held, release, cancelled = Event(), Event(), Event()
+    apply, cancel = api._apply, service.cancel_recording_starts
+
+    def gated_apply(item):
+        if not held.is_set():
+            held.set()
+            assert release.wait(5)
+        apply(item)
+
+    def observed_cancel():
+        cancel()
+        cancelled.set()
+
+    monkeypatch.setattr(api, "_apply", gated_apply)
+    monkeypatch.setattr(service, "cancel_recording_starts", observed_cancel)
+    worker = Thread(target=api._record_loop, name="camera-recording")
+    api.threads = [worker]
+    worker.start()
+    return held, release, cancelled
+
+
+@pytest.mark.parametrize("kind", ["linked", "manual"])
+@pytest.mark.parametrize("microphone", ["disabled", "unavailable", "recovered"])
+def test_shutdown_drains_queued_take_on_healthy_capture(
+    microphone_capture, linked_camera, monkeypatch, kind, microphone
+):
+    service, busy, _ = microphone_capture
+    api = linked_camera
+    if microphone == "disabled":
+        service.microphone, service._microphone_state = None, "disabled"
+        service.start()
+        wait_for(lambda: service.status()["streaming"])
+    else:
+        start_busy(microphone_capture)
+    if microphone == "recovered":
+        busy.unlink()
+        retry_now(service)
+        wait_for(lambda: service.status()["microphone"]["state"] == "active")
+    wait_for(lambda: service.status()["preroll_available"])
+    held, release, cancelled = close_with_held_worker(api, service, monkeypatch)
+    queue_take(api, kind)
+    assert held.wait(2)
+    closer = Thread(target=api.close)
+    started = time.monotonic()
+    closer.start()
+    try:
+        assert cancelled.wait(2)
+    finally:
+        release.set()
+    closer.join(10)
+    assert not closer.is_alive()
+    assert time.monotonic() - started < 5
+    assert not api.inbox and service._pending_starts == 0
+    owner = api.manual if kind == "manual" else api.takes["session", "queued"]
+    assert owner.state == ("stopped" if kind == "manual" else "finalized"), owner.result
+    result = owner.result
+    assert (result["reason"] if kind == "manual" else result["take_error"]) is None
+    assert result["video_packets"] > 0
+    assert Path(result["file"]).exists()

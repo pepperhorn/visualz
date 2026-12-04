@@ -722,6 +722,7 @@ class Service:
         self._microphone_retry_at = 0.0
         self._pending_starts = 0
         self._starts_cancelled = False
+        self._microphone_retrying = False
         self._microphone_retry_deadline = 0.0
         self._microphone_retry_finished = Event()
         self._microphone_retry_finished.set()
@@ -812,7 +813,7 @@ class Service:
             if self._thread and (self._thread.is_alive() or not self._capture_started.is_set()):
                 return
             self._stop.clear()
-            self._starts_cancelled = False
+            self._starts_cancelled = self._microphone_retrying = False
             self._set_owner_state_locked(self._process, "starting")
             thread = Thread(target=self._run, name="camera-capture", daemon=True)
             started = Event()
@@ -931,6 +932,7 @@ class Service:
                             # Retire atomically with the idle check so Start cannot
                             # reserve this generation's pre-roll before cleanup.
                             self._microphone_retry_deadline = time.monotonic() + MICROPHONE_RETRY_TIMEOUT
+                            self._microphone_retrying = True
                             self._microphone_retry_finished.clear()
                             retrying_microphone = True
                             self._set_owner_state_locked(process, "offline")
@@ -949,6 +951,7 @@ class Service:
                         self._owner_deadline = time.monotonic() + 5
                         for header, cluster in decoded:
                             self._set_owner_state_locked(process, "online", header=header)
+                            self._microphone_retrying = False
                             self._microphone_retry_finished.set()
                             if microphone:
                                 self._microphone_state = "active"
@@ -1131,7 +1134,7 @@ class Service:
             self._pending_starts += delta
 
     def cancel_recording_starts(self):
-        """Cancel queued starts and wake retry waiters without waiting for capture I/O."""
+        """Stop mic retries and fail starts waiting on one; starts on healthy capture proceed."""
         with self._lock:
             self._starts_cancelled = True
             self._microphone_retry_finished.set()
@@ -1142,12 +1145,12 @@ class Service:
             # Do not hold the lifecycle lock while the supervisor finalizes its old owner.
             with self._lock:
                 deadline = self._microphone_retry_deadline
-            ready = self._microphone_retry_finished.wait(max(0, deadline - time.monotonic()))
+            self._microphone_retry_finished.wait(max(0, deadline - time.monotonic()))
             with self._lock:
-                if self._starts_cancelled:
-                    raise ValueError("Camera start cancelled: stage shutdown")
-            if not ready:
-                raise ValueError("Camera microphone retry did not restore streaming")
+                if self._microphone_retrying:
+                    if self._starts_cancelled:
+                        raise ValueError("Camera start cancelled: stage shutdown")
+                    raise ValueError("Camera microphone retry did not restore streaming")
             return self._start_recording(take_id, start_at, take_timestamp=take_timestamp)
         finally:
             self.recording_start_pending(-1)
