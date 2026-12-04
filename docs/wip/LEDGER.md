@@ -27,7 +27,7 @@ Next ID: 0018
 | 0031 | [quick] x86 display output: native 1080p, vsync, progressive mode (S21–S23) | closed | — | — | orch/0031-x86-display-output | https://github.com/pepperhorn/visualz/pull/39 | — | 0031-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0031-x86-display-output--lead-to-codex.md) | 2026-12-03 |
 | 0032 | [quick] Green On state for Live overlay tiles | closed | — | codex/gpt-6.1-sol | orch/0032-live-overlay-green | https://github.com/pepperhorn/visualz/pull/41 | /home/t3box/.t3/worktrees/visualz/t3-9212f175-06f953ffc1689c29 | 0032-impl-r1 · 0032-review-r1 · 0032-review-r2 | — | — | [quick](../handoffs/2026-12-03-0032-live-overlay-green--lead-to-codex.md) | 2026-12-03 |
 | 0033 | [quick] Scenes: sticky composite preview at top, controls below, Show/Hide toggle | closed | — (closed after merge; #52 final: measured sticky, no JS scroll, human-accepted partial cover at some sizes) | implement: codex/gpt-6.1-sol | orch/0033-scenes-sticky-preview | https://github.com/pepperhorn/visualz/pull/45 · https://github.com/pepperhorn/visualz/pull/48 (merged) · https://github.com/pepperhorn/visualz/pull/52 | — | 0033-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0033-scenes-sticky-preview--lead-to-codex.md) | 2026-12-03 |
-| 0034 | Live stage mirror in the control UI (S26) | in-review | review 0034-t2-review-r2 (merge when green) | implement: codex/gpt-6.1-sol | orch/0034-t1-stage-mirror · orch/0034-t2-stage-thumbnail | https://github.com/pepperhorn/visualz/pull/44 · https://github.com/pepperhorn/visualz/pull/53 · T2 https://github.com/pepperhorn/visualz/pull/53 | /home/t3box/.t3/worktrees/visualz/t3-68d4c991-658de4379f6addcf | 0034-t1-impl-r1 · 0034-t2-impl-r1 · 0034-t2-review-r1 | — | — | [T1](../handoffs/2026-12-03-0034-t1-stage-mirror--lead-to-codex.md) | 2026-12-03 · [T2](../handoffs/2026-12-03-0034-t2-stage-thumbnail--lead-to-codex.md) |
+| 0034 | Live stage mirror in the control UI (S26) | merged | operator: phone acceptance on videopc; deployed a0ba01d | implement: codex/gpt-6.1-sol | orch/0034-t1-stage-mirror · orch/0034-t2-stage-thumbnail | https://github.com/pepperhorn/visualz/pull/44 · https://github.com/pepperhorn/visualz/pull/53 · T2 https://github.com/pepperhorn/visualz/pull/53 | /home/t3box/.t3/worktrees/visualz/t3-68d4c991-658de4379f6addcf | 0034-t1-impl-r1 · 0034-t2-impl-r1 · 0034-t2-review-r1 | — | — | [T1](../handoffs/2026-12-03-0034-t1-stage-mirror--lead-to-codex.md) | 2026-12-03 · [T2](../handoffs/2026-12-03-0034-t2-stage-thumbnail--lead-to-codex.md) |
 | 0035 | [quick] Stage fps sampler off-by-one (S24) | closed | — | implement: codex/gpt-6.1-sol | orch/0035-fps-sampler | https://github.com/pepperhorn/visualz/pull/46 | — | 0035-impl-r1 | — | — | [quick](../handoffs/2026-12-03-0035-fps-sampler--lead-to-codex.md) | 2026-12-03 |
 
 ## Done / closed
@@ -92,6 +92,8 @@ Next ID: 0018
 Last health scan: never
 
 ## Log
+
+2026-12-04 0034 deployed — #53 merge a0ba01d, matching UI over HTTPS on videopc. Stage JPEG responses advanced sequences 14, 16, 18 with ages below 500 ms. Backed up replaced code to /var/backups/visualz-onair-a0ba01d.bkWhTB; no show-data or Pi changes.
 
 2026-12-04 0034-t2 in-review — On Air #53 520d73b stacked on Scenes #52; Ruff and 1,107 tests passed. Independent reviewer node:delegated-task:command%3Amcp%3A98bda53b-0f89-46e1-b834-88b934246ed6%3Adelegate-task%3A0034-t2-review-r1; thread:delegated-task:command%3Amcp%3A98bda53b-0f89-46e1-b834-88b934246ed6%3Adelegate-task%3A0034-t2-review-r1. No deployment.
 
