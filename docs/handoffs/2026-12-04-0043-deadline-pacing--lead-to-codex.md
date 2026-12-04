@@ -30,6 +30,9 @@ What the numbers show:
 - `visualz/gl/__init__.py`: `Context.swap` and its pacing state only, plus the optional vsync status field via the existing status path if that's trivial; otherwise note it.
 - new tests under `tests/`
 - your own 0043 handoff files
+- **Added 2026-12-04 at the implementer's request:** `tests/test_frame_timing_display.py` and `tests/gl/test_display_pacing_0031.py`, for pacing fixture state and the drift expectation only.
+  - Rewrite the old "ten missed vblanks from overshoot" test so it asserts that overshoot no longer accumulates.
+  - Keep, or add, a test showing that genuine slow pre-flip work is still counted as slow frames with the right phase attribution.
 
 ## Acceptance criteria
 - [ ] With a fake clock where sleep overshoots by 0.1–0.3 ms, the mean frame interval over 600 frames equals `frame_period` within 0.5%. The current code measures about 1.7% slow in the same test; show both.
