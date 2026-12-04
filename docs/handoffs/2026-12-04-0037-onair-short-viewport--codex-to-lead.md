@@ -5,6 +5,8 @@
 - **Ledger:** 0037 (quick; no separate spec or plan)
 - **Branch:** orch/0037-onair-short-viewport
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-ee7d0f0b-21efbe8465d6e087
+- **PR:** https://github.com/pepperhorn/visualz/pull/54 (draft)
+- **Implementation commit:** 6c01ee4
 - **Base commit:** 409202f
 - **Port:** 5570 (no server started)
 - **Status:** closed
