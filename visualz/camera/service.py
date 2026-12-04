@@ -726,6 +726,7 @@ class CameraAPI:
             if not self.closing:
                 self.closing = True
                 self._push("shutdown")
+        getattr(self.capture, "cancel_recording_starts", lambda: None)()
         self.unsubscribe()
         self.quit.set()
         recording = next((t for t in self.threads if t.name == "camera-recording"), None)

@@ -358,3 +358,105 @@ def test_microphone_and_decoder_fallbacks_are_independent(microphone_capture, va
         expected += ["True,True"]
     assert attempts.read_text().splitlines() == expected
     assert service.status()["decoder"] == ("software" if vaapi_fails else "vaapi")
+
+
+@pytest.mark.parametrize("kind", ["manual", "linked"])
+def test_shutdown_cancels_three_starts_waiting_for_no_media(
+    microphone_capture, linked_camera, tmp_path, monkeypatch, kind
+):
+    service, busy, _ = start_busy(microphone_capture)
+    api = linked_camera
+    owner = service._process
+    stall = tmp_path / "stall"
+    script = Path(service.ffmpeg)
+    script.write_text(
+        script.read_text().replace(
+            "if 'v4l2' in args:",
+            f"if 'v4l2' in args and Path({str(stall)!r}).exists(): time.sleep(60)\n"
+            "if 'v4l2' in args:",
+        )
+    )
+    stall.touch()
+    busy.unlink()
+    retry_now(service)
+    wait_for(lambda: service._process is not None and service._process is not owner)
+    assert not service.status()["streaming"]
+    waiting, closed = Event(), Event()
+    original_wait, original_error = service._microphone_retry_finished.wait, api._error
+    errors = []
+
+    def observed_wait(timeout):
+        waiting.set()
+        return original_wait(timeout)
+
+    def record_error(error):
+        if error:
+            errors.append(str(error))
+        original_error(error)
+
+    monkeypatch.setattr(service._microphone_retry_finished, "wait", observed_wait)
+    monkeypatch.setattr(api, "_error", record_error)
+    if kind == "manual":
+        for _ in range(3):
+            api.start_recording()
+    else:
+        start = time.monotonic()
+        events = [
+            dict(
+                sequence=n,
+                action="start",
+                take_id=f"queued{n}",
+                start_at=start,
+                take_timestamp="2026-12-04_12-00-00",
+            )
+            for n in range(1, 4)
+        ]
+        api.recorder_status(dict(take_session="session", take_events=events, state="idle"))
+    worker = Thread(target=api._record_loop, name="camera-recording")
+    api.threads = [worker]
+    worker.start()
+    assert waiting.wait(2)
+
+    def close():
+        api.close()
+        closed.set()
+
+    closer = Thread(target=close)
+    started = time.monotonic()
+    closer.start()
+    try:
+        assert closed.wait(2), "shutdown waited for replacement media or repeated start timeouts"
+        assert time.monotonic() - started < 2
+        assert not worker.is_alive()
+        assert service._pending_starts == 0
+        assert len([e for e in errors if "Camera start cancelled: stage shutdown" in e]) == 3
+        if kind == "linked":
+            assert len(api.takes) == 3
+            assert all(take.state == "failed" for take in api.takes.values())
+        else:
+            assert api.manual.state == "failed"
+        assert not service._thread.is_alive()
+    finally:
+        service.cancel_recording_starts()
+        closer.join(3)
+
+
+def test_queued_starts_share_one_retry_deadline(microphone_capture, monkeypatch):
+    service, _, _ = microphone_capture
+    service._microphone_retry_finished.clear()
+    now = [100.0]
+    service._microphone_retry_deadline = 110.0
+    waits = []
+    monkeypatch.setattr(capture_module.time, "monotonic", lambda: now[0])
+
+    def no_media(timeout):
+        waits.append(timeout)
+        now[0] += timeout
+        return False
+
+    monkeypatch.setattr(service._microphone_retry_finished, "wait", no_media)
+    for _ in range(3):
+        with pytest.raises(ValueError, match="did not restore streaming"):
+            service.start_recording()
+    assert waits == [10.0, 0.0, 0.0]
+    assert service._pending_starts == 0
