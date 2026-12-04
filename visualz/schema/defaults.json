@@ -134,7 +134,49 @@
         "quality": "auto"
       }
     },
-    "hardware_profile": "auto"
+    "hardware_profile": "auto",
+    "camera": {
+      "version": 1,
+      "positions": [
+        {
+          "name": "Position 1",
+          "pan": 0,
+          "tilt": 0,
+          "zoom": 0
+        },
+        {
+          "name": "Position 2",
+          "pan": 0,
+          "tilt": 0,
+          "zoom": 0
+        },
+        {
+          "name": "Position 3",
+          "pan": 0,
+          "tilt": 0,
+          "zoom": 0
+        },
+        {
+          "name": "Position 4",
+          "pan": 0,
+          "tilt": 0,
+          "zoom": 0
+        },
+        {
+          "name": "Position 5",
+          "pan": 0,
+          "tilt": 0,
+          "zoom": 0
+        },
+        {
+          "name": "Position 6",
+          "pan": 0,
+          "tilt": 0,
+          "zoom": 0
+        }
+      ],
+      "record_with_take": false
+    }
   },
   "scenes": {},
   "overlays": {
@@ -216,7 +258,7 @@
   },
   "active_scene": null,
   "active_overlay": null,
-  "schema_version": 4,
+  "schema_version": 5,
   "live_scene": {
     "generation": 0,
     "background": null,

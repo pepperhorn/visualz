@@ -6,7 +6,7 @@ import json
 import pytest
 
 from visualz.schema import defaults, validate
-from visualz.schema.migrations import migrate
+from visualz.schema.migrations import SCHEMA_VERSION, migrate
 from visualz.state import Store
 
 
@@ -52,7 +52,7 @@ def test_upgrade_preserves_show_state_and_backup(tmp_path, version):
     old["active_scene"] = "saved"
     (tmp_path / "state.json").write_text(json.dumps(old))
     expected = deepcopy(old)
-    expected["schema_version"] = 4
+    expected["schema_version"] = SCHEMA_VERSION
     for mode in NEW_MODES:
         expected["settings"]["modes"].setdefault(mode, {"params": {}, "quality": "auto"})
     if version != 2:

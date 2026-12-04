@@ -394,6 +394,53 @@
         "low",
         "high"
       ]
+    },
+    "camera": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "positions": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "maxLength": 80
+              },
+              "pan": {
+                "type": "integer"
+              },
+              "tilt": {
+                "type": "integer"
+              },
+              "zoom": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "pan",
+              "tilt",
+              "zoom"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "record_with_take": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "version",
+        "positions",
+        "record_with_take"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [
@@ -409,7 +456,8 @@
     "picture_set",
     "blackout",
     "modes",
-    "hardware_profile"
+    "hardware_profile",
+    "camera"
   ],
   "additionalProperties": false,
   "$schema": "https://json-schema.org/draft/2020-12/schema"

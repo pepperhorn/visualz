@@ -2,6 +2,10 @@
 
 import queue
 import threading
+import time
+import re
+from collections import deque
+from uuid import uuid4
 
 import numpy as np
 
@@ -28,7 +32,8 @@ class Recorder:
     ):
         self.source, self.record_dir, self.drive_factory = source, record_dir, drive_factory
         self.segment_bytes = segment_bytes
-        self.lock, self.operation = threading.Lock(), threading.Lock()
+        self.lock, self.operation = threading.Lock(), threading.RLock()
+        self.closing = False
         self.queue = queue.Queue()
         self.capacity = max(1, int(source.rate * buffer_seconds))
         self.backlog_limit = max(1, int(source.rate * backlog_seconds))
@@ -39,6 +44,13 @@ class Recorder:
         self.capture_error = None
         self.failure_revision = 0
         self.take_id = None
+        self.take_start_at = None
+        self.take_stop_at = None
+        self.take_timestamp = None
+        self.take_session = uuid4().hex
+        self.take_events = deque(maxlen=64)
+        self.take_sequence = 0
+        self._event_active = False
         self.channels = list(range(1, source.channels + 1))
         self.depth, self.frames, self.written, self.dropouts = 24, 0, 0, 0
         self.meters = [dict(peak=0.0, clip=False) for _ in self.channels]
@@ -59,6 +71,11 @@ class Recorder:
                 error=self.error,
                 take=self.take,
                 take_id=self.take_id,
+                take_start_at=self.take_start_at,
+                take_stop_at=self.take_stop_at,
+                take_timestamp=self.take_timestamp,
+                take_session=self.take_session,
+                take_events=[dict(event) for event in self.take_events],
                 rate=self.source.rate,
                 channel_count=self.source.channels,
                 channels=list(self.channels),
@@ -70,6 +87,17 @@ class Recorder:
                 dropouts=self.dropouts,
                 meters=[dict(channel=i + 1, **m) for i, m in enumerate(self.meters)],
             )
+
+    def _take_event_locked(self, action):
+        if action == "stop" and not self._event_active:
+            return
+        self._event_active = action == "start"
+        self.take_stop_at = time.monotonic() if action == "stop" else None
+        self.take_sequence += 1
+        self.take_events.append(dict(
+            sequence=self.take_sequence, action=action, take_id=self.take_id,
+            start_at=self.take_start_at, stop_at=self.take_stop_at, take_timestamp=self.take_timestamp,
+        ))
 
     def _request(self, kind, data):
         event = threading.Event()
@@ -95,20 +123,26 @@ class Recorder:
             if not isinstance(gig_name, str) or len(gig_name) > 200:
                 raise ValueError("gig_name must be a string of at most 200 characters")
             with self.lock:
+                if self.closing:
+                    raise ValueError("Recorder is closing")
                 if self.capture_error is not None:
                     raise ValueError(self.capture_error + "; restart the recorder service")
                 if self.state not in ("idle", "error"):
                     raise ValueError("Stop the current take first")
                 revision = self.failure_revision
-            name, take_id = self._request("start", (sorted(channels), bit_depth, gig_name))
+            name, take_id, stamp = self._request("start", (sorted(channels), bit_depth, gig_name))
             with self.lock:
-                failed = self.capture_error is not None or self.failure_revision != revision
-                failure = self.capture_error or self.error
+                failed = (self.closing or self.capture_error is not None
+                          or self.failure_revision != revision)
+                failure = "Recorder is closing" if self.closing else self.capture_error or self.error
                 if not failed:
                     self.take, self.take_id = name, take_id
                     self.channels, self.depth = sorted(channels), bit_depth
                     self.frames = self.written = self.dropouts = 0
+                    self.take_start_at = time.monotonic()
+                    self.take_timestamp = stamp
                     self.error, self.state = None, "recording"
+                    self._take_event_locked("start")
             if failed:
                 self._request("stop", None)
                 raise ValueError(
@@ -143,6 +177,7 @@ class Recorder:
                 if self.state not in ("recording", "paused", "error"):
                     raise ValueError("Recorder has no take to stop")
                 self.state = "stopping"
+                self._take_event_locked("stop")
                 frames = self.frames if not self.error else None
             self._request("stop", frames)
             with self.lock:
@@ -163,6 +198,7 @@ class Recorder:
             if self.frames + missing + count - self.written > self.backlog_limit:
                 self.error, self.state = "USB drive too slow: audio backlog exceeded limit", "error"
                 self.failure_revision += 1
+                self._take_event_locked("stop")
                 self.abort_write.set()
                 self.queue.put(("abort", None, None, None))
                 return
@@ -187,12 +223,14 @@ class Recorder:
                 self.capture_error = str(error)
                 self.failure_revision += 1
                 self.error, self.state = str(error), "error"
+                self._take_event_locked("stop")
             self.queue.put(("capture_error", None, None, None))
 
     def _fail(self, error):
         with self.lock:
             self.failure_revision += 1
             self.error, self.state = str(error), "error"
+            self._take_event_locked("stop")
 
     def _write_loop(self):
         take, drive = None, None
@@ -231,7 +269,13 @@ class Recorder:
                         drive, channels, self.source.rate, depth, gig, self.segment_bytes
                     )
                     take.abort_event = self.abort_write
-                    result["value"] = (take.name, take.take_id)
+                    # TakeWriter allocates the filename timestamp before slow I/O.
+                    # Return it explicitly, including gig prefixes and collision suffixes.
+                    stamp = re.search(
+                        r"([0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2})(?:-[0-9]+)?$",
+                        take.name,
+                    ).group(1)
+                    result["value"] = (take.name, take.take_id, stamp)
                 elif kind == "audio":
                     position, samples = data
                     with self.lock:
@@ -287,15 +331,23 @@ class Recorder:
                 self.written = take.frames
 
     def close(self):
-        if not self.writer.is_alive():
-            return
-        self.quit.set()
-        if self.capture.is_alive():
-            self.capture.join(timeout=5)
-        try:
-            if self.state in ("recording", "paused", "error"):
-                self.stop()
-        finally:
-            self._request("quit", None)
-            self.writer.join(timeout=5)
-            self.source.close()
+        # Reject starts immediately, then serialize teardown with an arming take.
+        with self.lock:
+            self.closing = True
+        with self.operation:
+            if not self.writer.is_alive():
+                with self.lock:
+                    self._take_event_locked("stop")
+                return
+            self.quit.set()
+            if self.capture.is_alive():
+                self.capture.join(timeout=5)
+            try:
+                if self.state in ("recording", "paused", "error"):
+                    self.stop()
+            finally:
+                with self.lock:
+                    self._take_event_locked("stop")
+                self._request("quit", None)
+                self.writer.join(timeout=5)
+                self.source.close()

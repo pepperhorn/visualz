@@ -26,8 +26,9 @@ import subprocess
 from io import BytesIO
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
+from urllib.parse import urlsplit
 
-from aiohttp import WSMsgType, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, WSMsgType, web
 
 from visualz.server.backup import download_handler
 from visualz import overlay
@@ -72,8 +73,13 @@ async def errors(request, handler):
         return web.json_response({"error": str(exc)}, status=400)
 
 
-def create_app(store, telemetry=None, web_dir=None):
+def create_app(store, telemetry=None, web_dir=None, *, camera_control=None,
+               recorder_url="http://127.0.0.1:5212"):
     """Build app; optional telemetry() returns JSON-safe audio/stage status."""
+    if camera_control is not None and urlsplit(recorder_url).hostname not in {
+        "127.0.0.1", "localhost", "::1"
+    }:
+        raise ValueError("The take link requires a loopback recorder URL (shared monotonic clock)")
     app = web.Application(client_max_size=MAX_UPLOAD, middlewares=[errors])
     clients = set()
     scene_preview_busy = False
@@ -144,10 +150,33 @@ def create_app(store, telemetry=None, web_dir=None):
                     logging.exception("%s task failed; restarting", name)
                 await asyncio.sleep(0.01)
 
+        async def recorder_link():
+            async with ClientSession(timeout=ClientTimeout(total=None, sock_connect=2)) as session:
+                while True:
+                    try:
+                        try:
+                            async with session.ws_connect(recorder_url.rstrip("/") + "/ws",
+                                                          heartbeat=2) as socket:
+                                camera_control.recorder_connected()
+                                store.runtime.publish_status("video", {"link_error": None})
+                                async for message in socket:
+                                    if message.type == WSMsgType.TEXT:
+                                        camera_control.recorder_status(message.json())
+                                    elif message.type == WSMsgType.ERROR:
+                                        raise ConnectionError("Recorder WebSocket failed")
+                                raise ConnectionError("Recorder disconnected")
+                        finally:
+                            camera_control.recorder_disconnected()
+                    except (ClientError, OSError, ValueError, asyncio.TimeoutError) as exc:
+                        store.runtime.publish_status("video", {"link_error": str(exc)})
+                        await asyncio.sleep(0.5)
+
         tasks = [
             asyncio.create_task(supervise("states", states)),
             asyncio.create_task(supervise("telemetry", meters)),
         ]
+        if camera_control is not None:
+            tasks.append(asyncio.create_task(supervise("recorder link", recorder_link)))
         yield
         unsubscribe()
         for task in tasks:
@@ -326,10 +355,18 @@ def create_app(store, telemetry=None, web_dir=None):
         body = await request.json()
         return web.json_response(store.patch({"settings": {"blackout": body}}))
 
+    def stamp_camera_hold(body, connection=None):
+        if (isinstance(body, dict) and body.get("target") == "camera"
+                and body.get("name") == "hold" and isinstance(body.get("args"), dict)):
+            body = {**body, "args": {**body["args"], "_received_at": time.monotonic(),
+                                       "_connection": connection}}
+        return body
+
     async def websocket(request):
         ws = web.WebSocketResponse(max_msg_size=1024 * 1024, heartbeat=20)
         await ws.prepare(request)
         clients.add(ws)
+        connection = camera_control.connect() if camera_control is not None else None
         try:
             await ws.send_json({"type": "state", "state": store.get()})
             async for msg in ws:
@@ -350,7 +387,7 @@ def create_app(store, telemetry=None, web_dir=None):
                                 )
 
                             ack = store.runtime.enqueue_command(
-                                {k: v for k, v in body.items() if k != "type"}, result_ready
+                                stamp_camera_hold({k: v for k, v in body.items() if k != "type"}, connection), result_ready
                             )
                             await send(ws, {"type": "command", **ack})
                         elif body.get("type") == "patch":
@@ -379,6 +416,8 @@ def create_app(store, telemetry=None, web_dir=None):
                         )
         finally:
             clients.discard(ws)
+            if camera_control is not None:
+                camera_control.disconnect(connection)
         return ws
 
     async def upload(request):
@@ -524,7 +563,7 @@ def create_app(store, telemetry=None, web_dir=None):
             body = await request.json()
         except RecursionError as exc:
             raise ValueError("Command JSON nesting is too deep") from exc
-        ack = store.runtime.enqueue_command(body)
+        ack = store.runtime.enqueue_command(stamp_camera_hold(body))
         return web.json_response(ack, status=202)
 
     async def command_result(request):
@@ -634,8 +673,10 @@ class Server:
     """Server thread lifecycle. start() reports bind failures; close() joins cleanly."""
 
     def __init__(self, store, port=DEFAULT_PORT, telemetry=None, *,
-                 tls_cert=None, tls_key=None, tls_port=443):
+                 tls_cert=None, tls_key=None, tls_port=443, camera_control=None,
+                 recorder_url="http://127.0.0.1:5212"):
         self.store, self.port, self.telemetry = store, port, telemetry
+        self.camera_control, self.recorder_url = camera_control, recorder_url
         self.tls_cert, self.tls_key, self.tls_port = tls_cert, tls_key, tls_port
         self.loop = None
         self.error = None
@@ -652,7 +693,8 @@ class Server:
 
     def _run(self):
         async def serve():
-            runner = web.AppRunner(create_app(self.store, self.telemetry))
+            runner = web.AppRunner(create_app(self.store, self.telemetry, camera_control=self.camera_control,
+                                               recorder_url=self.recorder_url))
             try:
                 await runner.setup()
                 await web.TCPSite(runner, "0.0.0.0", self.port).start()

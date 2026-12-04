@@ -8,7 +8,7 @@ from copy import deepcopy
 
 from visualz.schema import PALETTE_PRESETS, defaults
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def stamp_version(state):
@@ -37,8 +37,15 @@ def install_scene_contract(state):
     return state
 
 
+def install_camera_positions(state):
+    state["settings"].setdefault("camera", defaults()["settings"]["camera"])
+    state["schema_version"] = 5
+    return state
+
+
 MIGRATIONS = {
     0: stamp_version, 1: install_palettes, 2: install_visual_modes, 3: install_scene_contract,
+    4: install_camera_positions,
 }
 
 

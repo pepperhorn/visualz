@@ -91,5 +91,9 @@ None known. If the recorder take hook needs a cross-process protocol change bigg
 ---
 ## Receiver ack
 
+Resumed 2026-12-04 after merging origin/main: T7 resolves the prior timing blocker. I will implement the full scope, pass the recorder’s monotonic take start into pre-roll, report offset/fallback status, and retain the existing still-only path unless live capture is configured.
+
+I understand T3 owns stage wiring, PTZ commands with a dead-man stop, six persisted positions, recording status and the audio-take link. I will change only the declared files. Blocked: AC5 requires actual audio/video starts within 100 ms, but capture starts pending until a future keyframe; the recorder starts audio independently. I will verify this existing behavior and return the scope question before changing the recording protocol or capture design.
+
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)
