@@ -3,6 +3,8 @@
 - **Date:** 2026-12-04
 - **Type:** return
 - **Ledger:** 0038 (quick)
+- **PR:** https://github.com/pepperhorn/visualz/pull/55 (draft)
+- **Implementation:** 2817125 (acknowledgement b126607)
 - **Branch:** orch/0038-camera-r6-followups
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-c7568629-c9617013d010f2ee
 - **Base:** f416abe (includes #50, f6e69e0)
