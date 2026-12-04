@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from copy import deepcopy
 from collections import OrderedDict
 import logging
+import math
 import time
 from uuid import uuid4
 from visualz.state.json_safe import JsonCoercer
@@ -64,6 +65,14 @@ class ImageDemand:
     seconds: float = 10
     closed: bool = False
     retiring: bool = False
+
+
+@dataclass(frozen=True)
+class ImageSnapshot:
+    content: bytes
+    content_type: str
+    seq: int | None
+    captured_monotonic: float | None
 
 
 class Runtime:
@@ -217,6 +226,15 @@ class Runtime:
                 max_elements=MAX_STATUS_ELEMENTS,
             )
             content = bytes(content)
+            seq = metadata.get("seq")
+            if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
+                seq = None
+            captured_monotonic = metadata.get("captured_monotonic")
+            if (isinstance(captured_monotonic, bool)
+                    or not isinstance(captured_monotonic, (int, float))
+                    or not math.isfinite(captured_monotonic)):
+                captured_monotonic = None
+            snapshot = ImageSnapshot(content, content_type, seq, captured_monotonic)
         with self._lock:
             if generation is not None and (
                 self._image_requests.get(name) is not generation
@@ -229,7 +247,7 @@ class Runtime:
                 self._image_owners.pop(name, None)
                 images.pop(name, None)
             else:
-                self._images[name] = (content, content_type)
+                self._images[name] = snapshot
                 self._image_owners[name] = generation
                 images[name] = metadata
             self._status["images"] = images
@@ -255,6 +273,11 @@ class Runtime:
         )
 
     def image(self, name):
+        snapshot = self.image_snapshot(name)
+        return (snapshot.content, snapshot.content_type) if snapshot is not None else None
+
+    def image_snapshot(self, name):
+        """Renew demand and return bytes and capture identity from one publication."""
         with self._lock:
             demand = self._image_requests.get(name)
             if demand is not None:

@@ -119,7 +119,8 @@ class StageMirror:
             self.seq += 1
             metadata = dict(
                 width=SIZE[0], height=SIZE[1], seq=self.seq,
-                captured_at=captured_at, capture_ms=downscale_ms + readback_ms,
+                captured_at=captured_at, captured_monotonic=time.monotonic(),
+                capture_ms=downscale_ms + readback_ms,
                 downscale_ms=downscale_ms, readback_ms=readback_ms,
             )
             self._offer((pixels, metadata))

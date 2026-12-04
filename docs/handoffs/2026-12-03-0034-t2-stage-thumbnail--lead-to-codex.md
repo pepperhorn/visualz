@@ -61,6 +61,15 @@ None.
 
 ---
 ## Receiver ack
+Adopted existing PR #53 on lead instruction, using local branch t2-adopt to
+preserve checkout isolation. I will merge origin/main, retain its final Scenes
+code and native focus behavior, and verify Stage polling and Scenes coexistence.
+The lead confirmed Text overlap accepted in #52 must be compared open versus
+closed, rather than repaired. Picker/compact-Look scrolling remains out of scope.
+I will fix the review's stale-JPEG finding using capture sequence/timestamp
+metadata and a real-route regression. Only the assigned HTML, thumbnail tests
+and task handoffs change relative to main. GBrain pages read: Visualz preview
+picker for styled choices; Visualz stage engine merged.
 
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)
