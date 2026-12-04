@@ -14,7 +14,8 @@ from visualz.capture import Service
 from visualz.recorder.api import create_app as recorder_app
 from visualz.recorder.service import Recorder
 from visualz.recorder.sim import SimCapture
-from visualz.server import CameraAPI, create_app
+from visualz.server import create_app
+from visualz.camera.service import CameraAPI
 from visualz.state import Store
 
 
@@ -46,7 +47,10 @@ def ffmpeg(tmp_path):
 import os, sys, time, json
 from pathlib import Path
 args = sys.argv[1:]
-if '-count_packets' in args:
+if '-show_data_hash' in args:
+    import hashlib
+    print(json.dumps({'packets': [{'data_hash': 'SHA256:' + hashlib.sha256(b'x').hexdigest()}]}))
+elif '-count_packets' in args:
     print(json.dumps({'streams': [{'nb_read_packets': str(int(b'\xa3\x85' in Path(args[-1]).read_bytes()))}]}))
 elif 'v4l2' in args:
     fd = int(args[-1].split(':')[1])
@@ -81,13 +85,25 @@ async def wait_for(predicate, timeout=5):
     raise AssertionError("take link timed out")
 
 
-async def test_websocket_take_link_stores_exact_start_and_sidecar(tmp_path, ffmpeg):
+@pytest.mark.parametrize("probe_result", ["valid", "zero", "wrong_first"])
+async def test_websocket_take_link_stores_exact_start_and_sidecar(tmp_path, ffmpeg, probe_result):
     store = Store(tmp_path / "state")
     audio_path, video_path = tmp_path / "audio", tmp_path / "video"
     audio_path.mkdir()
     video_path.mkdir()
     recorder = Recorder(SimCapture(channels=2), audio_path, Drive)
-    capture = Service(frame_size=(8, 4), ffmpeg=ffmpeg, ffprobe=ffmpeg, vaapi=False,
+    probe = ffmpeg
+    if probe_result != "valid":
+        executable = tmp_path / "zero-probe"
+        executable.write_text(f"#!{sys.executable}\n" +
+                              "import sys, json\n" +
+                              f"count = {0 if probe_result == 'zero' else 1}\n" +
+                              "print(json.dumps({'streams': [{'nb_read_packets': str(count)}]} "
+                              "if '-count_packets' in sys.argv else "
+                              "{'packets': [{'data_hash': 'SHA256:wrong'}]}))\n")
+        executable.chmod(0o755)
+        probe = str(executable)
+    capture = Service(frame_size=(8, 4), ffmpeg=ffmpeg, ffprobe=probe, vaapi=False,
                       expected_uuid="fake", drive_factory=lambda uuid: Drive(video_path))
 
     def absent(device):
@@ -110,12 +126,15 @@ async def test_websocket_take_link_stores_exact_start_and_sidecar(tmp_path, ffmp
                 status = capture.status()
                 assert take_id in Path(status["file"]).name
                 assert status["start_at"] == start_at
+                # The sidecar is written by the independent recording writer.
+                await wait_for(lambda: capture.status()["file_size"] > 0)
                 sidecar = json.loads(Path(status["file"] + ".json").read_text())
                 assert sidecar["take_id"] == take_id
                 assert sidecar["start_at"] == start_at
                 assert sidecar["take_offset_ms"] == pytest.approx(
                     (start_at - sidecar["first_video_frame_monotonic"]) * 1000)
-                await wait_for(lambda: store.runtime.status().get("video", {}).get("take_covered"))
+                await wait_for(lambda: store.runtime.status().get("video", {}).get("coverage_state")
+                               == "pending_verification")
                 reply = await client.get("/api/stage/status")
                 assert reply.status == 200
                 video = (await reply.json())["video"]
@@ -126,7 +145,20 @@ async def test_websocket_take_link_stores_exact_start_and_sidecar(tmp_path, ffmp
                 await audio.post("/api/stop", json={"expected_take": take_id})
                 await wait_for(lambda: api.linked_take is None)
                 assert not capture.status()["recording"]
-                assert capture.status()["video_packets"] > 0
+                await wait_for(lambda: store.runtime.status()["video"]["coverage_state"] != "pending_verification")
+                final = store.runtime.status()["video"]
+                if probe_result != "valid":
+                    if probe_result == "zero":
+                        assert final["video_packets"] == 0
+                        assert "no video packets" in final["error"]
+                    else:
+                        assert final["video_packets"] > 0
+                        assert "does not match" in final["first_frame_verification_error"]
+                    assert not final["take_covered"]
+                    assert final["take_offset_ms"] == sidecar["take_offset_ms"]
+                else:
+                    assert final["video_packets"] > 0
+                    assert final["take_covered"]
                 # Commands still work while the PTZ device is absent.
                 response = await client.post("/api/stage/command", json={
                     "target": "camera", "name": "absolute", "args": {"pan": 100}})
@@ -135,5 +167,55 @@ async def test_websocket_take_link_stores_exact_start_and_sidecar(tmp_path, ffmp
                 await wait_for(lambda: store.runtime.status()["camera_control"].get("command_error"))
                 assert (await client.get("/api/stage/status")).status == 200
     finally:
+        await asyncio.to_thread(api.close)
+        store.close()
+
+
+async def test_recorder_process_disconnect_stops_linked_video(tmp_path, ffmpeg):
+    from aiohttp import web
+
+    store = Store(tmp_path / "state")
+    video_path = tmp_path / "video"
+    video_path.mkdir()
+    store.patch({"settings": {"camera": {"record_with_take": True}}})
+    capture = Service(frame_size=(8, 4), ffmpeg=ffmpeg, ffprobe=ffmpeg, vaapi=False,
+                      expected_uuid="fake", drive_factory=lambda uuid: Drive(video_path))
+    def missing(device):
+        raise FileNotFoundError("no PTZ")
+    api = CameraAPI(store, capture, missing)
+    api.start()
+    gone = asyncio.Event()
+    take_id = "process-exit"
+
+    async def socket(request):
+        if gone.is_set():
+            raise web.HTTPServiceUnavailable()
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        stamp = time.monotonic()
+        await ws.send_json(dict(state="recording", take_id=take_id, take_start_at=stamp,
+                                take_timestamp="2026-12-04_12-00-00", take_session="process",
+                                take_events=[dict(sequence=1, action="start", take_id=take_id,
+                                                  start_at=stamp, take_timestamp="2026-12-04_12-00-00")]))
+        await gone.wait()
+        await ws.close()
+        return ws
+
+    recorder = web.Application()
+    recorder.router.add_get("/ws", socket)
+    try:
+        await wait_for(lambda: capture.status()["preroll_available"])
+        async with TestServer(recorder) as remote:
+            async with TestClient(TestServer(create_app(
+                store, camera_control=api, recorder_url=str(remote.make_url(""))
+            ))):
+                await wait_for(lambda: api.linked_take == take_id)
+                assert capture.status()["recording"]
+                gone.set()  # No stop event: simulate loss of the recorder process.
+                await wait_for(lambda: not capture.status()["recording"])
+                await wait_for(lambda: api.linked_take is None)
+                assert "disconnected" in store.runtime.status()["video"]["command_error"]
+    finally:
+        gone.set()
         await asyncio.to_thread(api.close)
         store.close()

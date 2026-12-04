@@ -3,8 +3,8 @@
 import queue
 import threading
 import time
+import re
 from collections import deque
-from datetime import datetime
 from uuid import uuid4
 
 import numpy as np
@@ -32,7 +32,8 @@ class Recorder:
     ):
         self.source, self.record_dir, self.drive_factory = source, record_dir, drive_factory
         self.segment_bytes = segment_bytes
-        self.lock, self.operation = threading.Lock(), threading.Lock()
+        self.lock, self.operation = threading.Lock(), threading.RLock()
+        self.closing = False
         self.queue = queue.Queue()
         self.capacity = max(1, int(source.rate * buffer_seconds))
         self.backlog_limit = max(1, int(source.rate * backlog_seconds))
@@ -119,21 +120,24 @@ class Recorder:
             if not isinstance(gig_name, str) or len(gig_name) > 200:
                 raise ValueError("gig_name must be a string of at most 200 characters")
             with self.lock:
+                if self.closing:
+                    raise ValueError("Recorder is closing")
                 if self.capture_error is not None:
                     raise ValueError(self.capture_error + "; restart the recorder service")
                 if self.state not in ("idle", "error"):
                     raise ValueError("Stop the current take first")
                 revision = self.failure_revision
-            name, take_id = self._request("start", (sorted(channels), bit_depth, gig_name))
+            name, take_id, stamp = self._request("start", (sorted(channels), bit_depth, gig_name))
             with self.lock:
-                failed = self.capture_error is not None or self.failure_revision != revision
-                failure = self.capture_error or self.error
+                failed = (self.closing or self.capture_error is not None
+                          or self.failure_revision != revision)
+                failure = "Recorder is closing" if self.closing else self.capture_error or self.error
                 if not failed:
                     self.take, self.take_id = name, take_id
                     self.channels, self.depth = sorted(channels), bit_depth
                     self.frames = self.written = self.dropouts = 0
                     self.take_start_at = time.monotonic()
-                    self.take_timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+                    self.take_timestamp = stamp
                     self.error, self.state = None, "recording"
                     self._take_event_locked("start")
             if failed:
@@ -262,7 +266,13 @@ class Recorder:
                         drive, channels, self.source.rate, depth, gig, self.segment_bytes
                     )
                     take.abort_event = self.abort_write
-                    result["value"] = (take.name, take.take_id)
+                    # TakeWriter allocates the filename timestamp before slow I/O.
+                    # Return it explicitly, including gig prefixes and collision suffixes.
+                    stamp = re.search(
+                        r"([0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2})(?:-[0-9]+)?$",
+                        take.name,
+                    ).group(1)
+                    result["value"] = (take.name, take.take_id, stamp)
                 elif kind == "audio":
                     position, samples = data
                     with self.lock:
@@ -318,15 +328,23 @@ class Recorder:
                 self.written = take.frames
 
     def close(self):
-        if not self.writer.is_alive():
-            return
-        self.quit.set()
-        if self.capture.is_alive():
-            self.capture.join(timeout=5)
-        try:
-            if self.state in ("recording", "paused", "error"):
-                self.stop()
-        finally:
-            self._request("quit", None)
-            self.writer.join(timeout=5)
-            self.source.close()
+        # Reject starts immediately, then serialize teardown with an arming take.
+        with self.lock:
+            self.closing = True
+        with self.operation:
+            if not self.writer.is_alive():
+                with self.lock:
+                    self._take_event_locked("stop")
+                return
+            self.quit.set()
+            if self.capture.is_alive():
+                self.capture.join(timeout=5)
+            try:
+                if self.state in ("recording", "paused", "error"):
+                    self.stop()
+            finally:
+                with self.lock:
+                    self._take_event_locked("stop")
+                self._request("quit", None)
+                self.writer.join(timeout=5)
+                self.source.close()

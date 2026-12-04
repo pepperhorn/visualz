@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from visualz.server import CameraAPI
+from visualz.camera.service import CameraAPI
 from visualz.state import Store
 from test_ptz import FakeV4L2
 
@@ -182,7 +182,7 @@ def recorder_snapshot(events=(), *, state="idle", session="session"):
 
 def event(sequence, action, take_id="take1"):
     return dict(sequence=sequence, action=action, take_id=take_id,
-                start_at=time.monotonic() - 0.25, take_timestamp="2026-12-04_12-00-00")
+                start_at=time.monotonic(), take_timestamp="2026-12-04_12-00-00")
 
 
 def test_short_take_events_reconnect_and_disabled_link(camera_api):
@@ -301,3 +301,118 @@ async def test_disconnected_websocket_hold_expires(camera_api):
                 break
             await asyncio.sleep(0.01)
         assert fake.values["pan_speed"] == 0
+
+
+@pytest.mark.parametrize("worker_queued", [False, True])
+async def test_known_disconnect_cancels_queued_holds(camera_api, monkeypatch, worker_queued):
+    import asyncio
+    from aiohttp.test_utils import TestClient, TestServer
+    from visualz.server import create_app
+
+    api, store, capture, fake, control = camera_api
+    entered, release = threading.Event(), threading.Event()
+    transaction = store.transaction
+
+    def blocked_save(change):
+        entered.set()
+        release.wait(3)
+        return transaction(change)
+
+    if worker_queued:
+        monkeypatch.setattr(store, "transaction", blocked_save)
+        api.rename_position(0, "Gated save")
+        assert entered.wait(1)
+    try:
+        async with TestClient(TestServer(create_app(store, camera_control=api))) as client:
+            ws = await client.ws_connect("/ws")
+            await ws.receive_json()
+            await ws.send_json(dict(type="command", target="camera", name="hold", args={"pan": 70}))
+            while (await ws.receive_json()).get("type") != "command":
+                pass
+            if worker_queued:
+                store.runtime.drain_commands()
+            await ws.close()
+            for _ in range(100):
+                if not api.connections:
+                    break
+                await asyncio.sleep(.001)
+            assert not api.connections
+            store.runtime.drain_commands()
+            release.set()
+            for _ in range(100):
+                error = store.runtime.status().get("camera_control", {}).get("command_error") or ""
+                if "closed" in error:
+                    break
+                await asyncio.sleep(.001)
+            assert "closed" in error
+            fake.advance(control)
+            assert fake.values["pan_speed"] == 0
+            assert not any(name == "pan_speed" and value for _, name, value in fake.writes)
+    finally:
+        release.set()
+
+
+def test_read_only_omitted_axis_does_not_block_writable_pan(tmp_path):
+    from visualz.camera import ptz
+
+    fake = FakeV4L2()
+    fake.flags["tilt_speed"] = ptz.READ_ONLY
+    control = fake.controller()
+    store, capture = Store(tmp_path), Capture()
+    api = CameraAPI(store, capture, lambda device: control)
+    api.start()
+    try:
+        api.hold(pan=70)
+        wait_for(lambda: control.status()["pending"])
+        fake.advance(control)
+        assert fake.values["pan_speed"] == 70
+        api.hold(tilt=10)
+        wait_for(lambda: "read-only" in (
+            store.runtime.status().get("camera_control", {}).get("command_error") or ""))
+        assert fake.values["tilt_speed"] == 0
+        api.stop_motion()
+        wait_for(lambda: fake.values["pan_speed"] == 0)
+    finally:
+        api.close()
+        store.close()
+
+
+def test_enable_link_does_not_drop_immediately_completed_take(camera_api):
+    api, store, capture, fake, control = camera_api
+    api._recorder_update(recorder_snapshot())
+    store.patch({"settings": {"camera": {"record_with_take": True}}})
+    start, stop = event(1, "start", "quick"), event(2, "stop", "quick")
+    api._recorder_update(recorder_snapshot([start, stop]))
+    assert len(capture.calls) == 1
+    assert capture.calls[0]["take_id"] == "quick"
+    assert not capture.recording
+    assert api.sequence == 2
+
+
+def test_enable_boundary_excludes_previously_completed_takes(camera_api):
+    api, store, capture, fake, control = camera_api
+    api._recorder_update(recorder_snapshot())
+    start, stop = event(1, "start", "old"), event(2, "stop", "old")
+    store.patch({"settings": {"camera": {"record_with_take": True}}})
+    api._recorder_update(recorder_snapshot([start, stop]))
+    assert not capture.calls
+    assert api.sequence == 2
+
+
+def test_disconnect_stops_only_the_connections_active_hold(camera_api):
+    api, store, capture, fake, control = camera_api
+    first, second = api.connect(), api.connect()
+    api.hold(pan=70, _connection=first)
+    wait_for(lambda: api.hold_owner == first)
+    for _ in range(3):
+        fake.advance(control)
+    assert fake.values["pan_speed"] == 70
+    api.hold(pan=80, _connection=second)
+    wait_for(lambda: api.hold_owner == second)
+    for _ in range(3):
+        fake.advance(control)
+    assert fake.values["pan_speed"] == 80
+    api.disconnect(first)
+    assert fake.values["pan_speed"] == 80
+    api.disconnect(second)
+    assert fake.values["pan_speed"] == 0

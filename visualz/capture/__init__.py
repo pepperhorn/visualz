@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import os
 import json
+import hashlib
 import math
 from queue import Empty, Full, Queue
 import re
@@ -111,6 +112,26 @@ def cluster_blocks(cluster):
                 keyframe = bool(cluster[flags + 2] & 0x80)
             blocks.append((start, end, track, relative, keyframe))
     return base, blocks
+
+
+def first_video_packet_hash(cluster):
+    """Hash the first un-laced video payload, before stream-copy remuxing."""
+    _, offset = ebml_value(cluster, 4)
+    for tag, _, payload, end in ebml_elements(cluster, offset):
+        if tag == 0xA0:
+            block = next(((pos, stop) for child, _, pos, stop in
+                          ebml_elements(cluster[payload:end]) if child == 0xA1), None)
+            if block is None:
+                continue
+            payload, end = payload + block[0], payload + block[1]
+        elif tag != 0xA3:
+            continue
+        track, flags = ebml_value(cluster, payload)
+        if track == 1:
+            if cluster[flags + 2] & 0x06:  # A laced block is not one packet.
+                return None
+            return "SHA256:" + hashlib.sha256(cluster[flags + 3:end]).hexdigest()
+    return None
 
 
 def video_timing(cluster):
@@ -339,6 +360,9 @@ class _Recording:
         self.owner = owner
         self.pending = True
         self.video_packets = 0
+        self.first_packet_hash = None
+        self.first_video_frame_verified = False
+        self.first_frame_verification_error = None
         self.preroll = ()
         self.metadata = {}
         self.fallback = None
@@ -403,6 +427,8 @@ class _Recording:
         reap(self.process)
 
     def _write(self, data):
+        if self.first_packet_hash is None and data.startswith(CLUSTER):
+            self.first_packet_hash = first_video_packet_hash(data)
         data = memoryview(data)
         deadline = time.monotonic() + 1
         while data:
@@ -499,6 +525,8 @@ class _Recording:
                     self.video_packets = packets
                     if not packets:
                         self.error = self.error or "Recording contains no video packets"
+                if packets:
+                    self._verify_first_frame()
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 with self.service._lock:
                     self.error = self.error or f"Video recording validation failed: {exc}"
@@ -507,6 +535,26 @@ class _Recording:
             self.drive.close()
             with self.service._lock:
                 self.bytes, self.finished = size, time.monotonic()
+
+    def _verify_first_frame(self):
+        # Only matching encoded payloads can bind the file's first video frame
+        # to the monotonic mapping selected by pre-roll. Slow probing stays unlocked.
+        try:
+            probe = subprocess.run(
+                [self.service.ffprobe, "-v", "error", "-select_streams", "v:0",
+                 "-read_intervals", "%+#1", "-show_packets", "-show_data_hash", "sha256",
+                 "-show_entries", "packet=data_hash", "-of", "json",
+                 f"/proc/self/fd/{self.fd}"],
+                pass_fds=(self.fd,), capture_output=True, timeout=30, check=True,
+            )
+            actual = json.loads(probe.stdout)["packets"][0]["data_hash"]
+            if self.first_packet_hash is None or actual != self.first_packet_hash:
+                raise ValueError("First video packet does not match the pre-roll frame")
+            with self.service._lock:
+                self.first_video_frame_verified = True
+        except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as exc:
+            with self.service._lock:
+                self.first_frame_verification_error = str(exc)
 
     def _write_metadata(self):
         with self.service._lock:
@@ -533,6 +581,8 @@ class _Recording:
             pending=self.pending and not self.end.is_set(),
             finalizing=self.end.is_set() and self.thread.is_alive(),
             video_packets=self.video_packets,
+            first_video_frame_verified=self.first_video_frame_verified,
+            first_frame_verification_error=self.first_frame_verification_error,
             file=str(self.path),
             elapsed=(self.finished or time.monotonic()) - self.started,
             file_size=self.bytes,

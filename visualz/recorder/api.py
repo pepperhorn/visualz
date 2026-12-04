@@ -10,12 +10,15 @@ from .service import TakeMismatch
 def create_app(recorder):
     sockets = set()
     shutting_down = False
+    accepting_transport = True
     app = web.Application(client_max_size=4096)
 
     async def status(request):
         return web.json_response(recorder.status())
 
     async def transport(request):
+        if not accepting_transport:
+            raise web.HTTPServiceUnavailable(text="Recorder is closing")
         try:
             data = await request.json() if request.can_read_body else {}
             if not isinstance(data, dict):
@@ -62,7 +65,8 @@ def create_app(recorder):
         return socket
 
     async def shutdown(app):
-        nonlocal shutting_down
+        nonlocal shutting_down, accepting_transport
+        accepting_transport = False
         # Publish the final take-stop event before retiring the status transport.
         await asyncio.to_thread(recorder.close)
         await asyncio.gather(

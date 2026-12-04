@@ -14,7 +14,8 @@ from visualz.camera import Worker
 from visualz.gl import Context
 from visualz.overlay import Overlay
 from visualz.render import Engine
-from visualz.server import DEFAULT_PORT, Server, CameraAPI
+from visualz.server import DEFAULT_PORT, Server
+from visualz.camera.service import CameraAPI
 from visualz.state import Store
 from visualz.schema.profiles import stage_size
 from visualz.media import register_commands

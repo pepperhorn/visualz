@@ -18,13 +18,13 @@ The initial docs-only handback correctly blocked on the original 100 ms simultan
 GBrain pages consulted: `projects/visualz-https-control-0030` and `projects/visualz-dmx-engine-safety-pr-37`. The resumed search for `visualz preroll` had no keyword matches. Repository docs govern this task.
 
 ## Scope and files owned
-- `visualz/server/__init__.py`: CameraAPI workers, stage camera commands, hold timestamps, recorder status subscription and camera/video telemetry.
+- `visualz/server/__init__.py`: HTTP/WS route integration, connection ownership, hold timestamps and recorder subscription. `visualz/camera/service.py`: camera commands, workers, dead-man and recorder-event processing (new module authorized in review fix round 1).
 - `visualz/__main__.py`: opt-in live capture configuration, injection into the existing still worker, control startup/cleanup and server wiring.
 - `visualz/schema/{defaults.json,settings.json,migrations.py}`: six named pan/tilt/zoom slots, camera settings version 1, record-with-take flag and state migration 4 → 5.
 - `visualz/recorder/service.py`: monotonic take-start time and bounded start/stop events exposed through the existing recorder status/WebSocket. `visualz/recorder/api.py` publishes the final stop event before closing its WebSockets on graceful shutdown. No recorder transport routes changed.
 - New tests: `tests/camera/test_camera_api.py`, `tests/recorder/test_take_events.py`, `tests/schema/test_camera_positions.py`, `tests/server/test_camera_take_link.py`.
 - Allowed existing-test exception: `tests/state/test_visual_modes.py` compares its migration result against `SCHEMA_VERSION` rather than literal 4, because adding the camera default advances the state version to 5. No behavior assertion removed.
-- Own T3 handoffs only. No UI, renderer, GL, DMX, deployment or other docs changed. No additive changes were needed in capture or PTZ libraries.
+- Own T3 handoffs only. No UI, renderer, GL, DMX, deployment or other docs changed. The PTZ library is unchanged. Capture has additive final-file verification: hash the first selected relay video payload, compare it with ffprobe’s first packet hash after finalization, and expose `first_video_frame_verified` / `first_frame_verification_error`. Packet counting and all existing capture state transitions remain intact; slow probing stays outside the state lock.
 
 ## API for T5
 POST `/api/stage/command` or send the existing WS command envelope, with target `camera`:
@@ -44,7 +44,7 @@ Commands acknowledge bounded worker submission with `{queued:true}`. Worker comp
 
 GET `/api/stage/status` and existing telemetry expose:
 - `camera_control`: PTZ availability, control ranges/defaults/steps, current `values`, motion/gone/closed/stop-pending state, device error and last command error.
-- `video`: capture/recording status from Service (elapsed, file, size, free bytes, dropped frames and error), T7 offset/clock/fallback fields, `linked_take`, `take_covered`, `coverage_error`, recorder connection `link_error` and worker `command_error`. A negative offset, pending recording or fallback never claims covered audio start.
+- `video`: capture/recording status from Service (elapsed, file, size, free bytes, dropped frames and error), T7 offset/clock/fallback fields, `linked_take`, `take_covered`, `coverage_error`, recorder connection `link_error` and worker `command_error`. Coverage stays `pending_verification` during recording/finalization. `take_covered:true` requires successful finalization, positive verified packet count, a matching first video payload, valid first-frame timing and nonnegative offset without fallback. Failure retains the raw offset but never claims coverage.
 - Existing `camera` still-worker status is preserved.
 
 Settings at `settings.camera`: `version:1`, six `positions` objects `{name,pan,tilt,zoom}`, and `record_with_take:false` by default. Use the existing settings PATCH route to enable linking or edit positions; presets are validated and persisted by Store.
@@ -52,10 +52,10 @@ Settings at `settings.camera`: `version:1`, six `positions` objects `{name,pan,t
 ## Wiring and decisions made
 - Live capture is opt-in: `python -m visualz --live-camera /dev/video0 --recording-uuid <VZREC-UUID>`. Defaults use Tiny H.264 and its ALSA scratch mic. For a generic MJPEG camera use `--camera-format mjpeg --camera-microphone ''`. Without `--live-camera`, the existing still-only path remains active. Deployment configuration and hardware runs belong to the lead/T6.
 - `--recorder-url` defaults to `http://127.0.0.1:5212`; the take link requires a loopback URL because monotonic timestamps must share the same host clock. Both stage and recorder need this code deployed.
-- PTZ execution and capture I/O use separate queues/workers. An independent watchdog stops expired holds even if a position save or recording setup is blocked. HTTP/WS receipt stamps the deadline before the stage queue; a delayed hold cannot start motion after expiry. Release invalidates queued motion and requests zeros. Controller startup/reconnect zeros speed controls; shutdown closes PTZ and capture after workers exit. Recoverable failed zeros remain PTZController's responsibility and retry path; physical stop cannot be confirmed after device removal.
-- The recorder captures `time.monotonic()` under its lock when it enters `recording`, before accepting take samples. It publishes a session ID and 64 sequenced start/stop events (32 complete takes), including error-induced stops. Pause/resume retain the same start and do not split the video.
-- The existing recorder WebSocket transports full snapshots at 10 Hz. Graceful recorder shutdown sends its final stop event before retiring that transport. A coalesced latest snapshot retains its bounded event log while disk setup is busy. Normal reconnect replays only unseen sequences. Recorder restart reconciles the active take; event-log overrun stops linked video, reports loss and reconciles on the next snapshot. No recorder HTTP request is sent by the stage.
-- A take start passes its exact ID, monotonic `start_at` and wall timestamp to Service. Video/sidecar naming and pre-roll remain entirely in T7. Manual video and linked video have separate ownership: an audio stop cannot stop an unrelated manual video; a conflicting start reports an error. Disabling linking stops an owned linked video, even without another recorder snapshot.
+- PTZ execution and capture I/O use separate queues/workers. An independent watchdog stops expired holds even if a position save or recording setup is blocked. HTTP/WS receipt stamps the deadline before the stage queue; a delayed hold cannot start motion after expiry. WS holds also carry a per-connection token, checked under the same lock as starting motion. Disconnect invalidates that token and immediately stops its active hold; it cannot stop a different connection’s hold. Release invalidates queued motion and requests zeros. Controller startup/reconnect zeros speed controls; shutdown closes PTZ and capture after workers exit. Recoverable failed zeros remain PTZController's responsibility and retry path; physical stop cannot be confirmed after device removal.
+- The recorder captures `time.monotonic()` under its lock when it enters `recording`, before accepting take samples. It publishes a session ID and 64 sequenced start/stop events (32 complete takes), including error-induced stops. Close marks the recorder closing before waiting for the transport operation; a take still arming is aborted before publishing start. An already-published start is finalized with a stop before writer exit. Pause/resume retain the same start and do not split the video.
+- The existing recorder WebSocket transports full snapshots at 10 Hz. Graceful recorder shutdown sends its final stop event before retiring that transport. A coalesced latest snapshot retains its bounded event log while disk setup is busy. Normal reconnect replays only unseen sequences. Enabling preserves the same-session cursor and filters events against the actual enable time recorded by a Store subscriber, so a short take immediately after enabling is not discarded. Recorder restart reconciles the active take; event-log overrun stops linked video, reports loss and reconciles on the next snapshot. No recorder HTTP request is sent by the stage.
+- A take start passes its exact ID, monotonic `start_at` and the audio writer’s allocated filename timestamp to Service. The timestamp is returned explicitly with the writer result, extracted from its canonical name (including a gig prefix or collision suffix); it is never resampled after slow arming. This keeps the writer outside this task’s file ownership unchanged. Video/sidecar naming and pre-roll remain entirely in T7. Manual video and linked video have separate ownership: an audio stop cannot stop an unrelated manual video; a conflicting start reports an error. Disabling linking stops an owned linked video, even without another recorder snapshot.
 
 ## Acceptance criteria
 - [x] AC4 API: fake V4L2 covers absolute range clamping, speed refresh/release/timeout, delayed commands, WebSocket disconnect, save/rename/recall and missing/unplugged/non-PTZ behavior.
@@ -72,7 +72,7 @@ git diff --stat origin/main...HEAD
 ```
 
 ## Open questions
-None for the software scope. T6 still measures physical media clock accuracy, motion and hardware performance on videopc. The take link reports connection failure and preserves active video during a recorder outage; unseen stop events reconcile after reconnect. A recorder that never returns requires an operator video Stop.
+None for the software scope. T6 still measures physical media clock accuracy, motion and hardware performance on videopc. A recorder disconnect stops owned linked video even without a stop event; an interrupted take is not silently resumed into another file. Hardware qualification remains T6.
 
 ## Receiver ack
 Lead acknowledges through the ledger; implementer does not edit it.
@@ -83,9 +83,20 @@ Lead acknowledges through the ledger; implementer does not edit it.
   ```text
   $ TMPDIR="$PWD/.venv/task-tmp" .venv/bin/ruff check . && TMPDIR="$PWD/.venv/task-tmp" .venv/bin/pytest
   All checks passed!
-  ================= 878 passed, 278 skipped in 200.84s (0:03:20) =================
+  ================= 889 passed, 278 skipped in 203.73s (0:03:23) =================
   ```
-  All 24 new task cases ran. Remaining skips require optional browser/display/media capabilities. No hardware or real recording filesystem was used.
-- **orch-deslop:** reviewed the full diff and prose after the first full pass (875 passed, 278 skipped). Removed repeated local queue imports and the unused recording payload; corrected the worker description. Final verification rerun passed (878 passed, 278 skipped). A separate real-WebSocket shutdown check confirmed delivery of the final recorder stop event.
+  All 35 task cases ran. Remaining skips require optional browser/display/media capabilities. No hardware or real recording filesystem was used.
+- **orch-deslop:** reviewed the moved worker module, capture addition, transport changes, regressions and prose after the first fix-round pass (888 passed, 278 skipped). Removed a trailing blank line and redundant test factory setup; made expired-hold ownership cleanup consistent. Corrected the new ownership test to wait for the acknowledged owner and drain the fake global write budget. Final full verification passed: 889 passed, 278 skipped.
 - **Follow-ups:** T5 consumes the command/status contract above; lead configures live-camera flags and restarts both services for T6. Hardware timing accuracy is not claimed by the fake-media tests.
 - **For GBrain (lead to promote):** monotonic take timing travels through the recorder's existing WebSocket event history; motion deadlines must remain independent of recording and settings I/O.
+
+## Fix round 1
+- **Review:** [r1](https://github.com/pepperhorn/visualz/pull/50#pullrequestreview-6181788655), reviewed head `5e624f87705d0bd6d3dbecbe8d1cbb483943309b`.
+- **Findings 1–2:** connection-owned holds reject queued work after WS disconnect, under the motion lock. Recorder close serializes with arming, rejects later starts and pairs published starts with stops. The stage stops linked video on process/connection loss.
+- **Finding 3:** enable-time tracking preserves the event cursor and replays newly enabled short takes, while excluding already-completed older takes.
+- **Finding 4:** coverage is confirmed only from a finalized, error-free recording with positive video packets and a first encoded packet matching the pre-roll frame. Zero-packet and mismatched-first-packet probes cannot claim coverage; raw offsets remain visible.
+- **Finding 5:** linked filenames use the writer’s original timestamp even when arming crosses a second boundary.
+- **Finding 6:** omitted read-only speed axes are skipped; explicit nonzero motion on those axes still fails. Writable pan remains usable.
+- **Finding 7:** camera workers now live in `visualz/camera/service.py`; HTTP retains transport integration.
+- **Regressions:** stage-queue and worker-queue holds after disconnect; active-owner isolation; gated real HTTP/WS shutdown during arming; recorder loss without stop; immediate completed take after enable; older-take exclusion; real capture with zero-packet and mismatched-first-packet probes; slow arming timestamp; writable pan with read-only tilt.
+- **Verification / orch-deslop:** Ruff clean; final full suite **889 passed, 278 skipped in 203.73s**. All 35 task cases passed separately too. Real ffmpeg checks with the existing synthetic camera fixture confirmed matching first-packet hashes after finalization for H.264 (49 video packets) and MJPEG (14 video packets). No hardware accuracy claim changes. Scope remains the original owned files plus the authorized `visualz/camera/service.py`; the audio writer file is unchanged.
