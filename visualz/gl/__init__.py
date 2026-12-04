@@ -37,15 +37,31 @@ class _DisplayMode(ctypes.Structure):
     ]
 
 
-def display_mode_refresh(pygame):
-    """Use pygame's linked SDL, never a second SDL instance from the system."""
+def display_mode_refresh(pygame, display_index=None):
+    """Read the current GL window's rate from pygame's SDL, or None if unknown.
+
+    An explicit display index preserves the legacy software pacing lookup.
+    """
     try:
         sdl = ctypes.CDLL(pygame.base.__file__)
+        if display_index is None:
+            get_window = sdl.SDL_GL_GetCurrentWindow
+            get_window.argtypes = []
+            get_window.restype = ctypes.c_void_p
+            window = get_window()
+            if not window:
+                return None
+            get_display = sdl.SDL_GetWindowDisplayIndex
+            get_display.argtypes = [ctypes.c_void_p]
+            get_display.restype = ctypes.c_int
+            display_index = get_display(window)
+            if display_index < 0:
+                return None
         get_mode = sdl.SDL_GetCurrentDisplayMode
         get_mode.argtypes = [ctypes.c_int, ctypes.POINTER(_DisplayMode)]
         get_mode.restype = ctypes.c_int
         mode = _DisplayMode()
-        if get_mode(0, ctypes.byref(mode)) == 0 and mode.refresh_rate > 0:
+        if get_mode(display_index, ctypes.byref(mode)) == 0 and mode.refresh_rate > 0:
             return mode.refresh_rate
     except (OSError, AttributeError):
         pass
@@ -53,7 +69,7 @@ def display_mode_refresh(pygame):
 
 
 def display_refresh(pygame):
-    refresh = display_mode_refresh(pygame)
+    refresh = display_mode_refresh(pygame, 0)
     if refresh is not None:
         return refresh
     logging.getLogger(__name__).warning("Display refresh unavailable; pacing at 60 Hz")
@@ -111,10 +127,13 @@ class Context:
 
     def swap(self, *, timed=False):
         self.pygame.display.flip()
-        flipped_at = time.monotonic() if timed else None
         if self.frame_period is None:
-            return (flipped_at, flipped_at) if timed else None
-        remaining = self.frame_period - (time.monotonic() - self.last_swap)
+            if timed:
+                flipped_at = time.monotonic()
+                return flipped_at, flipped_at
+            return
+        flipped_at = time.monotonic()
+        remaining = self.frame_period - (flipped_at - self.last_swap)
         if remaining > 0:
             time.sleep(remaining)
         self.last_swap = time.monotonic()

@@ -1,6 +1,7 @@
 """Use the real Context.swap against a deterministic vblank/sleep simulator."""
 
 import math
+import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -92,7 +93,15 @@ def test_mode_refresh_is_uncapped_and_unknown_does_not_become_60(monkeypatch):
 
     function = Mock(side_effect=get_mode)
     monkeypatch.setattr(
-        gl.ctypes, "CDLL", Mock(return_value=SimpleNamespace(SDL_GetCurrentDisplayMode=function))
+        gl.ctypes,
+        "CDLL",
+        Mock(
+            return_value=SimpleNamespace(
+                SDL_GetCurrentDisplayMode=function,
+                SDL_GL_GetCurrentWindow=Mock(return_value=123),
+                SDL_GetWindowDisplayIndex=Mock(return_value=1),
+            )
+        ),
     )
     pygame = SimpleNamespace(base=SimpleNamespace(__file__="/pygame/base.so"))
     assert gl.display_mode_refresh(pygame) == 120
@@ -100,3 +109,122 @@ def test_mode_refresh_is_uncapped_and_unknown_does_not_become_60(monkeypatch):
     function.return_value = -1
     assert gl.display_mode_refresh(pygame) is None
     assert gl.display_refresh(pygame) == 60  # Existing software fallback stays unchanged.
+
+
+@pytest.mark.parametrize("window,index", [(123, 1), (123, -1), (None, 0)])
+def test_mode_query_uses_only_the_current_gl_windows_display(monkeypatch, window, index):
+    def get_mode(display_index, mode):
+        mode._obj.refresh_rate = {0: 120, 1: 60}[display_index]
+        return 0
+
+    query = Mock(side_effect=get_mode)
+    get_display = Mock(return_value=index)
+    sdl = SimpleNamespace(
+        SDL_GetCurrentDisplayMode=query,
+        SDL_GL_GetCurrentWindow=Mock(return_value=window),
+        SDL_GetWindowDisplayIndex=get_display,
+    )
+    monkeypatch.setattr(gl.ctypes, "CDLL", Mock(return_value=sdl))
+    pygame = SimpleNamespace(base=SimpleNamespace(__file__="/pygame/base.so"))
+    if window and index >= 0:
+        refresh = gl.display_mode_refresh(pygame)
+        assert refresh == 60
+        assert query.call_args.args[0] == 1
+        get_display.assert_called_once_with(window)
+        clock = Clock()
+        timing = FrameTiming(refresh_period=1 / refresh, clock=clock)
+        for _ in range(61):
+            frame(timing, clock, [0, 0, 0, 0, 1 / 60])
+        assert timing.summary()["slow_frames"] == 0
+    else:
+        assert gl.display_mode_refresh(pygame) is None
+        query.assert_not_called()
+
+
+def test_missing_window_query_api_is_unknown_without_querying_display_zero(monkeypatch):
+    query = Mock()
+    monkeypatch.setattr(
+        gl.ctypes, "CDLL", Mock(return_value=SimpleNamespace(SDL_GetCurrentDisplayMode=query))
+    )
+    pygame = SimpleNamespace(base=SimpleNamespace(__file__="/pygame/base.so"))
+    assert gl.display_mode_refresh(pygame) is None
+    query.assert_not_called()
+
+
+@pytest.mark.parametrize("deadline_offset", [-50e-9, 0, 50e-9])
+def test_near_deadline_pacing_is_identical_with_timing_on_or_off(monkeypatch, deadline_offset):
+    def run(timed):
+        clock = Clock()
+        flips, sleeps, reads = [], [], []
+        period = 1 / 60
+
+        def monotonic():
+            reads.append(clock())
+            result = clock()
+            clock.advance(100e-9)
+            return result
+
+        def flip():
+            if not flips:
+                clock.now = period + deadline_offset
+                flips.append(1)
+            else:
+                vblank = math.floor(clock.now / period) + 1
+                clock.now = vblank * period
+                flips.append(vblank)
+
+        def sleep(duration):
+            sleeps.append(duration)
+            clock.advance(duration + 0.0003)
+
+        monkeypatch.setattr(gl.time, "monotonic", monotonic)
+        monkeypatch.setattr(gl.time, "sleep", sleep)
+        context = gl.Context.__new__(gl.Context)
+        context.pygame = SimpleNamespace(display=SimpleNamespace(flip=flip))
+        context.frame_period, context.last_swap = period, 0
+        context.swap(timed=timed)
+        first_sleeps = list(sleeps)
+        clock.advance(0.0165)
+        context.swap(timed=timed)
+        return flips, sleeps, reads, context.last_swap, first_sleeps
+
+    untimed = run(False)
+    assert run(True) == untimed
+    assert untimed[0] == ([1, 3] if deadline_offset < 0 else [1, 2])
+    assert bool(untimed[4]) == (deadline_offset < 0)
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="Requires two-screen Xvfb")
+def test_real_stage_window_on_second_monitor_uses_second_mode(monkeypatch):
+    pygame = pytest.importorskip("pygame")
+    pygame.display.init()
+    try:
+        if pygame.display.get_num_displays() < 2:
+            pytest.skip("Requires two-screen Xvfb")
+    finally:
+        pygame.display.quit()
+    monkeypatch.setenv("PYGAME_DISPLAY", "1")
+    context = gl.Context((320, 180), window=True)
+    try:
+        sdl = gl.ctypes.CDLL(pygame.base.__file__)
+
+        def mode(index, result):
+            result._obj.refresh_rate = {0: 120, 1: 60}[index]
+            return 0
+
+        query = Mock(side_effect=mode)
+        monkeypatch.setattr(
+            gl.ctypes,
+            "CDLL",
+            Mock(
+                return_value=SimpleNamespace(
+                    SDL_GL_GetCurrentWindow=sdl.SDL_GL_GetCurrentWindow,
+                    SDL_GetWindowDisplayIndex=sdl.SDL_GetWindowDisplayIndex,
+                    SDL_GetCurrentDisplayMode=query,
+                )
+            ),
+        )
+        assert gl.display_mode_refresh(context.pygame) == 60
+        assert query.call_args.args[0] == 1
+    finally:
+        context.close()

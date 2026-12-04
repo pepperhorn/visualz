@@ -22,7 +22,7 @@ Measure the phases and swap intervals behind videopc's roughly 59 fps output. Th
 
 Start Visualz with `--frame-timing` to add `stage.frame_timing` to `/api/stage/status`, published alongside fps about once a second. The window holds the last 600 intervals between **flip returns**, before the software pacing sleep. The first flip establishes the baseline. The existing fps sampler keeps its post-pacing cadence.
 
-The summary has `samples`, `interval_ms` (p50, p95, p99, max), `display_refresh_hz`, `pacing_period_ms`, `refresh_period_ms`, `refresh_period_source`, `slow_frames`, `slow_frames_by_longest_phase`, and `phase_max_ms`. A slow interval is strictly greater than 1.5 times the reported display period. If SDL cannot report a rate, `display_refresh_hz` is null and the period comes from the median interval, labeled `median_interval`. The software pacing target stays separate and retains its existing fallback.
+The summary has `samples`, `interval_ms` (p50, p95, p99, max), `display_refresh_hz`, `pacing_period_ms`, `refresh_period_ms`, `refresh_period_source`, `slow_frames`, `slow_frames_by_longest_phase`, and `phase_max_ms`. A slow interval is strictly greater than 1.5 times the reported display period. Telemetry resolves the current GL window through SDL and queries only that window's display. If the window, its display, or its mode rate cannot be resolved, `display_refresh_hz` is null and the period comes from the median interval, labeled `median_interval`. The software pacing target stays separate and retains its existing fallback.
 
 Phase names are `drain_commands`, `store.snapshot`, `engine.draw`, `overlay.draw`, `context.flip`, `between_frames`, and `software_pacing`. Each flip interval includes the **preceding** pacing wait and subsequent event/status work. `slow_work_before_flip_ms` summarizes the four current render-loop work phases for slow intervals; `slow_elapsed_before_flip_ms` also includes preceding pacing and between-frame work. Both report p50/max, or null if there are no slow intervals. Longest-phase attribution describes time spent, not the cause of a missed deadline. No raw arrays or dump route are published.
 
@@ -38,9 +38,9 @@ Phase names are `drain_commands`, `store.snapshot`, `engine.draw`, `overlay.draw
 
 ```bash
 python3.11 -m venv .venv
-.venv/bin/pip install -e '.[dev]'
 mkdir -p .venv/task-tmp
-.venv/bin/ruff check . && TMPDIR="$PWD/.venv/task-tmp" xvfb-run -a .venv/bin/pytest
+TMPDIR="$PWD/.venv/task-tmp" .venv/bin/pip install -e '.[dev]'
+.venv/bin/ruff check . && TMPDIR="$PWD/.venv/task-tmp" xvfb-run -a -s '-screen 0 640x480x24 -screen 1 1920x1080x24' .venv/bin/pytest
 ```
 
 First clean full run (Xvfb):
@@ -61,8 +61,8 @@ All checks passed!
 
 ## Decisions made
 
-- Timing is opt-in to avoid per-frame instrumentation when unused. The enabled path uses four phase clock reads plus a flip-return timestamp and bounded storage; summary work runs at the existing fps cadence.
-- The opt-in path queries the uncapped SDL mode rate through `display_mode_refresh`. Unknown is explicit; only then is the rolling median used. Existing `display_refresh` still supplies the software fallback without changing pacing.
+- Timing is opt-in to avoid per-frame instrumentation when unused. The enabled path uses four phase clock reads and bounded storage; paced swaps reuse the existing post-flip clock sample for telemetry; summary work runs at the existing fps cadence.
+- The opt-in path queries the uncapped SDL mode rate for the current GL window through `display_mode_refresh`. Legacy pacing explicitly keeps its display-0 lookup. Unknown is explicit; only then is the rolling median used. Existing `display_refresh` still supplies the software fallback without changing pacing.
 - Percentiles use linear interpolation at `(n - 1) * percentile`. Phase durations are CPU wall-clock measurements, with flip blocking and software pacing separated; they do not measure GPU execution separately. `engine.draw` timing includes the existing `audio.snapshot()` argument evaluation.
 - Optional raw dumping was omitted; the summary is sufficient for the requested first measurement.
 
@@ -77,9 +77,9 @@ No open implementation questions. After review and merge, the lead should enable
 ## Return
 
 - **Outcome:** done
-- **Commits:** receiver acknowledgement `952bea5`; implementation and this return `108304e`; PR reference `c61c07a`; review r1 implementation `6918f12`, followed by this verification update.
+- **Commits:** receiver acknowledgement `952bea5`; implementation and this return `108304e`; PR reference `c61c07a`; review r1 implementation `6918f12` and verification `0d9fa60`; review r2 code, tests, and verification committed together as `fix: keep frame telemetry on the stage display and pacing clock`.
 - **Out-of-scope issues found:** none
-- **For GBrain (lead to promote):** use `between_frames` attribution to distinguish status/event work from measured render/swap phases; use the uncapped SDL display mode rate, distinct from capped software pacing, and label unknown rates explicitly.
+- **For GBrain (lead to promote):** use `between_frames` attribution to distinguish status/event work from measured render/swap phases; use the current GL window's uncapped SDL display mode rate, distinct from capped software pacing, and label unknown rates explicitly. Reuse the existing post-flip pacing clock read for telemetry so an extra read cannot change a near-deadline sleep decision.
 
 ## Review fix round 1
 
@@ -107,3 +107,26 @@ All checks passed!
 ```
 
 Only the owned files and the explicitly authorized GL timing/query hooks changed. All four review findings are addressed. The lead should request a fresh review of the pushed head.
+
+## Review fix round 2
+
+Read [review r2](https://github.com/pepperhorn/visualz/pull/57#pullrequestreview-6184772464) in full. Both remaining findings are addressed:
+
+1. Telemetry resolves `SDL_GL_GetCurrentWindow` and `SDL_GetWindowDisplayIndex` from pygame's linked SDL before querying the mode. No current window, an invalid display index, unavailable window-query API, or unavailable mode produces an unknown rate; telemetry never substitutes display 0. The legacy software pacing query still explicitly uses display 0 and retains its fallback. Unit tests cover different monitor rates and resolution failures. A real GL window on display 1 under two-screen Xvfb uses SDL's real window/display resolution while only mode rates are stubbed (display 0: 120 Hz; display 1: 60 Hz); it reports 60 Hz.
+2. In the paced branch, the existing post-flip monotonic read now supplies both the pacing decision and the telemetry timestamp. Timing adds no read before the decision. The near-deadline regression uses 100 ns per clock read, first flips at 50 ns before, exactly at, and 50 ns after the deadline, 0.30 ms sleep overshoot, and 16.5 ms next-frame work. Timed and untimed runs have identical clock-read values, sleep requests, final pacing state, and vblank choices. The before-deadline case sleeps and flips on vblanks 1 and 3 in both modes. No changes to the pacing formula or vsync configuration.
+
+Focused verification: 28 passed and one two-screen test skipped without a display; all 12 display-timing tests pass under two-screen Xvfb. An initial test assertion counted sleeps from both frames when checking only the first deadline; it was corrected to inspect the first frame's sleep list. Full two-screen Xvfb verification before cleanup:
+
+```text
+All checks passed!
+1035 passed, 216 skipped, 93 warnings in 261.71s (0:04:21)
+```
+
+Orch-deslop reviewed the code and prose and clarified the display-query docstring; no further behavior cleanup was needed. Setup, Ruff, and the full two-screen suite were repeated afterward:
+
+```text
+All checks passed!
+1035 passed, 216 skipped, 93 warnings in 268.29s (0:04:28)
+```
+
+Both round 2 findings are addressed. Only the authorized GL module, timing-display tests, and this return handoff changed. The real display-1 regression ran in both full suites. The lead should request a fresh review of the pushed head.
