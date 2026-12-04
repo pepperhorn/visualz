@@ -95,6 +95,8 @@ Last health scan: never
 
 ## Log
 
+2026-12-04 0027-t3 merged — #50 merge f6e69e0 (Opus redesign r4 + r6 fixes, 0ef503e). Human chose merge with r6 findings (stale PTZ hold after disconnect P2; unbounded overflow markers P3) as follow-up 0038.
+
 2026-12-04 0034 deployed — #53 merge a0ba01d, matching UI over HTTPS on videopc. Stage JPEG responses advanced sequences 14, 16, 18 with ages below 500 ms. Backed up replaced code to /var/backups/visualz-onair-a0ba01d.bkWhTB; no show-data or Pi changes.
 
 2026-12-04 0034-t2 in-review — On Air #53 520d73b stacked on Scenes #52; Ruff and 1,107 tests passed. Independent reviewer node:delegated-task:command%3Amcp%3A98bda53b-0f89-46e1-b834-88b934246ed6%3Adelegate-task%3A0034-t2-review-r1; thread:delegated-task:command%3Amcp%3A98bda53b-0f89-46e1-b834-88b934246ed6%3Adelegate-task%3A0034-t2-review-r1. No deployment.
@@ -496,5 +498,3 @@ Last health scan: never
 2026-11-14 0001 planned→planned — MIT licence added; XR18 over USB is the audio source; all open questions answered
 2026-11-14 0001 planned→planned — retargeted to Pi 2/3: ADR 0002 (native renderer) accepted, ADR 0001 superseded; added halftone, chromascope, gallery, webcam source
 2026-11-14 0001 —→planned — spec, plan, and ADR 0001 drafted; waiting on human approval
-
-- 2026-12-04 0027-t3 merged — #50 merge f6e69e0 (Opus redesign r4 + r6 fixes, 0ef503e). Human chose merge with r6 findings (stale PTZ hold after disconnect P2; unbounded overflow markers P3) as follow-up 0038.
