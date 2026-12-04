@@ -37,6 +37,7 @@ Next ID: 0018
 | 0042 | [quick] Regression: `--frame-timing` crashes the stage — StageMirror.swap drops `timed` kwarg and return value | closed | — | implement: codex/gpt-6.1-sol | orch/0042-mirror-swap-timed | [#59](https://github.com/pepperhorn/visualz/pull/59) | — | 0042-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0042-mirror-swap-timed--lead-to-codex.md) | 2026-12-04 |
 | 0043 | [quick] Deadline-based frame pacing to fix ~59 fps (S27) | in-review | review 0043-r3 (1edd886); merge ok, deploy after the gig (human away with videopc) | implement: codex/gpt-6.1-sol | orch/0043-deadline-pacing | [#60](https://github.com/pepperhorn/visualz/pull/60) | — | 0043-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0043-deadline-pacing--lead-to-codex.md) | 2026-12-04 |
 | 0044 | [quick] Install intel-media-va-driver on amd64 hosts so capture can use VAAPI (S32) | dispatched | child 0044-impl-r1 | implement: codex/gpt-6.1-sol | orch/0044-intel-va-driver | — | — | 0044-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0044-intel-va-driver--lead-to-codex.md) | 2026-12-04 |
+| 0045 | PTZ buttons + live camera preview on the control page (early slice of 0027-T5; human: go ahead) | dispatched | child 0045-impl-r1 | implement: codex/gpt-6.1-sol | orch/0045-camera-ptz-preview | — | — | 0045-impl-r1 | — | — | [dispatch](../handoffs/2026-12-04-0045-camera-ptz-preview--lead-to-codex.md) | 2026-12-04 |
 
 ## Done / closed
 
