@@ -1,25 +1,73 @@
-"""Stage camera commands, motion ownership and recorder take linking."""
+"""Stage camera commands, motion ownership and recorder take linking.
+
+Recording has one owner at a time: a linked audio take or a manual recording.
+Every input that can change recording ownership (recorder take events and EOF,
+take-link toggles, manual commands and stage shutdown) is appended to one
+ordered inbox and applied by the recording worker one item at a time. Capture
+is observed before each item, so a camera fault settles the owner before any
+later input is applied. Each take and each manual recording moves through the
+transition tables below; terminal results are copied once and never change.
+"""
 
 import threading
 import time
-from queue import Empty, Full, Queue
 from collections import OrderedDict, deque
 from copy import deepcopy
 from dataclasses import dataclass
+from queue import Empty, Full, Queue
 from uuid import uuid4
 
 from visualz.state.runtime import CommandQueueFull
 
+# Take: armed -> starting -> recording -> stopping -> finalized | failed | interrupted.
+# "failed" straight from armed: rejected before capture (manual video owns the camera,
+# or the start event was lost). "failed" from recording: the camera ended the file.
+# Leaving stopping: interrupted if the take was cut short (EOF, recorder restart, lost
+# events, link disabled, shutdown), failed on a recording error, otherwise finalized.
+TRANSITIONS = {
+    "take": {
+        "armed": {"starting", "failed"},
+        "starting": {"recording", "failed"},
+        "recording": {"stopping", "failed"},
+        "stopping": {"finalized", "failed", "interrupted"},
+    },
+    "manual": {
+        "starting": {"recording", "failed"},
+        "recording": {"stopping", "failed"},
+        "stopping": {"stopped", "failed"},
+    },
+}
+INBOX_LIMIT = 1024  # Recorder events past this wait in the recorder's own window.
+
 
 @dataclass
-class VideoTake:
-    session: str
-    take_id: str
-    start_at: float
+class Recording:
+    """One claim on the capture recording slot: a linked take or a manual recording."""
+
+    kind: str
+    state: str
+    session: str | None = None
+    take_id: str | None = None
+    start_at: float | None = None
+    take_timestamp: str | None = None
     stop_at: float | None = None
-    phase: str = "arming"
-    result: dict | None = None
     stop_received: bool = False
+    late: bool = False
+    file: str | None = None
+    result: dict | None = None
+
+    @property
+    def open(self):
+        return self.state in TRANSITIONS[self.kind]
+
+    def move(self, state):
+        if state not in TRANSITIONS[self.kind].get(self.state, ()):
+            raise RuntimeError(f"Illegal {self.kind} transition {self.state} -> {state}")
+        self.state = state
+
+
+def _recording_error(status):
+    return status["recording_error"] if "recording_error" in status else status.get("error")
 
 
 class CameraAPI:
@@ -34,24 +82,31 @@ class CameraAPI:
 
         self.store, self.capture, self.clock = store, capture, clock
         self.ptz_factory = ptz_factory or PTZController
-        self.motion_jobs, self.record_jobs = Queue(32), Queue(32)
+        self.motion_jobs = Queue(32)
         self.quit, self.release = threading.Event(), threading.Event()
         self.motion_lock = threading.Lock()
-        self.recorder_lock = threading.Lock()
-        self.recorder_messages = deque()
         self.epoch, self.deadline = 0, None
         self.ptz = None
         self.connections = set()
         self.hold_owner = None
-        self.session, self.sequence, self.linked_take = None, 0, None
-        self.link_enabled = False
+        self.threads = []
+        # Receipt side, guarded by inbox_lock (no I/O under it).
+        self.inbox_lock = threading.Lock()
+        self.inbox = deque()
+        self.wake = threading.Event()
+        self.closing = False
         self.recorder_online = True
-        self.interrupted_take = None
-        self.take_start_at, self.take_stop_at = None, None
+        self.rx_session, self.rx_sequence = None, 0
+        self.resync = False
+        enabled = store.snapshot()["settings"]["camera"]["record_with_take"]
+        self.link_on = enabled
+        # Worker side: only the recording worker (or close()) touches these.
+        self.enable_at = self.clock() if enabled else None
+        self.session = None
         self.takes = OrderedDict()
-        self.current_take = None
-        self.enable_at = (self.clock() if store.snapshot()["settings"]["camera"]["record_with_take"]
-                          else None)
+        self.take_history = 64  # Runtime outcomes kept for status; open takes stay.
+        self.manual = None
+        self.capture_owner = None
         self.unsubscribe = store.subscribe(self._settings_changed)
         commands = {
             "absolute": self.absolute, "hold": self.hold, "stop_motion": self.stop_motion,
@@ -108,43 +163,74 @@ class CameraAPI:
     def recall_position(self, slot, duration=1.0):
         return self._motion("recall", dict(slot=slot, duration=duration))
 
+    # Receipt: turn every input into ordered inbox items. Never blocks on I/O.
+
+    def _push(self, *item):
+        self.inbox.append(item)
+        self.wake.set()
+
+    def _command(self, action):
+        with self.inbox_lock:
+            if self.closing:
+                raise ValueError("Camera service is stopping")
+            if len(self.inbox) >= INBOX_LIMIT:
+                raise CommandQueueFull("Camera worker queue is full; retry later")
+            self._push("manual", action)
+        return {"queued": True}
+
     def start_recording(self):
-        return self._put(self.record_jobs, "start")
+        return self._command("start")
 
     def stop_recording(self):
-        return self._put(self.record_jobs, "stop")
+        return self._command("stop")
 
     def _settings_changed(self, state):
         enabled = state["settings"]["camera"]["record_with_take"]
-        with self.recorder_lock:
-            if enabled and self.enable_at is None:
-                self.enable_at = self.clock()
-            elif not enabled:
-                self.enable_at = None
+        with self.inbox_lock:
+            if self.closing or enabled == self.link_on:
+                return
+            self.link_on = enabled
+            self.resync = self.resync or enabled
+            self._push("link", enabled, self.clock())
 
     def recorder_connected(self):
-        with self.recorder_lock:
+        with self.inbox_lock:
             self.recorder_online = True
 
     def recorder_disconnected(self):
-        # EOF follows received snapshots, including completed takes awaiting disk I/O.
-        with self.recorder_lock:
-            if (self.recorder_online and
-                    (not self.recorder_messages or self.recorder_messages[-1][0] != "disconnect")):
-                self.recorder_messages.append(("disconnect", None))
+        with self.inbox_lock:
+            if self.recorder_online and not self.closing:
+                self._push("disconnect")
             self.recorder_online = False
 
     def recorder_status(self, status):
-        with self.recorder_lock:
-            if not self.recorder_online:
+        """Queue each recorder event not yet received, exactly once and in order."""
+        with self.inbox_lock:
+            if self.closing or not self.recorder_online:
                 return
-            if (self.recorder_messages and self.recorder_messages[-1][0] == "status"
-                    and self.recorder_messages[-1][1]["take_session"] == status["take_session"]):
-                self.recorder_messages[-1] = ("status", status)
-            elif len(self.recorder_messages) < 32:
-                self.recorder_messages.append(("status", status))
-            else:
-                raise CommandQueueFull("Recorder input overflow; some take events were lost")
+            events = status["take_events"]
+            if status["take_session"] != self.rx_session:
+                self.rx_session = status["take_session"]
+                self.rx_sequence = events[0]["sequence"] - 1 if events else 0
+                self.resync = True
+                self._push("session", self.rx_session)
+            fresh = [event for event in events if event["sequence"] > self.rx_sequence]
+            if fresh and fresh[0]["sequence"] > self.rx_sequence + 1:
+                self._push("gap", fresh[0]["sequence"] - self.rx_sequence - 1)
+                self.rx_sequence = fresh[0]["sequence"] - 1
+                self.resync = True
+            room = max(0, INBOX_LIMIT - len(self.inbox))
+            for event in fresh[:room]:
+                self._push("event", dict(event))
+                self.rx_sequence = event["sequence"]
+            # After a gap, a new session or enabling the link, the recorder's open take
+            # may have no applicable start event; queue it once all its events are in.
+            if self.resync and len(fresh) <= room:
+                self.resync = False
+                if status["state"] in ("recording", "paused") and status.get("take_id"):
+                    self._push("open", dict(take_id=status["take_id"],
+                                            start_at=status["take_start_at"],
+                                            take_timestamp=status["take_timestamp"]))
 
     def start(self):
         self.threads = [threading.Thread(target=work, daemon=True, name=name)
@@ -316,167 +402,210 @@ class CameraAPI:
                 except OSError as exc:
                     self.store.runtime.publish_status("camera_control", {"command_error": str(exc)})
 
-    def _trim_takes(self):
-        while len(self.takes) > 64:
-            terminal = next((key for key, take in self.takes.items() if take.result is not None), None)
-            if terminal is None:
-                break
-            del self.takes[terminal]
+    # Recording worker: apply inbox items strictly in order, one at a time.
 
-    def _finish_take(self, take, status, phase):
-        if take.result is not None:
+    def process_pending(self, limit=None):
+        """Apply up to `limit` queued items; return True once shutdown was applied."""
+        applied = 0
+        while limit is None or applied < limit:
+            with self.inbox_lock:
+                if not self.inbox:
+                    break
+                item = self.inbox.popleft()
+            applied += 1
+            self._observe()
+            try:
+                self._apply(item)
+            except Exception as exc:
+                self._error(exc)
+            if item[0] == "shutdown":
+                return True
+        self._observe()
+        return False
+
+    def _record_loop(self):
+        while True:
+            self.wake.wait(0.1)
+            self.wake.clear()
+            done = self.process_pending()
+            self._publish_video()
+            if done:
+                return
+
+    def _error(self, error):
+        self.store.runtime.publish_status("video", {"command_error": None if error is None
+                                                    else str(error)})
+
+    def _observe(self):
+        """Settle an owner whose file the capture service ended on its own (camera fault)."""
+        owner = self.capture_owner
+        if owner is None or owner.state != "recording":
+            return
+        try:
+            live = self.capture.status()
+        except Exception as exc:
+            self._error(exc)
+            return
+        if live.get("recording_finalized"):
+            reason = _recording_error(live) or "Video recording ended before it was stopped"
+            self._settle(owner, "failed", live, reason)
+
+    def _apply(self, item):
+        kind = item[0]
+        if kind == "event":
+            self._apply_event(item[1])
+        elif kind == "open":
+            if self.enable_at is not None and (self.session, item[1]["take_id"]) not in self.takes:
+                self._begin_take(item[1], late=True)
+        elif kind == "session":
+            self._interrupt("Recorder restarted; linked video stopped")
+            self.session = item[1]
+        elif kind == "gap":
+            self._interrupt("Recorder take events were lost; linked video stopped", always=True)
+        elif kind == "disconnect":
+            self._interrupt("Recorder disconnected; linked video stopped")
+        elif kind == "link":
+            enabled, at = item[1], item[2]
+            self.enable_at = at if enabled else None
+            if not enabled:
+                self._interrupt("Take link disabled; linked video stopped")
+        elif kind == "manual":
+            if item[1] == "start":
+                self._manual_start()
+            else:
+                self._manual_stop()
+            self._error(None)
+        elif kind == "shutdown":
+            self._interrupt("Stage shutdown; linked video stopped")
+            if self.manual is not None and self.manual.state == "recording":
+                self._manual_stop()
+
+    def _apply_event(self, event):
+        if self.enable_at is None:
+            return  # Link off: the receipt cursor already moved past this event.
+        take = self.takes.get((self.session, event["take_id"]))
+        if event["action"] == "start":
+            if take is None and event["start_at"] >= self.enable_at:
+                self._begin_take(event)
+            return
+        if take is None:
+            if event["start_at"] < self.enable_at:
+                return  # Completed before the link was enabled.
+            take = self._register(event)
+            self._settle(take, "failed", {}, "Take start event was lost")
+        take.stop_received = True
+        if take.state == "recording":
+            take.stop_at = event.get("stop_at")
+            self._stop(take)
+
+    def _register(self, info, *, late=False):
+        take = Recording("take", "armed", session=self.session, take_id=info["take_id"],
+                         start_at=info["start_at"], take_timestamp=info["take_timestamp"],
+                         late=late)
+        self.takes[self.session, take.take_id] = take
+        while len(self.takes) > self.take_history:
+            oldest = next((key for key, old in self.takes.items() if not old.open), None)
+            if oldest is None:
+                break
+            del self.takes[oldest]
+        return take
+
+    def _begin_take(self, info, *, late=False):
+        self._interrupt("A newer take started; linked video stopped")
+        take = self._register(info, late=late)
+        if self.manual is not None and self.manual.open:
+            reason = f"Manual video recording is running; take {take.take_id} has no video"
+            self._settle(take, "failed", {}, reason)
+            raise ValueError(reason)
+        take.move("starting")
+        self._publish_video()
+        try:
+            started = self.capture.start_recording(
+                take_id=take.take_id, start_at=take.start_at, take_timestamp=take.take_timestamp)
+        except Exception as exc:
+            self._settle(take, "failed", {"recording_error": str(exc)}, str(exc))
+            raise
+        take.file = (started or {}).get("file")
+        take.move("recording")
+        self.capture_owner = take
+        self._error(None)
+
+    def _interrupt(self, reason, *, always=False):
+        take = self.capture_owner
+        if take is not None and take.kind == "take" and take.state == "recording":
+            self._stop(take, interrupted=reason)
+            self._error(reason)
+        elif always:
+            self._error(reason)
+
+    def _stop(self, owner, *, interrupted=None):
+        """Stop capture for the owner and settle it from the finalized file."""
+        owner.move("stopping")
+        self._publish_video()
+        try:
+            if owner.kind == "take" and not interrupted:
+                self.capture.stop_recording(stop_at=owner.stop_at)
+            else:
+                self.capture.stop_recording()
+            status = self.capture.status()
+            if status.get("recording") or status.get("finalizing"):
+                error = _recording_error(status) or "Video recording did not finalize"
+                status = {**status, "recording_error": error, "error": error}
+        except Exception as exc:
+            status = {"recording": False, "error": str(exc), "recording_error": str(exc)}
+        error = _recording_error(status)
+        if interrupted:
+            self._settle(owner, "interrupted", status, interrupted)
+        elif error:
+            self._settle(owner, "failed", status, error)
+        else:
+            self._settle(owner, "finalized" if owner.kind == "take" else "stopped", status, None)
+
+    def _settle(self, owner, state, status, reason):
+        """Freeze a terminal result once; the transition table rejects any second settle."""
+        owner.move(state)
+        if self.capture_owner is owner:
+            self.capture_owner = None
+        status = deepcopy(status)
+        if owner.kind == "manual":
+            owner.result = dict(state=state, reason=reason, file=status.get("file", owner.file),
+                                error=_recording_error(status),
+                                **{key: status.get(key) for key in (
+                                    "elapsed", "file_size", "video_packets")})
             return
         defaults = dict(recording=False, pending=False, finalizing=False, recording_finalized=False,
                         file=None, video_packets=0, first_video_frame_verified=False,
                         video_start_monotonic=None, video_end_monotonic=None,
                         last_video_frame_monotonic=None, first_video_frame_monotonic=None,
                         take_offset_ms=None)
-        result = self._coverage_status({**defaults, **deepcopy(status)}, take.start_at, take.stop_at)
-        if phase != "finalized":
-            result["take_covered"], result["coverage_state"] = False, "uncovered"
-        result.update(take_id=take.take_id, take_session=take.session, take_phase=phase)
-        take.phase, take.result = phase, result
-        self._trim_takes()
+        result = self._coverage_status({**defaults, **status}, owner.start_at, owner.stop_at)
+        if state != "finalized":
+            result.update(take_covered=False, coverage_state="uncovered",
+                          coverage_error=reason or result["coverage_error"])
+        result.update(take_id=owner.take_id, take_session=owner.session, take_phase=state,
+                      take_error=reason, take_late=owner.late)
+        owner.result = result
 
-    def _linked_start(self, event):
-        if self.linked_take == event["take_id"]:
-            return
-        key = (self.session, event["take_id"])
-        if key in self.takes:
-            return  # Terminal results are never retried or rewritten by a replay.
-        if self.linked_take:
-            self._linked_stop(interrupted=True)
-        take = VideoTake(self.session, event["take_id"], event["start_at"])
-        self.takes[key] = self.current_take = take
-        self._trim_takes()
+    def _manual_start(self):
+        if self.manual is not None and self.manual.open:
+            raise ValueError("Manual video recording is already running")
+        take = self.capture_owner
+        if take is not None:
+            raise ValueError(f"Linked take {take.take_id} is recording video")
+        manual = self.manual = Recording("manual", "starting")
         try:
-            if self.interrupted_take == event["take_id"]:
-                raise ValueError("Recorder disconnected during this take; linked video was stopped")
-            self.capture.start_recording(take_id=take.take_id, start_at=take.start_at,
-                                         take_timestamp=event["take_timestamp"])
+            started = self.capture.start_recording()
         except Exception as exc:
-            self._finish_take(take, {"recording": False, "error": str(exc),
-                                    "recording_error": str(exc), "file": None}, "failed_start")
+            self._settle(manual, "failed", {"recording_error": str(exc)}, str(exc))
             raise
-        take.phase = "recording"
-        self.linked_take = take.take_id
-        self.take_start_at, self.take_stop_at = take.start_at, None
-        self.store.runtime.publish_status("video", {"command_error": None})
+        manual.file = (started or {}).get("file")
+        manual.move("recording")
+        self.capture_owner = manual
 
-    def _linked_stop(self, *, stop_at=None, interrupted=False, reason=None):
-        take = self.current_take
-        if not self.linked_take or take is None or take.result is not None:
-            return
-        take.phase = "finalizing"
-        take.stop_at = self.take_stop_at = stop_at
-        try:
-            self.capture.stop_recording(stop_at=stop_at)
-            status = self.capture.status()
-            if status.get("recording") or status.get("finalizing"):
-                error = status.get("recording_error") or "Video recording did not finalize"
-                status = {**status, "recording_error": error, "error": error}
-        except Exception as exc:
-            status = {"recording": False, "error": str(exc), "recording_error": str(exc)}
-        phase = ("interrupted" if interrupted else
-                 "failed" if status.get("recording_error", status.get("error")) else "finalized")
-        if reason:
-            status["take_error"] = reason
-        self._finish_take(take, status, phase)
-        self.linked_take = None
-
-    def _recorder_update(self, status):
-        with self.recorder_lock:
-            boundary = self.enable_at
-        events = status["take_events"]
-        same_session = self.session == status["take_session"]
-        if boundary is None:
-            if self.linked_take:
-                self._linked_stop(interrupted=True)
-            self.link_enabled = False
-            self.session = status["take_session"]
-            self.sequence = max((e["sequence"] for e in events), default=0)
-            return
-        enabling = not self.link_enabled
-        if not same_session:
-            if self.linked_take:
-                self._linked_stop(interrupted=True)
-            self.sequence = events[0]["sequence"] - 1 if events else 0
-        self.session, self.link_enabled = status["take_session"], True
-        if same_session and events and events[0]["sequence"] > self.sequence + 1:
-            error = "Recorder take events were lost; processing the retained complete takes"
-            if self.linked_take:
-                self._linked_stop(interrupted=True, reason=error)
-            self.store.runtime.publish_status("video", {"command_error": error})
-        for event in events:
-            if event["sequence"] <= self.sequence:
-                continue
-            self.sequence = event["sequence"]
-            try:
-                if event["action"] == "start" and event["start_at"] >= boundary:
-                    self._linked_start(event)
-                elif event["action"] == "stop":
-                    take = self.takes.get((self.session, event["take_id"]))
-                    if take is None and event["start_at"] >= boundary:
-                        take = VideoTake(self.session, event["take_id"], event["start_at"],
-                                         stop_at=event.get("stop_at"))
-                        self.takes[self.session, take.take_id] = take
-                        self._finish_take(take, {"recording_error": "Take start event is missing",
-                                                "error": "Take start event is missing"}, "failed_start")
-                    if take is not None:
-                        take.stop_received = True
-                    if event["take_id"] == self.linked_take:
-                        self._linked_stop(stop_at=event.get("stop_at"))
-            except Exception as exc:
-                # A failed take cannot prevent later completed takes in this log.
-                self.store.runtime.publish_status("video", {"command_error": str(exc)})
-        # An already-active take may predate enabling or our first connection.
-        if (enabling or not same_session) and status["state"] in ("recording", "paused"):
-            self._linked_start(dict(take_id=status["take_id"], start_at=status["take_start_at"],
-                                    take_timestamp=status["take_timestamp"]))
-
-    def _stop_disconnected(self):
-        if self.linked_take:
-            self.interrupted_take = self.linked_take
-            self._linked_stop(interrupted=True, reason="Recorder disconnected; linked video stopped")
-            self.store.runtime.publish_status("video", {
-                "command_error": "Recorder disconnected; linked video stopped",
-            })
-
-    def _record_loop(self):
-        while not self.quit.is_set():
-            try:
-                try:
-                    action = self.record_jobs.get(timeout=0.1)
-                except Empty:
-                    action = None
-                if action == "start":
-                    self.capture.start_recording()
-                    self.take_start_at, self.take_stop_at = None, None
-                    self.current_take = None
-                elif action == "stop":
-                    if self.linked_take:
-                        self._linked_stop(interrupted=True)
-                    else:
-                        self.capture.stop_recording()
-                if action:
-                    self.store.runtime.publish_status("video", {"command_error": None})
-                with self.recorder_lock:
-                    messages = list(self.recorder_messages)
-                    self.recorder_messages.clear()
-                for kind, payload in messages:
-                    try:
-                        if kind == "status":
-                            self._recorder_update(payload)
-                        else:
-                            self._stop_disconnected()
-                    except Exception as exc:
-                        self.store.runtime.publish_status("video", {"command_error": str(exc)})
-                if self.linked_take and not self.store.snapshot()["settings"]["camera"]["record_with_take"]:
-                    self._linked_stop(interrupted=True)
-                    self.link_enabled = False
-            except Exception as exc:
-                self.store.runtime.publish_status("video", {"command_error": str(exc)})
-            self._publish_video()
+    def _manual_stop(self):
+        if self.manual is None or self.manual.state != "recording":
+            raise ValueError("No manual video recording is running")
+        self._stop(self.manual)
 
     @staticmethod
     def _coverage_status(status, start_at, stop_at):
@@ -511,46 +640,58 @@ class CameraAPI:
         status["coverage_error"] = coverage_error
         return status
 
+    def _take_view(self, take, live):
+        if take is None:
+            return None
+        if take.result is not None:
+            return deepcopy(take.result)
+        if self.capture_owner is take:
+            view = self._coverage_status(dict(live), take.start_at, take.stop_at)
+        else:
+            view = dict(take_start_at=take.start_at, take_stop_at=take.stop_at,
+                        take_covered=False, coverage_state="pending_verification",
+                        coverage_error=None)
+        view.update(take_id=take.take_id, take_session=take.session, take_phase=take.state,
+                    take_error=None, take_late=take.late)
+        return view
+
     def _publish_video(self):
+        """Top-level fields are live capture truth; `take` and `manual` are per-owner."""
         try:
             live = self.capture.status()
-            take = self.current_take
-            if (take is not None and take.result is None and live.get("recording_finalized")):
-                phase = "failed" if live.get("recording_error", live.get("error")) else "interrupted"
-                self._finish_take(take, live, phase)
-                self.linked_take = None
-            if take is not None and take.result is not None:
-                # Preserve the terminal file result; only live capture telemetry can change.
-                result = deepcopy(take.result)
-                status = {**live, **result}
-                for key in ("preroll_bytes", "preroll_available", "preroll_reason", "device",
-                            "capture_state", "streaming", "decoder", "frames", "dropped_frames",
-                            "restarts", "capture_error", "devices"):
-                    if key in live:
-                        status[key] = live[key]
+            take = next(reversed(self.takes.values()), None)
+            manual = self.manual
+            status = dict(live)
+            status["take"] = self._take_view(take, live)
+            if manual is None or manual.result is not None:
+                status["manual"] = deepcopy(manual and manual.result)
             else:
-                status = self._coverage_status(live, self.take_start_at, self.take_stop_at)
-            status["linked_take"] = self.linked_take
-            status["take_phase"] = take.phase if take is not None else None
-            status["take_session"] = take.session if take is not None else None
-            status["take_result"] = deepcopy(take.result) if take is not None else None
-            terminal_takes = [t for t in self.takes.values() if t.result is not None]
+                status["manual"] = dict(state=manual.state, reason=None, file=manual.file, error=None)
+            owner = self.capture_owner
+            status["linked_take"] = owner.take_id if owner is not None and owner.kind == "take" else None
             status["take_results"] = [
-                {"session": t.session, "take_id": t.take_id, "phase": t.phase,
-                 "error": t.result.get("take_error") or t.result.get("error"), "take_covered": t.result["take_covered"],
-                 "file": t.result.get("file")}
-                for t in terminal_takes[-32:]
+                {"session": t.session, "take_id": t.take_id, "phase": t.state,
+                 "error": t.result["take_error"] or t.result["error"],
+                 "take_covered": t.result["take_covered"], "file": t.result.get("file")}
+                for t in [t for t in self.takes.values() if t.result is not None][-32:]
             ]
             self.store.runtime.publish_status("video", status)
         except Exception as exc:
-            self.store.runtime.publish_status("video", {"error": str(exc)})
+            self._error(exc)
 
     def close(self):
+        with self.inbox_lock:
+            if not self.closing:
+                self.closing = True
+                self._push("shutdown")
         self.unsubscribe()
         self.quit.set()
+        recording = next((t for t in self.threads if t.name == "camera-recording"), None)
         for thread in self.threads:
             if thread.ident is not None:
                 thread.join()
-        if self.linked_take:
-            self._linked_stop(interrupted=True)
+        if recording is None or recording.ident is None:
+            # Never started: drain here so accepted inputs are still applied once.
+            self.process_pending()
+            self._publish_video()
         self.capture.close()

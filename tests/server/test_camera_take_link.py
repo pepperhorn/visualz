@@ -123,7 +123,7 @@ async def test_websocket_take_link_stores_exact_start_and_sidecar(tmp_path, ffmp
                 await wait_for(lambda: capture.status()["preroll_available"])
                 # Start the link from an idle status; future short take events are retained.
                 store.patch({"settings": {"camera": {"record_with_take": True}}})
-                await wait_for(lambda: api.link_enabled)
+                await wait_for(lambda: api.enable_at is not None)
                 result = await (await audio.post("/api/record", json={})).json()
                 take_id, start_at = result["take_id"], result["take_start_at"]
                 await wait_for(lambda: capture.status().get("start_at") == start_at)
@@ -137,8 +137,8 @@ async def test_websocket_take_link_stores_exact_start_and_sidecar(tmp_path, ffmp
                 assert sidecar["start_at"] == start_at
                 assert sidecar["take_offset_ms"] == pytest.approx(
                     (start_at - sidecar["first_video_frame_monotonic"]) * 1000)
-                await wait_for(lambda: store.runtime.status().get("video", {}).get("coverage_state")
-                               == "pending_verification")
+                await wait_for(lambda: (store.runtime.status().get("video", {}).get("take") or {})
+                               .get("coverage_state") == "pending_verification")
                 reply = await client.get("/api/stage/status")
                 assert reply.status == 200
                 video = (await reply.json())["video"]
@@ -147,10 +147,12 @@ async def test_websocket_take_link_stores_exact_start_and_sidecar(tmp_path, ffmp
                 assert video["file_size"] >= 0
                 await wait_for(lambda: store.runtime.status()["video"]["free_bytes"] > 0)
                 await audio.post("/api/stop", json={"expected_take": take_id})
-                await wait_for(lambda: api.linked_take is None)
+                await wait_for(lambda: api.capture_owner is None)
                 assert not capture.status()["recording"]
-                await wait_for(lambda: store.runtime.status()["video"]["coverage_state"] != "pending_verification")
+                await wait_for(lambda: store.runtime.status()["video"]["take"]["coverage_state"]
+                               != "pending_verification")
                 final = store.runtime.status()["video"]
+                assert final["take"]["take_phase"] in ("finalized", "failed")
                 if probe_result != "valid":
                     if probe_result == "zero":
                         assert final["video_packets"] == 0
@@ -158,11 +160,11 @@ async def test_websocket_take_link_stores_exact_start_and_sidecar(tmp_path, ffmp
                     else:
                         assert final["video_packets"] > 0
                         assert "does not match" in final["first_frame_verification_error"]
-                    assert not final["take_covered"]
+                    assert not final["take"]["take_covered"]
                     assert final["take_offset_ms"] == sidecar["take_offset_ms"]
                 else:
                     assert final["video_packets"] > 0
-                    assert final["take_covered"]
+                    assert final["take"]["take_covered"]
                 # Commands still work while the PTZ device is absent.
                 response = await client.post("/api/stage/command", json={
                     "target": "camera", "name": "absolute", "args": {"pan": 100}})
@@ -213,11 +215,12 @@ async def test_recorder_process_disconnect_stops_linked_video(tmp_path, ffmpeg):
             async with TestClient(TestServer(create_app(
                 store, camera_control=api, recorder_url=str(remote.make_url(""))
             ))):
-                await wait_for(lambda: api.linked_take == take_id)
+                await wait_for(lambda: getattr(api.capture_owner, "take_id", None) == take_id)
                 assert capture.status()["recording"]
                 gone.set()  # No stop event: simulate loss of the recorder process.
                 await wait_for(lambda: not capture.status()["recording"])
-                await wait_for(lambda: api.linked_take is None)
+                await wait_for(lambda: api.capture_owner is None)
+                assert api.takes["process", take_id].state == "interrupted"
                 assert "disconnected" in store.runtime.status()["video"]["command_error"]
     finally:
         gone.set()
@@ -241,15 +244,15 @@ async def test_completed_snapshot_is_processed_before_eof_with_busy_consumer(tmp
         raise FileNotFoundError("no PTZ")
     api = CameraAPI(store, capture, absent)
     entered, release = threading.Event(), threading.Event()
-    update = api._recorder_update
+    apply = api._apply
 
-    def busy(status):
+    def busy(item):
         if not entered.is_set():
             entered.set()
             assert release.wait(3)
-        update(status)
+        apply(item)
 
-    api._recorder_update = busy
+    api._apply = busy
     api.start()
     sent = False
 
@@ -285,9 +288,10 @@ async def test_completed_snapshot_is_processed_before_eof_with_busy_consumer(tmp
                 release.set()
                 await wait_for(lambda: len(calls) == 2)
                 assert [action for action, _ in calls] == ["start", "stop"]
-                assert api.sequence == 2
-                assert api.interrupted_take is None
-                assert api.take_stop_at is not None
+                await wait_for(lambda: api.takes["short", "complete"].result is not None)
+                take = api.takes["short", "complete"]
+                assert api.rx_sequence == 2
+                assert take.state == "finalized" and take.stop_at is not None
     finally:
         release.set()
         await asyncio.to_thread(api.close)

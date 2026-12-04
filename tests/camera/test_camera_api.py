@@ -185,24 +185,44 @@ def event(sequence, action, take_id="take1"):
                 start_at=time.monotonic(), stop_at=time.monotonic() if action == "stop" else None, take_timestamp="2026-12-04_12-00-00")
 
 
-def test_short_take_events_reconnect_and_disabled_link(camera_api):
-    api, store, capture, fake, control = camera_api
+@pytest.fixture
+def linked_api(tmp_path):
+    """No worker threads: the test applies the ordered inbox itself."""
+    store, capture = Store(tmp_path), Capture()
+    api = CameraAPI(store, capture, lambda device: None)
+    try:
+        yield api, store, capture
+    finally:
+        api.close()
+        store.close()
+
+
+def deliver(api, snapshot):
+    api.recorder_status(snapshot)
+    api.process_pending()
+    api._publish_video()
+    return api.store.runtime.status()["video"]
+
+
+def test_short_take_events_reconnect_and_disabled_link(linked_api):
+    api, store, capture = linked_api
     start, stop = event(1, "start"), event(2, "stop")
     stop["start_at"] = start["start_at"]
-    api._recorder_update(recorder_snapshot())
-    api._recorder_update(recorder_snapshot([start], state="recording"))
+    deliver(api, recorder_snapshot())
+    deliver(api, recorder_snapshot([start], state="recording"))
     assert not capture.calls  # Disabled setting never starts video.
     store.patch({"settings": {"camera": {"record_with_take": True}}})
-    api._recorder_update(recorder_snapshot([start], state="recording"))
+    deliver(api, recorder_snapshot([start], state="recording"))
     assert capture.calls == [{k: start[k] for k in ("take_id", "start_at", "take_timestamp")}]
-    api._recorder_update(recorder_snapshot([start], state="recording"))
+    deliver(api, recorder_snapshot([start], state="recording"))
     assert len(capture.calls) == 1  # Reconnect/status replay is idempotent.
-    api._recorder_update(recorder_snapshot([start, stop]))
+    video = deliver(api, recorder_snapshot([start, stop]))
     assert not capture.recording
-    assert api.linked_take is None
+    assert video["linked_take"] is None
+    assert video["take"]["take_late"]  # Started after enabling, from the open-take marker.
     # A whole short take between WS snapshots is still delivered in sequence.
     start2, stop2 = event(3, "start", "short"), event(4, "stop", "short")
-    api._recorder_update(recorder_snapshot([start, stop, start2, stop2]))
+    deliver(api, recorder_snapshot([start, stop, start2, stop2]))
     assert capture.calls[-1]["take_id"] == "short"
     assert not capture.recording
 
@@ -212,12 +232,14 @@ def test_link_fallback_is_visible_and_disabling_stops_video(camera_api):
     store.patch({"settings": {"camera": {"record_with_take": True}}})
     capture.metadata = dict(pending=False, preroll_fallback="start_before_buffer", take_offset_ms=-300)
     api.recorder_status(recorder_snapshot([event(1, "start")], state="recording"))
-    wait_for(lambda: store.runtime.status().get("video", {}).get("coverage_error"))
-    assert store.runtime.status()["video"]["take_covered"] is False
-    assert store.runtime.status()["video"]["take_offset_ms"] == -300
+    wait_for(lambda: (store.runtime.status().get("video", {}).get("take") or {}).get("coverage_error"))
+    video = store.runtime.status()["video"]
+    assert video["take"]["take_covered"] is False
+    assert video["take_offset_ms"] == video["take"]["take_offset_ms"] == -300
     store.patch({"settings": {"camera": {"record_with_take": False}}})
-    wait_for(lambda: api.linked_take is None)
+    wait_for(lambda: store.runtime.status()["video"]["linked_take"] is None)
     assert not capture.recording
+    assert store.runtime.status()["video"]["take"]["take_phase"] == "interrupted"
 
 
 async def test_http_and_ws_hold_deadlines_include_queue_delay(camera_api):
@@ -263,17 +285,18 @@ def test_unplug_during_hold_does_not_kill_deadman(camera_api):
     assert store.runtime.status()["camera_control"]["ptz"] is False
 
 
-def test_lost_take_events_stop_linked_video_before_resync(camera_api):
-    api, store, capture, fake, control = camera_api
+def test_lost_take_events_stop_linked_video_before_resync(linked_api):
+    api, store, capture = linked_api
     store.patch({"settings": {"camera": {"record_with_take": True}}})
-    api._recorder_update(recorder_snapshot([event(1, "start")], state="recording"))
+    deliver(api, recorder_snapshot([event(1, "start")], state="recording"))
     assert capture.recording
-    api._recorder_update(recorder_snapshot([event(70, "stop")]))
-    assert "lost" in store.runtime.status()["video"]["command_error"]
+    video = deliver(api, recorder_snapshot([event(70, "stop")]))
+    assert "lost" in video["command_error"]
     assert not capture.recording
-    assert api.linked_take is None
-    api._recorder_update(recorder_snapshot([event(70, "stop")]))
-    assert api.session == "session"
+    assert video["linked_take"] is None
+    assert video["take"]["take_phase"] == "interrupted"
+    deliver(api, recorder_snapshot([event(70, "stop")]))
+    assert api.session == "session" and not api.inbox
 
 
 async def test_disconnected_websocket_hold_expires(camera_api):
@@ -377,26 +400,26 @@ def test_read_only_omitted_axis_does_not_block_writable_pan(tmp_path):
         store.close()
 
 
-def test_enable_link_does_not_drop_immediately_completed_take(camera_api):
-    api, store, capture, fake, control = camera_api
-    api._recorder_update(recorder_snapshot())
+def test_enable_link_does_not_drop_immediately_completed_take(linked_api):
+    api, store, capture = linked_api
+    deliver(api, recorder_snapshot())
     store.patch({"settings": {"camera": {"record_with_take": True}}})
     start, stop = event(1, "start", "quick"), event(2, "stop", "quick")
-    api._recorder_update(recorder_snapshot([start, stop]))
+    deliver(api, recorder_snapshot([start, stop]))
     assert len(capture.calls) == 1
     assert capture.calls[0]["take_id"] == "quick"
     assert not capture.recording
-    assert api.sequence == 2
+    assert api.takes["session", "quick"].state == "finalized"
 
 
-def test_enable_boundary_excludes_previously_completed_takes(camera_api):
-    api, store, capture, fake, control = camera_api
-    api._recorder_update(recorder_snapshot())
+def test_enable_boundary_excludes_previously_completed_takes(linked_api):
+    api, store, capture = linked_api
+    deliver(api, recorder_snapshot())
     start, stop = event(1, "start", "old"), event(2, "stop", "old")
     store.patch({"settings": {"camera": {"record_with_take": True}}})
-    api._recorder_update(recorder_snapshot([start, stop]))
+    deliver(api, recorder_snapshot([start, stop]))
     assert not capture.calls
-    assert api.sequence == 2
+    assert not api.takes and api.rx_sequence == 2
 
 
 def test_disconnect_stops_only_the_connections_active_hold(camera_api):
