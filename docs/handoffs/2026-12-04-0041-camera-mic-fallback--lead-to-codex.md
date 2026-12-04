@@ -26,6 +26,7 @@ Live capture must keep working whether or not the mic is free:
 - `visualz/capture/__init__.py`
 - new tests under `tests/capture/`, plus existing `tests/capture/*` only where status shape or restart behaviour must change (explain each)
 - your own 0041 handoff files
+- **Added in fix round 1 (lead, 2026-12-04):** `visualz/camera/service.py`, and tests for it under `tests/capture/` or `tests/camera/`. Keep the change small and additive: only what's needed to stop a mic retry while a linked or manual start is queued or pending. Keep the T3 inbox and state-machine design (one ordered inbox, no I/O under locks), and list the change under "Decisions made".
 
 ## Acceptance criteria
 - [ ] **Busy mic:** with a fake ffmpeg that fails with the busy-device error when `-f alsa` is present, capture comes online video-only within one restart. The status shows the mic as unavailable with its reason, and there's no restart loop.
