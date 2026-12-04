@@ -209,6 +209,10 @@ class Reservation:
     def data(self):
         return tuple(chunk for entry in self.entries for chunk in entry.chunks)
 
+    @property
+    def size(self):
+        return len(self.header or b"") + sum(entry.size for entry in self.entries)
+
 
 class PreRollBuffer:
     """One keyframe-entry sequence; its caller owns synchronization."""
@@ -414,12 +418,24 @@ class _Recording:
                 except BlockingIOError:
                     continue
 
+    def _check_writer(self):
+        """Check the reserve and muxer before any media write; never under the lock."""
+        free = self.drive.check_space(self.service.minimum_free_bytes)
+        with self.service._lock:
+            self.free = free
+            if self.process.poll() is not None:
+                self.error = self.error or "Video recording muxer exited"
+                self.end.set()
+                raise OSError(self.error)
+
     def _run(self):
         synced = time.monotonic()
         metadata_written = False
         try:
+            self._check_writer()
             self._write(self.header)
             for data in self.preroll:
+                self._check_writer()
                 if not metadata_written:
                     self._write_metadata()
                     metadata_written = True
@@ -427,13 +443,7 @@ class _Recording:
             with self.service._lock:
                 self.preroll = ()
             while not self.end.is_set() or not self.queue.empty():
-                free = self.drive.check_space(self.service.minimum_free_bytes)
-                with self.service._lock:
-                    self.free = free
-                    if self.process.poll() is not None:
-                        self.error = self.error or "Video recording muxer exited"
-                        self.end.set()
-                        raise OSError(self.error)
+                self._check_writer()
                 if time.monotonic() - synced >= 1:
                     os.fsync(self.fd)
                     synced = time.monotonic()
@@ -792,24 +802,23 @@ class Service:
         self._trim_buffer_locked(arrived)
         recording = self._recording
         if recording and not recording.end.is_set():
-            chunks = (cluster,)
+            # One queue item per arrival, however many keyframes it holds.
+            data = cluster
             if recording.pending:
                 selected = select_start(added, recording.metadata["start_at"])
                 if selected is None:
                     return
                 entry, _ = selected
-                chunks = tuple(
+                data = b"".join(
                     chunk for entry in added[added.index(entry) :] for chunk in entry.chunks
                 )
                 recording.pending = False
                 self._first_frame_locked(recording, selected[0].monotonic)
-            for chunk in chunks:
-                try:
-                    recording.queue.put_nowait(chunk)
-                except Full:
-                    recording.error = recording.error or "Video recording queue overflow"
-                    recording.end.set()
-                    break
+            try:
+                recording.queue.put_nowait(data)
+            except Full:
+                recording.error = recording.error or "Video recording queue overflow"
+                recording.end.set()
 
     def _first_frame_locked(self, recording, first_at):
         recording.metadata.update(
@@ -937,6 +946,10 @@ class Service:
                         if error:
                             raise ValueError(error)
                     recording = _Recording(self, drive, fd, drive.path / name, header, owner)
+                    # Fail Start, not the writer, when the reserve cannot hold the pre-roll.
+                    with self._lock:
+                        preroll_bytes = preparing.size
+                    drive.check_space(self.minimum_free_bytes + preroll_bytes)
                     with self._lock:
                         error = self._owner_error_locked(owner)
                         if error:

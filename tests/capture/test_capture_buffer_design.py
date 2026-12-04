@@ -29,7 +29,7 @@ def packet_cluster(pts, keys):
         relative = (index * 33).to_bytes(2, "big", signed=True)
         body += b"\xa3\x85\x82" + relative + b"\x00a"
         body += b"\xa3\x85\x81" + relative + bytes([0x80 if key else 0]) + b"v"
-    return CLUSTER + bytes([0x80 | len(body)]) + body
+    return CLUSTER + (0x4000 | len(body)).to_bytes(2, "big") + body
 
 
 def test_status_cancels_stalled_owner_reservation_before_expiry(tmp_path, request, monkeypatch):
@@ -99,12 +99,17 @@ def test_seeded_capture_state_machine(tmp_path, monkeypatch):
         service._lock.release()
 
     class Drive(FakeDrive):
+        low_space = False
+
         def check_space(self, minimum):
             outside_lock()
             return super().check_space(minimum)
 
         def create(self, name):
             outside_lock()
+            if self.low_space:
+                # Enough for the reserve alone, never for reserve plus pre-roll.
+                self.free = service.minimum_free_bytes
             return super().create(name)
 
         def discard(self, name, fd):
@@ -159,9 +164,25 @@ def test_seeded_capture_state_machine(tmp_path, monkeypatch):
         pts[0] = 0
 
     def arrive():
-        keys = [rng.random() < 0.6 for _ in range(rng.randrange(1, 6))]
+        recording = service._recording
+        pending = recording is not None and recording.pending and not recording.end.is_set()
+        # MJPEG-like clusters with more keyframes than queue slots, often as the
+        # arrival that releases a pending take.
+        if rng.random() < (0.5 if pending else 0.1):
+            keys = [True] * rng.randrange(17, 21)
+        else:
+            keys = [rng.random() < 0.6 for _ in range(rng.randrange(1, 6))]
         clock[0] += len(keys) * 0.033
+        if recording is not None:
+            # The writer keeps up, so a single arrival must never overflow the queue.
+            while not recording.queue.empty():
+                recording.queue.get_nowait()
         service._relay_cluster_locked(packet_cluster(pts[0], keys), clock[0])
+        if pending and len(keys) > 16 and not recording.pending:
+            edges["large_release"] += 1
+        if recording is not None:
+            assert recording.queue.qsize() <= 1
+            assert recording.error != "Video recording queue overflow"
         service._owner_deadline = clock[0] + 5
         pts[0] += len(keys) * 33
 
@@ -177,7 +198,9 @@ def test_seeded_capture_state_machine(tmp_path, monkeypatch):
             elif setup_action[0] == "stall":
                 service._owner_deadline = clock[0] - 0.1
         service.status()
-        return Drive(tmp_path)
+        drive = Drive(tmp_path)
+        drive.low_space = setup_action[0] == "low_space"
+        return drive
 
     service.drive_factory = setup
     with service._lock:
@@ -196,8 +219,9 @@ def test_seeded_capture_state_machine(tmp_path, monkeypatch):
             "status",
         ]
     }
+    edges = {"low_space": 0, "large_release": 0}
     try:
-        for iteration in range(4000):
+        for iteration in range(8000):
             clock[0] += rng.random() * 0.15
             action = rng.choice(list(counts))
             counts[action] += 1
@@ -223,12 +247,20 @@ def test_seeded_capture_state_machine(tmp_path, monkeypatch):
                     service._owner_deadline = clock[0] - 0.1
             elif action == "start":
                 service.stop_recording()
+                if rng.random() < 0.5:
+                    clock[0] += service.preroll_max_seconds  # cold start: history expires
                 requested = clock[0] - rng.uniform(0, 3)
-                setup_action[0] = rng.choice([None, "arrival", "failure", "stall"])
+                setup_action[0] = rng.choice([None, "arrival", "failure", "stall", "low_space"])
                 try:
                     result = service.start_recording(f"random-{iteration}", requested)
                 except ValueError:
                     assert not service.status()["streaming"]
+                except OSError as error:
+                    assert setup_action[0] == "low_space"
+                    assert "reserve" in str(error)
+                    assert not list(tmp_path.glob(f"*random-{iteration}-*"))
+                    assert service._recording is None or service._recording.end.is_set()
+                    edges["low_space"] += 1
                 else:
                     entries = list(service._buffer.entries)
                     eligible = [entry for entry in entries if entry.monotonic <= requested]
@@ -245,6 +277,9 @@ def test_seeded_capture_state_machine(tmp_path, monkeypatch):
                         assert result["take_offset_ms"] == pytest.approx(
                             (requested - expected.monotonic) * 1000
                         )
+                    else:
+                        with service._lock:
+                            arrive()
             elif action == "stop":
                 service.stop_recording()
             status = service.status()
@@ -257,6 +292,7 @@ def test_seeded_capture_state_machine(tmp_path, monkeypatch):
                 assert service._buffer.reservation is None
                 assert not service._buffer.entries
             assert service._buffer.reservation is None
-        assert all(count > 300 for count in counts.values())
+        assert all(count > 600 for count in counts.values())
+        assert all(count > 15 for count in edges.values()), edges
     finally:
         service.close()

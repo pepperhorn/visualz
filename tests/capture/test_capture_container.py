@@ -1,6 +1,7 @@
 """Exercise real muxing with a long-GOP synthetic camera in place of V4L2/ALSA."""
 
 import json
+import math
 import hashlib
 import os
 from pathlib import Path
@@ -529,5 +530,189 @@ def test_real_mjpeg_cap_keeps_earliest_fitting_coverage(
             check=True,
         )
         assert not decoded.stderr
+    finally:
+        service.close()
+
+
+def relay_clusters(source):
+    """Remux a file with the capture owner's relay settings and split its clusters."""
+    from visualz.capture import ClusterParser
+
+    remux = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(source),
+            "-map",
+            "0",
+            "-c",
+            "copy",
+            "-cluster_time_limit",
+            "250",
+            "-cluster_size_limit",
+            "1048576",
+            "-live",
+            "1",
+            "-f",
+            "matroska",
+            "pipe:1",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    parsed = ClusterParser().feed(remux.stdout)
+    return parsed[0][0], [cluster for _, cluster in parsed]
+
+
+class SpaceDrive:
+    """Report enough space for the first `passing` checks, then less than the reserve."""
+
+    def __init__(self, path, reserve, passing):
+        self.path, self.reserve, self.passing = path, reserve, passing
+        self.checks = 0
+        self.closed = False
+
+    def check_space(self, minimum):
+        self.checks += 1
+        free = 1024**3 if self.checks <= self.passing else self.reserve - 1
+        if free < minimum:
+            raise OSError("VZREC free space is below the recording reserve")
+        return free
+
+    def create(self, name):
+        return os.open(self.path / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+
+    def discard(self, name, fd):
+        (self.path / name).unlink()
+
+    def close(self):
+        self.closed = True
+
+
+def test_real_mjpeg_cluster_with_more_keys_than_queue_slots_releases_pending_take(tmp_path):
+    from types import SimpleNamespace
+    from visualz.capture import cluster_blocks
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not shutil.which("ffprobe"):
+        pytest.skip("apt ffmpeg/ffprobe unavailable")
+    fixture = tmp_path / "mjpeg120.mkv"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=32x32:r=120",
+            "-t",
+            "1",
+            "-c:v",
+            "mjpeg",
+            str(fixture),
+        ],
+        check=True,
+    )
+    header, clusters = relay_clusters(fixture)
+    cluster = max(clusters, key=lambda c: sum(b[2] == 1 and b[4] for b in cluster_blocks(c)[1]))
+    keys = sum(b[2] == 1 and b[4] for b in cluster_blocks(cluster)[1])
+    assert keys > 16
+    service = Service(
+        input_format="mjpeg",
+        microphone=None,
+        expected_uuid="fake",
+        ffmpeg=ffmpeg,
+        vaapi=False,
+        drive_factory=lambda uuid: SpaceDrive(tmp_path, 0, math.inf),
+    )
+    owner = SimpleNamespace(poll=lambda: None)
+    try:
+        with service._lock:
+            service._process = owner
+            service._set_owner_state_locked(owner, "online", header=header)
+        started = service.start_recording("many-keys")
+        assert started["pending"]
+        recording = service._recording
+        with service._lock:
+            # Every frame maps after the request, so the whole cluster is the take.
+            service._relay_cluster_locked(cluster, started["start_at"] + 1)
+            assert not recording.pending
+            assert recording.queue.qsize() == 1
+        stopped = service.stop_recording()
+        assert stopped["error"] is None, stopped
+        assert stopped["video_packets"] == keys
+        assert stopped["take_offset_ms"] < 0
+        decoded = subprocess.run(
+            ["ffmpeg", "-v", "error", "-xerror", "-i", stopped["file"], "-f", "null", "-"],
+            capture_output=True,
+            check=True,
+        )
+        assert not decoded.stderr
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize("synthetic_capture", ["h264"], indirect=True)
+@pytest.mark.parametrize("drop", ["setup", "writer"])
+def test_low_space_rejects_take_before_any_preroll_is_written(synthetic_capture, tmp_path, drop):
+    from types import SimpleNamespace
+    from visualz.capture import video_timing
+
+    source = synthetic_capture
+    source.close()
+    header, clusters = relay_clusters(tmp_path / "camera.mkv")
+    keys = [n for n, cluster in enumerate(clusters) if video_timing(cluster)[2]]
+    gop = clusters[keys[0] : keys[1]]
+    reserve = 256 * 1024 * 1024
+    # Start checks the reserve before creating the file and again for the
+    # pre-roll; "setup" fails that second check, "writer" the writer's first.
+    drives = []
+
+    def factory(uuid):
+        drives.append(SpaceDrive(tmp_path / "takes", reserve, 1 if drop == "setup" else 2))
+        return drives[-1]
+
+    (tmp_path / "takes").mkdir()
+    service = Service(
+        expected_uuid="fake",
+        ffmpeg=source.ffmpeg,
+        ffprobe=source.ffprobe,
+        vaapi=False,
+        minimum_free_bytes=reserve,
+        drive_factory=factory,
+    )
+    owner = SimpleNamespace(poll=lambda: None)
+    now = time.monotonic()
+    offset = now - video_timing(gop[-1])[1]
+    try:
+        with service._lock:
+            service._process = owner
+            service._set_owner_state_locked(owner, "online", header=header)
+            for cluster in gop:
+                service._relay_cluster_locked(cluster, video_timing(cluster)[1] + offset)
+            preroll = service._buffer.size
+        assert preroll > 10_000
+        if drop == "setup":
+            with pytest.raises(OSError, match="reserve"):
+                service.start_recording("low-space", now)
+            assert not list((tmp_path / "takes").iterdir())
+            assert drives[-1].closed
+            status = service.status()
+            assert status["streaming"]
+            assert not status["recording"]
+            assert status["preroll_bytes"] == preroll
+            assert service._buffer.reservation is None
+            return
+        started = service.start_recording("low-space", now)
+        assert not started["pending"]
+        service._recording.thread.join(5)
+        stopped = service.stop_recording()
+        assert "reserve" in stopped["error"]
+        assert stopped["video_packets"] == 0
+        assert stopped["file_size"] == 0
+        assert drives[-1].closed
     finally:
         service.close()
