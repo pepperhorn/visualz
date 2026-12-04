@@ -82,6 +82,27 @@
         color: #b9c0d0;
         margin-top: 5px;
       }
+      #stage-toggle {
+        width: 140px;
+        white-space: nowrap;
+      }
+      @media (max-height: 400px) {
+        header:has(#stage-toggle) {
+          padding-block: 0;
+        }
+        header > div:first-child,
+        header small,
+        header br {
+          display: none;
+        }
+        header > div:last-child {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          width: 100%;
+        }
+      }
       #stage-panel {
         padding: 12px 18px;
         border-bottom: 1px solid var(--line);
@@ -1388,10 +1409,14 @@
           }
         }
         function showStage() {
-          $("stage-panel").hidden = !stageShown || !stageRoom;
+          const expanded = stageShown && stageRoom;
+          $("stage-panel").hidden = !expanded;
           $("stage-toggle").textContent = stageShown
-            ? (stageRoom ? "Hide stage" : "Hide stage (no room)") : "Show stage";
-          $("stage-toggle").setAttribute("aria-expanded", String(stageShown));
+            ? (expanded ? "Hide stage" : "Stage paused") : "Show stage";
+          $("stage-toggle").setAttribute("aria-expanded", String(expanded));
+          $("stage-toggle").setAttribute("aria-pressed", String(stageShown));
+          $("stage-toggle").title = stageShown && !stageRoom
+            ? "Stage preview paused: no room. Click to turn off." : "";
           suspendStage();
           stageMissingSince = null;
           stageSlow = !!status.stage?.mirror_error;

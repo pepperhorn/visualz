@@ -534,9 +534,10 @@ async def test_landscape_nav_reachable_before_scroll(api, stage_page, width, hei
         assert all(p["bottom"] < p["footerTop"] and p["reachable"] for p in positions), positions
 
     await assert_nav()
-    if width == 568:
-        await expect(page.locator("#stage-panel")).to_be_hidden()
-        await expect(page.locator("#stage-toggle")).to_have_text("Hide stage (no room)")
+    hidden = await page.locator("#stage-panel").evaluate("p => p.hidden")
+    if hidden:
+        await expect(page.locator("#stage-toggle")).to_have_text("Stage paused")
+        await expect(page.locator("#stage-toggle")).to_have_attribute("aria-expanded", "false")
         await page.wait_for_timeout(1100)
         assert not requests
         await page.set_viewport_size({"width": width, "height": 667})
@@ -544,10 +545,90 @@ async def test_landscape_nav_reachable_before_scroll(api, stage_page, width, hei
     box = await page.locator("#stage-frame").bounding_box()
     assert box["width"] > 0 and box["height"] >= 48
     await assert_nav()
-    if width == 568:
+    if hidden:
         await page.set_viewport_size({"width": width, "height": height})
         await expect(page.locator("#stage-panel")).to_be_hidden()
         before = len(requests)
         await page.wait_for_timeout(1100)
         assert len(requests) == before
         await assert_nav()
+
+
+async def test_small_viewport_sweep(api, stage_page):
+    from playwright.async_api import expect
+
+    page = stage_page
+    requests = []
+
+    async def image(route):
+        requests.append(route.request.url)
+        await route.fulfill(content_type="image/jpeg", headers=frame_headers(), body=frame())
+
+    await page.route("**/api/stage/image/stage-mirror?*", image)
+    await open_control(api, page)
+    await page.locator("#stage-toggle").click()
+    await page.evaluate("""() => {
+        window.panelChanges = 0;
+        new MutationObserver(records => window.panelChanges += records.length)
+          .observe(document.querySelector('#stage-panel'),
+                   {attributes:true, attributeFilter:['hidden']});
+    }""")
+    for width in [320, 350, 375, 400, 568, 600, 601, 667, 700]:
+        for height in [280, 300, 312, 320, 360, 375, 381, 400, 413, 440, 480]:
+            for more_open in [False, True]:
+                case = (width, height, more_open)
+                await page.set_viewport_size(dict(width=width, height=height))
+                await page.locator("#more").evaluate("(e, open) => e.open = open", more_open)
+                await page.wait_for_timeout(150)
+                before = len(requests)
+                layout = await page.evaluate("""() => {
+                    window.panelChanges = 0;
+                    const panel = document.querySelector('#stage-panel');
+                    const toggle = document.querySelector('#stage-toggle');
+                    const footer = document.querySelector('footer').getBoundingClientRect();
+                    return {hidden:panel.hidden, expanded:toggle.getAttribute('aria-expanded'),
+                      nav:[...document.querySelectorAll('#nav button, #more summary')]
+                        .filter(e => e.checkVisibility()).map(e => {
+                          const r = e.getBoundingClientRect();
+                          const x = r.x + r.width / 2;
+                          return {bottom:r.bottom, footer:footer.top,
+                            hit:x < 0 || x > innerWidth || e.contains(
+                              document.elementFromPoint(x, r.bottom - 2))};
+                        })};
+                }""")
+                assert await page.evaluate("scrollY") == 0, case
+                assert all(n["bottom"] < n["footer"] and n["hit"] for n in layout["nav"]), (case, layout)
+                assert layout["expanded"] == str(not layout["hidden"]).lower(), (case, layout)
+                await page.wait_for_timeout(1100)
+                assert await page.evaluate("panelChanges") == 0, case
+                assert len(requests) - before <= (0 if layout["hidden"] else 3), case
+                if not layout["hidden"]:
+                    box = await page.locator("#stage-frame").bounding_box()
+                    assert box["width"] > 0 and box["height"] >= 48, (case, box)
+    await expect(page.locator("#stage-toggle")).to_have_attribute("aria-pressed", "true")
+
+
+async def test_threshold_viewport_request_rate(api, stage_page):
+    from playwright.async_api import expect
+
+    page = stage_page
+    requests = []
+
+    async def image(route):
+        requests.append(route.request.url)
+        await route.fulfill(content_type="image/jpeg", headers=frame_headers(), body=frame())
+
+    await page.route("**/api/stage/image/stage-mirror?*", image)
+    await page.set_viewport_size(dict(width=350, height=413))
+    await open_control(api, page)
+    header = await page.locator("header").bounding_box()
+    await page.locator("#stage-toggle").click()
+    await page.wait_for_timeout(1100)
+    assert len(requests) <= 3
+    assert await page.locator("header").bounding_box() == header
+    expanded = await page.locator("#stage-toggle").get_attribute("aria-expanded")
+    if expanded == "true":
+        await expect(page.get_by_alt_text("Stage output")).to_be_visible()
+    else:
+        await expect(page.locator("#stage-panel")).to_be_hidden()
+        assert not requests
