@@ -5,7 +5,7 @@
 - **Ledger:** 0034 · **Spec:** — (suggestion S26, accepted: "build the live s26") · **Plan:** — (T1 backend merged as #44; this is T2, the UI)
 - **Branch:** orch/0034-t2-stage-thumbnail · **Worktree:** created by T3
 - **PR:** <url once opened>
-- **Base commit:** main after #48 (0033 follow-up) merges
+- **Base commit:** main after #52 (0033 final) merged
 - **Port (if running a server):** 5542
 - **Status:** open
 
@@ -51,6 +51,7 @@ The operator can see what the projector shows from their phone. The control page
 ```
 
 ## Known gotchas / decisions already made
+- **0033 outcome (human decision, #52):** no JavaScript on the control page may scroll the page programmatically: no `scrollIntoView`, `scrollTo`, `scrollBy` or `scrollTop` writes. Focus visibility relies on CSS `scroll-padding` and `scroll-margin` from measured heights, kept up to date by a ResizeObserver. If the open thumbnail panel changes the header area's height, feed that into the same measured variables and keep the same no-programmatic-scroll rule. The Scenes tests in `tests/web/test_scene_sticky_preview.py` record programmatic scrolls and must keep passing with the panel open.
 - Lead decision: the panel is not sticky. Two sticky regions on a landscape phone left no room for controls in 0033's reviews.
 - /tmp on the build host has a small quota, so keep scratch files in your worktree.
 - GBrain: `projects/visualz-https-control-0030`. The page may be served over HTTPS on 443 as well as HTTP on 3502, so use relative URLs only.
