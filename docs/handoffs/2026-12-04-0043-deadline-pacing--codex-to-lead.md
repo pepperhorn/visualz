@@ -49,8 +49,8 @@ None. Hardware measurement remains with the lead after merge.
 
 ## Return
 - **Outcome:** done
-- **PR:** pending
-- **Commits:** 3874d8c..HEAD (receiver acknowledgement through return handoff)
+- **PR:** https://github.com/pepperhorn/visualz/pull/60
+- **Commits:** receiver ack 3874d8c; implementation and verification 4cb8080; final PR link in this handoff commit
 - **What changed:** Context.swap carries an absolute deadline through sleep overshoot and resets after a stall. Tests compare old/new pacing and preserve timing/mirror coverage.
 - **Measurement:** 600 simulated flip intervals, 1 ms render work, 0.28 ms sleep overshoot: relative pacing 16.946667 ms (59.008655 fps, 1.680000% period error); deadline pacing 16.667133 ms (59.998320 fps, 0.002800% period error). The small remaining mean offset is the first wakeup overshoot divided by 600.
 - **Verification output:**
