@@ -98,6 +98,7 @@ class CameraAPI:
         # Receipt side, guarded by inbox_lock (no I/O under it).
         self.inbox_lock = threading.Lock()
         self.inbox = deque()
+        self.pending_summaries = []
         # Manual commands can be refused; recorder events cannot be offered again once the
         # recorder exits, so they are only dropped past a large cap, and then counted.
         self.command_limit, self.event_limit = 32, 4096
@@ -225,10 +226,19 @@ class CameraAPI:
             events = status["take_events"]
             if status["take_session"] != self.rx_session:
                 self.rx_session = status["take_session"]
+                self.pending_summaries.clear()
                 self.rx_sequence = events[0]["sequence"] - 1 if events else 0
                 self.resync = True
                 self._push("session", self.rx_session)
             fresh = [event for event in events if event["sequence"] > self.rx_sequence]
+            if fresh:
+                stopped = {event["take_id"] for event in fresh if event["action"] == "stop"}
+                for pending in self.pending_summaries:
+                    opened = pending["open"]
+                    # Later events can retire an open take across manual/link markers too.
+                    if opened is not None and (opened["take_id"] in stopped
+                                              or opened["take_id"] != fresh[0]["take_id"]):
+                        pending["open"] = None
             missing = (max(0, fresh[0]["sequence"] - self.rx_sequence - 1) if fresh else 0)
             # A tail summary owns the overflow interval until events can be retained again.
             summary = self.inbox[-1][1] if self.inbox and self.inbox[-1][0] == "overflow" else None
@@ -249,6 +259,7 @@ class CameraAPI:
             if len(kept) < len(fresh):
                 if summary is None:
                     summary = {"lost": 0, "open": None}
+                    self.pending_summaries.append(summary)
                     self._push("overflow", summary)
                 summary["lost"] += len(fresh) - len(kept)
                 self.resync = True
@@ -452,7 +463,10 @@ class CameraAPI:
                 if not self.inbox:
                     break
                 item = self.inbox.popleft()
-                if item[0] == "event":
+                if item[0] == "overflow":
+                    self.pending_summaries = [pending for pending in self.pending_summaries
+                                              if pending is not item[1]]
+                elif item[0] == "event":
                     self.queued_events -= 1
                 elif item[0] == "manual":
                     self.queued_commands -= 1

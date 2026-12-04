@@ -80,3 +80,20 @@ All checks passed!
 ```
 
 `git diff --check` passed. Only the two camera implementation files, the camera API regression test and this return handoff changed in fix round 1.
+
+## Fix round 2
+- **Review:** [r2](https://github.com/pepperhorn/visualz/pull/55#pullrequestreview-6184674573), reviewed head `89d3fc1437c1a859aca48814ecf7ed1c81588459`. PTZ was confirmed fixed; this round changes no PTZ code.
+- **Cause:** folding a window gap into a pending overflow summary and then retaining events ended that interval without revising its cached open take. A partial drain could free event slots while leaving that summary queued.
+- **Fix:** clear a pending summary's open take if a Stop for it was newly received, or the first newly received event belongs to another take. A later take proves the cached take ended even when its Stop rolled out of the recorder window. Track references to queued summaries for the current recorder session, so this also works across manual/link markers without scanning the event backlog. Remove a reference under the inbox lock when the worker claims its summary, and clear the index on session change. References are one-for-one with queued summaries; no new inbox markers are added. Event ordering, overflow bounds and loss counting are unchanged.
+- **Regressions:** fill the default 4,096-event cap with 2,048 completed takes, overflow the next Start, then Stop it and complete 0, 1 or 33 additional takes without delivery. Drain the session marker and first pair to free two slots, deliver the idle snapshot and EOF. Each case runs with and without a queued manual Stop separating the summary and later events. All six cases assert the old summary cannot start capture for that ended take and that its reference is released after drain. In the reviewer's 33-take case, the first retained event is T2051's Start and exactly 66 events are lost. The tests also bound the inbox and check capture calls.
+- **Oracle:** preserve the original 3,000 seeded random sequences, then add a partial-drain boundary to eligible small-cap sequences, alternating retained Stop, another completed take, and 33 takes that roll the cached Stop out of the window. Assert the cached ended take is absent from pending open summaries before shutdown. Half of the injected cases queue a manual Stop between the summary and later receipt. The receipt model derives pending current-session summaries from its ordered items and invalidates them from new events. Coverage must exceed 100 partial-drain cases, 100 rolled-Stop cases and 100 cases with an intervening manual command; all previous coverage thresholds remain.
+- **Baseline evidence:** all six default-cap cases and the extended oracle fail on `89d3fc1`; the new cases pass after the fix. The focused camera/PTZ/lifecycle suite passed: 84 tests.
+- **Full verification / orch-deslop:** first full run passed: Ruff clean; 932 passed, 309 skipped in 234.18s. Reviewed the implementation, regression tests and prose; no further cleanup was needed. Final full verification passed:
+
+```text
+$ TMPDIR="$PWD/.venv/task-tmp" .venv/bin/ruff check . && TMPDIR="$PWD/.venv/task-tmp" .venv/bin/pytest
+All checks passed!
+================= 932 passed, 309 skipped in 225.72s (0:03:45) =================
+```
+
+`git diff --check` passed. Fix round 2 changes only `visualz/camera/service.py`, `tests/camera/test_take_lifecycle.py` and this return handoff.

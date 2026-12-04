@@ -491,6 +491,15 @@ class Receipt:
             self.items.append(("session", self.session))
             self.resync = True
         fresh = [e for e in events if e["sequence"] > self.sequence]
+        if fresh:
+            stopped = {e["take_id"] for e in fresh if e["action"] == "stop"}
+            for kind, *payload in reversed(self.items):
+                if kind == "session":
+                    break
+                if kind == "overflow" and payload[0]["open"] is not None:
+                    cached = payload[0]["open"]["take_id"]
+                    if cached in stopped or fresh[0]["take_id"] != cached:
+                        payload[0]["open"] = None
         missing = max(0, fresh[0]["sequence"] - self.sequence - 1) if fresh else 0
         tail = self.items[-1][1] if self.items and self.items[-1][0] == "overflow" else None
         if missing:
@@ -557,7 +566,7 @@ def test_random_event_orders_match_reference_model():
     from visualz.state.runtime import CommandQueueFull
 
     rng = random.Random(20261204)
-    coverage = dict(toggles=0, overflow=0, refused=0, max_inbox=0)
+    coverage = dict(toggles=0, overflow=0, refused=0, max_inbox=0, rollover=0, rolled_stop=0, interleaved=0)
     for iteration in range(3000):
         clock = Clock()
         api, store, capture = make_api(clock=clock)
@@ -644,6 +653,31 @@ def test_random_event_orders_match_reference_model():
                 capture.fail_next = model.fail_armed = True
             elif op == "process":
                 process(rng.randint(0, len(receipt.items)))
+        if receipt.online and api.event_limit <= 6:
+            recorder.stop()
+            deliver()
+            process(len(receipt.items))
+            for _ in range(api.event_limit // 2):
+                recorder.start()
+                recorder.stop()
+                deliver()
+            recorder.start()
+            deliver()
+            cached = recorder.take["take_id"]
+            if iteration % 2:
+                api.stop_recording()
+                receipt.items.append(("manual", "stop"))
+                coverage["interleaved"] += 1
+            recorder.stop()
+            for _ in range((0, 1, 33)[iteration % 3]):
+                recorder.start()
+                recorder.stop()
+            process(2)  # Free a pair while leaving the overflow summary pending.
+            deliver()
+            assert not any(item[0] == "overflow" and item[1]["open"] is not None
+                           and item[1]["open"]["take_id"] == cached for item in api.inbox)
+            coverage["rollover"] += 1
+            coverage["rolled_stop"] += iteration % 3 == 2
         coverage["overflow"] += sum(1 for item in receipt.items
                                     if item[0] == "overflow")
         # Stage shutdown at this point: everything accepted is applied, then shutdown.
@@ -660,6 +694,8 @@ def test_random_event_orders_match_reference_model():
     # The generator must actually reach the boundaries it claims to cover.
     assert coverage["toggles"] > 1000 and coverage["overflow"] > 100
     assert coverage["refused"] > 100 and coverage["max_inbox"] > 150
+    assert coverage["rollover"] > 100 and coverage["rolled_stop"] > 100
+    assert coverage["interleaved"] > 100
 
 
 # Review r5 finding 1: refused manual commands cannot crowd out recorder events.
@@ -780,3 +816,39 @@ def test_overflow_flood_keeps_only_latest_open_state(leave_open):
     if leave_open:
         assert starts[-1] == recorder.take["take_id"]
         assert api.takes["s0", starts[-1]].state == "interrupted"
+
+
+@pytest.mark.parametrize("manual_between", [False, True])
+@pytest.mark.parametrize("later_takes", [0, 1, 33])
+def test_partial_drain_invalidates_completed_overflow_open(later_takes, manual_between):
+    api, store, capture = make_api()
+    recorder = Recorder()
+    for _ in range(api.event_limit // 2):
+        recorder.start()
+        recorder.stop()
+        api.recorder_status(recorder.snapshot())
+    recorder.start()
+    ended = recorder.take["take_id"]
+    api.recorder_status(recorder.snapshot())
+    summary = api.inbox[-1][1]
+    assert summary["open"]["take_id"] == ended
+    if manual_between:
+        api.stop_recording()
+    recorder.stop()
+    for _ in range(later_takes):
+        recorder.start()
+        recorder.stop()
+    api.process_pending(3)  # Session marker plus one pair frees exactly two event slots.
+    api.recorder_status(recorder.snapshot())
+    api.recorder_disconnected()
+    assert summary["open"] is None
+    assert len(api.inbox) <= api.event_limit + 3 + 2 * int(manual_between)
+    video = run(api)
+    starts = [take for action, take in capture.calls if action == "start"]
+    assert not api.pending_summaries
+    assert ended not in starts
+    assert video["lost_events"] == max(1, 2 * later_takes)
+    if later_takes == 33:
+        # The stop rolled out of the window; the first retained start proves it ended.
+        assert starts[-1] == "s0-T2051"
+        assert ("s0", ended) not in api.takes
