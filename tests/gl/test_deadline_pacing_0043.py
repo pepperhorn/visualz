@@ -95,7 +95,7 @@ def test_40ms_stall_resyncs_without_catchup_burst(monkeypatch, stall_in_sleep):
     )
 
 
-def test_one_late_frame_keeps_schedule_without_repeated_bursts(monkeypatch):
+def test_one_late_frame_resets_schedule_without_repeated_bursts(monkeypatch):
     clock, context = display(monkeypatch, 0.0002)
     context.swap()
     anchor = context.last_swap
@@ -103,9 +103,48 @@ def test_one_late_frame_keeps_schedule_without_repeated_bursts(monkeypatch):
     sleeps_before = len(clock.sleeps)
     context.swap()
     assert len(clock.sleeps) == sleeps_before
-    assert context.last_swap == pytest.approx(anchor + context.frame_period)
+    recovered_at = clock.now
+    assert context.last_swap == recovered_at
     for _ in range(10):
         clock.now += 0.001
         context.swap()
     assert len(clock.sleeps) - sleeps_before == 10
-    assert context.last_swap == pytest.approx(anchor + 11 * context.frame_period)
+    assert context.last_swap == pytest.approx(recovered_at + 10 * context.frame_period)
+
+
+@pytest.mark.parametrize("stall_ms", [10, 17, 30, 40])
+def test_stall_allows_at_most_one_short_flip_interval(monkeypatch, stall_ms):
+    clock, context = display(monkeypatch, 0.00028)
+    for _ in range(10):
+        clock.now += 0.002
+        context.swap()
+    clock.now += 0.002 + stall_ms / 1000
+    context.swap()
+    stalled_flip = clock.flips[-1]
+    for _ in range(601):
+        clock.now += 0.002
+        context.swap()
+    flips = [stalled_flip, *clock.flips[-601:]]
+    intervals = [end - start for start, end in zip(flips, flips[1:])]
+    assert sum(interval < context.frame_period * 0.9 for interval in intervals) <= 1
+    assert intervals[0] == pytest.approx(1 / 60 - 0.010 if stall_ms == 10 else 0.002)
+    assert intervals[1] >= context.frame_period - 1e-9
+    assert sum(intervals[1:]) / 600 == pytest.approx(context.frame_period, rel=0.005)
+    assert intervals[2:] == pytest.approx([context.frame_period] * 599)
+
+
+def test_30hz_stall_with_heavy_work_allows_only_one_catchup_flip(monkeypatch):
+    clock, context = display(monkeypatch, 0.00028)
+    context.frame_period = 1 / 30
+    for _ in range(10):
+        clock.now += 0.015
+        context.swap()
+    clock.now += 0.015 + 0.040
+    context.swap()
+    stalled_flip = clock.flips[-1]
+    for _ in range(4):
+        clock.now += 0.015
+        context.swap()
+    flips = [stalled_flip, *clock.flips[-4:]]
+    intervals = [end - start for start, end in zip(flips, flips[1:])]
+    assert intervals == pytest.approx([0.015, 1 / 30 + 0.00028, 1 / 30, 1 / 30])
