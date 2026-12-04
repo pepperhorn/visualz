@@ -577,3 +577,57 @@ async def test_slow_zero_write_after_disconnect_does_not_block_server(tmp_path):
     finally:
         api.close()
         store.close()
+
+
+@pytest.mark.parametrize("pending", [False, True])
+async def test_disconnect_cancels_hold_at_dispatch(tmp_path, monkeypatch, pending):
+    """Close a real WS after validation, or with speeds pending in PTZ."""
+    import asyncio
+    from aiohttp.test_utils import TestClient, TestServer
+    from visualz.server import create_app
+    from visualz.camera.ptz import PTZController
+
+    store, capture, fake = Store(tmp_path), Capture(), FakeV4L2()
+    control = PTZController(12, ioctl=fake, clock=lambda: fake.now)
+    api = CameraAPI(store, capture, lambda device: control)
+    api.start()
+    await asyncio.to_thread(wait_for, lambda: api.ptz is not None)
+    entered, release = threading.Event(), threading.Event()
+    hold = control.hold
+
+    def gated_hold(**speeds):
+        if pending:
+            result = hold(**speeds)
+            assert control._pending["pan_speed"] == 70
+        entered.set()
+        assert release.wait(3)
+        if not pending:
+            result = hold(**speeds)
+        # Run dispatch before releasing the service's motion lock to the dead-man.
+        fake.advance(control)
+        return result
+
+    monkeypatch.setattr(control, "hold", gated_hold)
+    try:
+        async with TestClient(TestServer(create_app(store, camera_control=api))) as client:
+            ws = await client.ws_connect("/ws")
+            await ws.receive_json()
+            await ws.send_json(dict(type="command", target="camera", name="hold", args={"pan": 70}))
+            while (await ws.receive_json()).get("type") != "command":
+                pass
+            store.runtime.drain_commands()
+            assert await asyncio.to_thread(entered.wait, 1)
+            await ws.close()
+            for _ in range(100):
+                if not api.connections:
+                    break
+                await asyncio.sleep(.001)
+            assert not api.connections
+            release.set()
+            await asyncio.to_thread(wait_for, lambda: store.runtime.status()["camera_control"].get(
+                "last_action") == "hold")
+            assert not any(name == "pan_speed" and value for _, name, value in fake.writes)
+    finally:
+        release.set()
+        await asyncio.to_thread(api.close)
+        store.close()

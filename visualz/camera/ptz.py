@@ -124,6 +124,7 @@ class PTZController:
             raise
         self._condition = Condition()
         self._pending = {}
+        self._hold_guards = {}
         self._last_written = {}
         self._active_speeds = set()
         self._stop_pending = set()
@@ -220,20 +221,27 @@ class PTZController:
             elif any(name in SPEEDS for name in values):
                 for name in POSITIONS:
                     self._pending.pop(name, None)
+            for name in values:
+                self._hold_guards.pop(name, None)
             self._pending.update(values)
             self._condition.notify()
             return values
 
     def _cancel_motion(self):
         self._glide = None
+        self._hold_guards.clear()
         for name in POSITIONS + SPEEDS:
             self._pending.pop(name, None)
 
-    def hold(self, **speeds):
-        """Start hold-to-move using pan_speed, tilt_speed or zoom_continuous."""
+    def hold(self, *, _guard=None, **speeds):
+        """Queue speeds; an optional nonblocking guard commits each write at dispatch."""
         if not speeds or any(name not in SPEEDS for name in speeds):
             raise ValueError("Hold requires speed controls")
-        return self.set(**speeds)
+        with self._condition:
+            values = self.set(**speeds)
+            for name in values:
+                self._hold_guards[name] = _guard
+            return values
 
     def _request_stop(self):
         self._cancel_motion()
@@ -341,7 +349,10 @@ class PTZController:
                 if self._pending and now - self._last_write >= self.interval:
                     name = next(iter(self._pending))
                     value = self._pending.pop(name)
-                    self._write(name, value)
+                    guard = self._hold_guards.pop(name, None)
+                    # The guard commits this write; cancellation before it drops the speed.
+                    if guard is None or guard():
+                        self._write(name, value)
             except OSError as exc:
                 if exc.errno in DEVICE_GONE:
                     self._device_gone(exc)

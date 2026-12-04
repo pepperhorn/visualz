@@ -439,6 +439,10 @@ class Model:
         elif kind == "session":
             self.interrupt("restarted")
             self.session = item[1]
+        elif kind == "overflow":
+            self.interrupt("lost")
+            if item[1]["open"] is not None:
+                self.apply(("open", item[1]["open"]))
         elif kind == "gap":
             self.interrupt("lost")
         elif kind == "disconnect":
@@ -465,7 +469,7 @@ class Receipt:
     """Expected inbox: every delivered event exactly once, in order, with markers.
 
     Recorder events past `event_limit` queued events are dropped and counted in one
-    overflow gap; manual commands past `command_limit` are refused.
+    summary per ordered interval; manual commands past `command_limit` are refused.
     """
 
     def __init__(self, event_limit, command_limit):
@@ -487,23 +491,38 @@ class Receipt:
             self.items.append(("session", self.session))
             self.resync = True
         fresh = [e for e in events if e["sequence"] > self.sequence]
-        if fresh and fresh[0]["sequence"] > self.sequence + 1:
-            self.items.append(("gap", fresh[0]["sequence"] - self.sequence - 1, "window"))
-            self.lost += fresh[0]["sequence"] - self.sequence - 1
+        missing = max(0, fresh[0]["sequence"] - self.sequence - 1) if fresh else 0
+        tail = self.items[-1][1] if self.items and self.items[-1][0] == "overflow" else None
+        if missing:
+            self.lost += missing
+            if tail is None:
+                self.items.append(("gap", missing, "window"))
+            else:
+                tail["lost"] += missing
             self.resync = True
         room = max(0, self.event_limit - self.queued("event"))
-        self.items += [("event", e) for e in fresh[:room]]
-        if len(fresh) > room:
-            self.items.append(("gap", len(fresh) - room, "overflow"))
-            self.lost += len(fresh) - room
+        retained, dropped = fresh[:room], fresh[room:]
+        self.items.extend(("event", e) for e in retained)
+        if retained:
+            tail = None
+        if dropped:
+            self.lost += len(dropped)
+            if tail is None:
+                tail = {"lost": 0, "open": None}
+                self.items.append(("overflow", tail))
+            tail["lost"] += len(dropped)
             self.resync = True
         self.sequence = fresh[-1]["sequence"] if fresh else self.sequence
-        if self.resync:
+        opened = (dict(take_id=snapshot["take_id"], start_at=snapshot["take_start_at"],
+                       take_timestamp=snapshot["take_timestamp"])
+                  if snapshot["state"] == "recording" else None)
+        if tail is not None:
+            tail["open"] = opened
             self.resync = False
-            if snapshot["state"] == "recording":
-                self.items.append(("open", dict(take_id=snapshot["take_id"],
-                                                start_at=snapshot["take_start_at"],
-                                                take_timestamp=snapshot["take_timestamp"])))
+        elif self.resync:
+            self.resync = False
+            if opened:
+                self.items.append(("open", opened))
 
 
 def check(api, model, frozen):
@@ -626,7 +645,7 @@ def test_random_event_orders_match_reference_model():
             elif op == "process":
                 process(rng.randint(0, len(receipt.items)))
         coverage["overflow"] += sum(1 for item in receipt.items
-                                    if item[0] == "gap" and item[2] == "overflow")
+                                    if item[0] == "overflow")
         # Stage shutdown at this point: everything accepted is applied, then shutdown.
         assert list(api.inbox) == receipt.items, iteration
         api.close()
@@ -679,7 +698,7 @@ def test_recorder_event_overflow_is_explicit_and_counted():
         recorder.start()
     api.recorder_status(recorder.snapshot())
     api.recorder_disconnected()
-    assert [item[0] for item in api.inbox] == ["event", "event", "gap", "open", "disconnect"]
+    assert [item[0] for item in api.inbox] == ["event", "event", "overflow", "disconnect"]
     video = run(api)
     a, b = api.takes["s0", "s0-T1"], api.takes["s0", "s0-T2"]
     assert a.state == "finalized"
@@ -732,3 +751,32 @@ def test_manual_start_publishes_starting_and_clears_previous_result():
     video = run(api)
     assert seen[-1]["state"] == "starting"  # The stopped result is gone before setup.
     assert video["manual"]["state"] == "failed" and video["manual"]["file"] is None
+
+
+@pytest.mark.parametrize("leave_open", [False, True])
+def test_overflow_flood_keeps_only_latest_open_state(leave_open):
+    api, store, capture = make_api()
+    recorder = Recorder()
+    for _ in range(api.event_limit // 2):
+        recorder.start()
+        recorder.stop()
+        api.recorder_status(recorder.snapshot())
+    retained = list(api.inbox)
+    for _ in range(10000):
+        recorder.start()
+        api.recorder_status(recorder.snapshot())
+        recorder.stop()
+        api.recorder_status(recorder.snapshot())
+    if leave_open:
+        recorder.start()
+        api.recorder_status(recorder.snapshot())
+    api.recorder_disconnected()
+    assert len(api.inbox) <= len(retained) + 2
+    assert list(api.inbox)[:len(retained)] == retained
+    video = run(api)
+    starts = [take for action, take in capture.calls if action == "start"]
+    assert len(starts) == api.event_limit // 2 + int(leave_open)
+    assert video["lost_events"] == 20000 + int(leave_open)
+    if leave_open:
+        assert starts[-1] == recorder.take["take_id"]
+        assert api.takes["s0", starts[-1]].state == "interrupted"
