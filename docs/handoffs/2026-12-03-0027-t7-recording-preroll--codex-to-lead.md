@@ -148,3 +148,24 @@ All checks passed!
 
 All 98 capture tests ran. Implementation commit: `01b367a`.
 - **Follow-ups:** physical timestamp accuracy remains T6; T3 must preserve negative fallback offsets. Only owned capture files and this return handoff changed.
+
+## Fix round 5 — queue hand-off and pre-roll space check (Opus)
+- **Reviewed head:** 084e93e1f10f89c9ec1082604d0045a2d7b30a2e; review r5 on #51. Implementer for this round: Claude Opus 5.5 (`claude-opus-5-5`), at the human's request.
+- **Queue overflow (r5 #1):** a pending take released by one arrival queued one item per keyframe entry, so a real MJPEG cluster with 18 keyframes filled the 16-slot queue. `_relay_cluster_locked` now joins the selected suffix into one item. Every relay arrival is now exactly one queue item, pending or live. Pre-roll goes through `recording.preroll`, never the queue, so the buffer caps cannot fill it. The 16 slots now only limit how many arrivals the writer can fall behind, as in T1. Selection and the enqueue stay under the same `Service._lock` hold.
+- **Space before pre-roll (r5 #2):** after creating the file and spawning the muxer, Start reads `Reservation.size` (header plus reserved entries) under the lock, then calls `drive.check_space(minimum_free_bytes + preroll_bytes)` off the lock. A failure raises `OSError` through the existing rejected-start cleanup: muxer aborted, file discarded, drive closed, reservation cancelled, nothing published. The writer now runs the same reserve and muxer check (`_check_writer`) before the header and before every pre-roll chunk, as it did for live media. If space drops after Start's check, the writer stops before writing any media.
+- **Remaining window:** the reservation can grow between Start's check and publication, because arrivals during that gap stay in the reservation. Those extra bytes are covered only by the writer's per-chunk reserve check, as live media is. This is bounded by `preroll_max_bytes`.
+- **Tests:**
+  - `test_real_mjpeg_cluster_with_more_keys_than_queue_slots_releases_pending_take`: real FFmpeg 32×32 120 fps MJPEG, relay mux settings, no mic. It picks a cluster with more than 16 keyframes, starts a cold pending take, relays the cluster after the request, and asserts one queue item, every keyframe recorded, no error and an `-xerror` decode.
+  - `test_low_space_rejects_take_before_any_preroll_is_written[setup|writer]`: real H.264/AAC GOP replayed into history (over 10 KB of pre-roll). `setup` drops space after the first check: Start raises, no file remains, capture stays streaming with history intact and no reservation. `writer` drops space after Start's checks: the take errors with the reserve message, zero video packets and a 0-byte file.
+  - Seeded state machine (seed 270047, now 8,000 iterations): arrivals include 17–20-keyframe clusters, more often when a take is pending. Half of Starts expire history first, and a pending Start is followed by an arrival. The fake writer drains before each arrival, and the test asserts at most one queued item and no overflow error. A new `low_space` setup action leaves exactly the reserve at file creation. The test asserts Start raises the reserve error, leaves no file and publishes no live recording. Each new case runs more than 15 times (low space 40, large releases 19).
+  - All three new real-media tests and the seeded test fail on 084e93e (`16 == 1` queue items, `DID NOT RAISE OSError`, `117 == 0` video packets).
+- **orch-deslop:** reviewed the diff and this prose; no code changes needed.
+- **Verification:**
+
+```text
+$ .venv/bin/ruff check . && .venv/bin/pytest
+All checks passed!
+854 passed, 278 skipped in 195.12s (0:03:15)
+```
+
+Only owned capture files and this return handoff changed.
