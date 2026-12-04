@@ -67,5 +67,7 @@ Keep scratch files in the worktree, not /tmp, because /tmp has a small quota.
 ---
 ## Receiver ack
 
+I will add a self-contained Camera panel with demand-driven preview, WebSocket hold refreshes and stop events, zoom and six named positions. I own only the listed UI, image-route/registration, optional capture accessor, preview module, new tests and 0045 handoffs. No deployment or recording controls. GBrain consulted: `projects/visualz-camera-api-0027-t3`. No open questions.
+
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)
