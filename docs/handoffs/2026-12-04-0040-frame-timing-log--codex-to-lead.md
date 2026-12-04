@@ -5,7 +5,7 @@
 - **Ledger:** 0040 (quick; no separate spec or plan)
 - **Branch:** orch/0040-frame-timing-log
 - **Worktree:** /home/t3box/.t3/worktrees/visualz/t3-07f0bcb1-282d990a1b97ba5c
-- **PR:** pending creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/57 (draft)
 - **Status:** closed
 - **Base commit:** 3ae3432af7796063b53b3cc8dbc5ae0b06e84049
 
@@ -75,6 +75,6 @@ No open implementation questions. After review and merge, the lead should enable
 ## Return
 
 - **Outcome:** done
-- **Commits:** receiver acknowledgement `952bea5`; implementation and this return committed together as `feat: add opt-in rolling frame timing status`.
+- **Commits:** receiver acknowledgement `952bea5`; implementation and this return `108304e`; PR reference recorded in the following docs commit.
 - **Out-of-scope issues found:** none
 - **For GBrain (lead to promote):** use `between_frames` attribution to distinguish status/event work from measured render/swap phases; refresh estimate comes from swap intervals because context pacing is capped.
