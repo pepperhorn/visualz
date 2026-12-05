@@ -37,7 +37,7 @@ Next ID: 0018
 | 0042 | [quick] Regression: `--frame-timing` crashes the stage — StageMirror.swap drops `timed` kwarg and return value | closed | — | implement: codex/gpt-6.1-sol | orch/0042-mirror-swap-timed | [#59](https://github.com/pepperhorn/visualz/pull/59) | — | 0042-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0042-mirror-swap-timed--lead-to-codex.md) | 2026-12-04 |
 | 0043 | [quick] Deadline-based frame pacing to fix ~59 fps (S27) | merged | human: deploy + re-measure on videopc after the gig | implement: codex/gpt-6.1-sol | orch/0043-deadline-pacing | [#60](https://github.com/pepperhorn/visualz/pull/60) | — | 0043-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0043-deadline-pacing--lead-to-codex.md) | 2026-12-04 |
 | 0044 | [quick] Install intel-media-va-driver on amd64 hosts so capture can use VAAPI (S32) | merged | human: deploy to videopc after gig, check video.decoder=vaapi | implement: codex/gpt-6.1-sol | orch/0044-intel-va-driver | [#61](https://github.com/pepperhorn/visualz/pull/61) | — | 0044-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0044-intel-va-driver--lead-to-codex.md) | 2026-12-04 |
-| 0045 | PTZ buttons + live camera preview on the control page (early slice of 0027-T5; human: go ahead) | changes-requested | child 0045-fix-r3 | implement: codex/gpt-6.1-sol | orch/0045-camera-ptz-preview | [#62](https://github.com/pepperhorn/visualz/pull/62) | — | 0045-impl-r1 | — | — | [dispatch](../handoffs/2026-12-04-0045-camera-ptz-preview--lead-to-codex.md) | 2026-12-04 |
+| 0045 | PTZ buttons + live camera preview on the control page (early slice of 0027-T5; human: go ahead) | in-review | review 0045-r4 | implement: codex/gpt-6.1-sol | orch/0045-camera-ptz-preview | [#62](https://github.com/pepperhorn/visualz/pull/62) | — | 0045-impl-r1 | — | — | [dispatch](../handoffs/2026-12-04-0045-camera-ptz-preview--lead-to-codex.md) | 2026-12-04 |
 
 ## Done / closed
 
@@ -109,6 +109,7 @@ Last health scan: never
 
 ## Log
 
+2026-12-05 0045 fix r3 pushed (2ef9ceb; PTZ hold independent of preview/state re-render); review r4 dispatched (codex/gpt-6.2-sol high).
 2026-12-05 0045 #62 review r3 changes-requested: settings update ends an active PTZ hold when the preview is out of view. Fix r3 sent (round 4+ needs human approval).
 2026-12-05 0045 fix r2 pushed (7db5af4; covered preview pauses polling); review r3 dispatched (codex/gpt-6.2-sol high).
 2026-12-05 0045 #62 review r2 changes-requested: r1 findings fixed; preview still polls when the fixed footer fully covers the Camera panel (568x320, 667x375 with On Air open). Fix r2 sent.
