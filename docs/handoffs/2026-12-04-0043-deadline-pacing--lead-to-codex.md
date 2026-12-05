@@ -50,5 +50,7 @@ Keep scratch files in the worktree, not /tmp, because /tmp has a small quota. Af
 ---
 ## Receiver ack
 
+I will replace relative sleeps with an absolute deadline, resync after stalls, preserve timed swap results and timing-on/off pacing equivalence, add deterministic oversleep/stall tests, and run full verification plus Xvfb where available. No vsync or renderer changes.
+
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)

@@ -32,8 +32,21 @@ def simulated_display(monkeypatch):
     return clock, context, flips
 
 
-def test_flip_intervals_expose_ten_missed_vblanks_from_pacing_overshoot(monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_sleep_overshoot_no_longer_accumulates_missed_vblanks(monkeypatch, legacy):
     clock, context, flips = simulated_display(monkeypatch)
+    if legacy:
+        def relative_swap(*, timed=False):
+            context.pygame.display.flip()
+            flipped_at = clock()
+            remaining = context.frame_period - (flipped_at - context.last_swap)
+            if remaining > 0:
+                gl.time.sleep(remaining)
+            context.last_swap = clock()
+            if timed:
+                return flipped_at, context.last_swap
+
+        context.swap = relative_swap
     timing = FrameTiming(refresh_period=1 / 60, pacing_period=1 / 60, clock=clock)
     paced = []
     for _ in range(601):
@@ -46,12 +59,34 @@ def test_flip_intervals_expose_ten_missed_vblanks_from_pacing_overshoot(monkeypa
         paced.append(paced_at)
     missed = sum(round((end - start) * 60) - 1 for start, end in zip(flips, flips[1:]))
     result = timing.summary()
+    if not legacy:
+        assert missed == result["slow_frames"] == 0
+        assert result["interval_ms"]["max"] == pytest.approx(1000 / 60)
+        assert max(end - start for start, end in zip(paced, paced[1:])) < 0.018
+        return
     assert missed == result["slow_frames"] == 10
     assert result["interval_ms"]["max"] == pytest.approx(1000 / 30)
     assert max(end - start for start, end in zip(paced, paced[1:])) < 0.018
     assert result["slow_work_before_flip_ms"]["max"] == pytest.approx(0.5)
     assert result["slow_elapsed_before_flip_ms"]["max"] > 1000 / 60
     assert result["phase_max_ms"]["software_pacing"] > 15
+
+
+def test_long_render_still_reports_missed_vblank_and_phase(monkeypatch):
+    clock, context, _ = simulated_display(monkeypatch)
+    timing = FrameTiming(refresh_period=1 / 60, pacing_period=1 / 60, clock=clock)
+    for work in (0.0005, 0.020, 0.0005):
+        timing.start_frame(clock())
+        for duration in (0, 0, work, 0):
+            clock.advance(duration)
+            timing.mark()
+        timing.finish_frame(*context.swap(timed=True))
+    result = timing.summary()
+    assert result["slow_frames"] == 1
+    assert result["slow_frames_by_longest_phase"]["engine.draw"] == 1
+    assert result["interval_ms"]["max"] == pytest.approx(1000 / 30)
+    assert result["slow_work_before_flip_ms"]["max"] == pytest.approx(20)
+    assert result["phase_max_ms"]["engine.draw"] == pytest.approx(20)
 
 
 def test_combined_render_work_is_visible_even_when_flip_wait_is_longest(monkeypatch):

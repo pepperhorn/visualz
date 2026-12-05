@@ -133,12 +133,20 @@ class Context:
                 return flipped_at, flipped_at
             return
         flipped_at = time.monotonic()
-        remaining = self.frame_period - (flipped_at - self.last_swap)
+        deadline = self.last_swap + self.frame_period
+        remaining = deadline - flipped_at
         if remaining > 0:
             time.sleep(remaining)
-        self.last_swap = time.monotonic()
+        sampled_at = time.monotonic()
+        # Exclude inherited sleep error when deciding whether work overran a period.
+        work_elapsed = flipped_at - getattr(self, "last_paced_at", self.last_swap)
+        self.last_paced_at = sampled_at
+        if work_elapsed >= self.frame_period or sampled_at - deadline >= self.frame_period:
+            self.last_swap = sampled_at
+        else:
+            self.last_swap = deadline
         if timed:
-            return flipped_at, self.last_swap
+            return flipped_at, sampled_at
 
     def close(self):
         self.pygame.display.quit()
