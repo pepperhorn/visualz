@@ -352,3 +352,83 @@ async def test_preview_pauses_behind_fixed_chrome_and_resumes(api, camera_page, 
     await page.set_viewport_size({"width": size[0], "height": 900})
     await expect(page.locator("#camera-preview")).to_be_visible()
     assert len(requests) > before
+
+
+@pytest.mark.parametrize("scroll_during_hold", [False, True])
+@pytest.mark.parametrize("size", [(568, 320), (667, 375)])
+async def test_hold_survives_clipped_preview_and_state_updates(api, camera_page, size, scroll_during_hold):
+    from playwright.async_api import expect
+
+    page = camera_page
+    await page.set_viewport_size(dict(zip(["width", "height"], size)))
+    await page.route("**/api/stage/image/stage-mirror?*", lambda route: route.fulfill(
+        content_type="image/jpeg", headers={"X-Frame-Seq": "1", "X-Frame-Age-Ms": "0"}, body=frame()))
+    requests = []
+
+    async def image(route):
+        requests.append(route.request.url)
+        await route.fulfill(content_type="image/jpeg", headers={"X-Frame-Age-Ms": "0"}, body=frame())
+
+    await page.route("**/api/stage/image/camera-preview?*", image)
+    await page.locator("#stage-toggle").click()
+    await expect(page.locator("#stage-panel")).to_be_visible()
+    await open_camera(page)
+    if size[0] <= 600:
+        await page.locator("#more summary").click()
+    await page.wait_for_function("document.getElementById('fps').textContent !== 'Meter offline'")
+    # Put the pad below the sticky nav, with the preview just above it or visible.
+    delta = await page.locator("#camera-frame").evaluate("""frame =>
+      frame.getBoundingClientRect().bottom - document.querySelector('#nav').offsetHeight + 8""")
+    await page.mouse.move(size[0] / 2, size[1] / 2)
+    await page.mouse.wheel(0, delta - (90 if scroll_during_hold else 0))
+    await page.wait_for_timeout(150)
+    button = page.get_by_role("button", name="Pan right", exact=True)
+    await button.hover()
+    await button.evaluate("b => window.heldCameraButton = b")
+    await page.mouse.down()
+    await page.wait_for_timeout(250)
+    if scroll_during_hold:
+        await page.mouse.wheel(0, 90)
+    await page.wait_for_timeout(150)
+    assert await page.locator("#camera-frame").evaluate("""frame =>
+      frame.getBoundingClientRect().bottom <= document.querySelector('#nav').getBoundingClientRect().bottom""")
+    before = len(await page.evaluate("cameraCommands"))
+    for index in range(6):
+        api[1].patch({"settings": {"blackout": {"enabled": bool(index % 2)}}})
+        await asyncio.sleep(0.125)
+    assert await button.evaluate("b => b === window.heldCameraButton && b.hasPointerCapture(1)")
+    commands = await page.evaluate("cameraCommands")
+    assert len(commands) >= before + 3
+    assert all(c["name"] == "hold" and c["args"] == {"pan": 50} for c in commands)
+    assert all(100 <= b["at"] - a["at"] < 400 for a, b in zip(commands, commands[1:]))
+    preview_requests = len(requests)
+    await page.set_viewport_size({"width": size[0] + 1, "height": size[1]})
+    await page.wait_for_timeout(450)
+    assert all(c["name"] == "hold" for c in await page.evaluate("cameraCommands"))
+    assert len(requests) == preview_requests
+    await page.mouse.up()
+    assert await page.evaluate("cameraCommands.at(-1).name") == "stop_motion"
+    before = len(await page.evaluate("cameraCommands"))
+    await page.wait_for_timeout(550)
+    assert len(await page.evaluate("cameraCommands")) == before
+
+
+@pytest.mark.parametrize("remove", ["capability", "section"])
+async def test_controls_becoming_unavailable_stop_an_active_hold(api, camera_page, remove):
+    from playwright.async_api import expect
+
+    page = camera_page
+    await open_camera(page)
+    await page.get_by_role("button", name="Pan right", exact=True).hover()
+    await page.mouse.down()
+    await page.wait_for_timeout(250)
+    if remove == "capability":
+        api[1].runtime.publish_status("camera_control", {"ptz": False})
+        await expect(page.locator("#camera-ptz")).to_be_hidden()
+    else:
+        await page.locator("#camera-panel").evaluate("panel => panel.open = false")
+    await page.wait_for_function("cameraCommands.at(-1).name === 'stop_motion'")
+    before = len(await page.evaluate("cameraCommands"))
+    await page.wait_for_timeout(550)
+    assert len(await page.evaluate("cameraCommands")) == before
+    await page.mouse.up()

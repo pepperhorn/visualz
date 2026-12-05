@@ -1341,12 +1341,17 @@
         }
         function updateCameraVisibility() {
           if (cameraInView()) scheduleCamera();
-          else suspendCamera();
+          else suspendCameraPreview();
         }
         window.addEventListener("scroll", updateCameraVisibility, {passive: true});
         window.addEventListener("resize", updateCameraVisibility);
         function cameraWanted() {
           return page === "Camera" && cameraInView() && connected && !document.hidden;
+        }
+        function cameraMotionAvailable() {
+          const controls = $("camera-ptz");
+          return page === "Camera" && $("camera-panel")?.open &&
+            controls && !controls.hidden;
         }
         function stopCameraMotion() {
           clearInterval(cameraHoldTimer);
@@ -1360,13 +1365,12 @@
           cameraURL = null;
           if ($("camera-preview")) $("camera-preview").hidden = true;
         }
-        function suspendCamera() {
+        function suspendCameraPreview() {
           clearTimeout(cameraTimer);
           cameraTimer = null;
           clearTimeout(cameraExpiry);
           cameraEpoch++;
           cameraRequest?.abort();
-          stopCameraMotion();
           clearCameraImage();
           if ($("camera-message")) $("camera-message").hidden = false;
         }
@@ -1435,7 +1439,7 @@
           if (!(limit > 0)) return;
           const args = {[axis]: direction * Math.max(1, Math.round(limit / 2))};
           const refresh = () => {
-            if (!connected || document.hidden || !$("camera-panel")?.open || page !== "Camera") {
+            if (!connected || document.hidden || !cameraMotionAvailable()) {
               stopCameraMotion();
               return;
             }
@@ -1457,15 +1461,23 @@
             stopCameraMotion();
         });
         window.addEventListener("blur", stopCameraMotion);
-        window.addEventListener("pagehide", suspendCamera);
+        window.addEventListener("pagehide", () => {
+          stopCameraMotion();
+          suspendCameraPreview();
+        });
         document.addEventListener("visibilitychange", () => {
-          if (document.hidden) suspendCamera();
-          else scheduleCamera();
+          if (document.hidden) {
+            stopCameraMotion();
+            suspendCameraPreview();
+          } else scheduleCamera();
         });
         document.addEventListener("toggle", event => {
           if (event.target.id !== "camera-panel") return;
           if (event.target.open) scheduleCamera();
-          else suspendCamera();
+          else {
+            stopCameraMotion();
+            suspendCameraPreview();
+          }
         }, true);
         function cameraPanel(root) {
           const panel = el("details");
@@ -1496,6 +1508,7 @@
             const control = el("button", `${symbol} ${label}`);
             control.type = "button";
             control.setAttribute("aria-label", label);
+            control.dataset.key = `camera-motion-${axis}-${direction}`;
             control.dataset.cameraAxis = axis;
             control.dataset.direction = direction;
             pad.append(control);
@@ -1708,8 +1721,10 @@
               connectionEpoch++;
             }
             connected = online;
-            if (!online) suspendCamera();
-            else scheduleCamera();
+            if (!online) {
+              stopCameraMotion();
+              suspendCameraPreview();
+            } else scheduleCamera();
             if (!online) {
               suspendStage();
               stageMessage("Reconnecting to stage…");
@@ -4034,6 +4049,7 @@
             }
           }
           updateCameraVisibility();
+          if (!cameraMotionAvailable()) stopCameraMotion();
           const preview = $("scene-preview");
           if (preview !== observedScenePreview) {
             scenePreviewResize.disconnect();

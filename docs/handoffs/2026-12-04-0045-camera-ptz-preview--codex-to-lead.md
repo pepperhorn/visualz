@@ -28,7 +28,7 @@ The operator can frame the camera from the control page. See the [dispatch and r
 - [x] AC4: fake capture tests prove initial 404, demand renewal, no idle work, JPEG size/type, encoder worker thread, disappearance without frames, lifecycle registration and shutdown. Accessor test proves copying outside the capture lock, nonblocking acquisition, independent readers and stale rejection.
 - [x] AC5: non-PTZ telemetry hides movement and positions while the preview continues.
 - [x] AC6: browser coverage at 375×667, 667×375, 568×320, 1280×900 checks visible/hit-testable navigation above the footer and no horizontal overflow. Camera content uses normal page flow and a viewport-limited preview. No page scroll calls added. Existing Scenes and On Air tests run in full verification.
-- [x] AC7 (current head): Ruff and all 1,330 tests pass after r2 with Playwright and the two-screen Xvfb/SDL X11 setup; no skips.
+- [x] AC7 (current head): Ruff and all 1,336 tests pass after r3 with Playwright and the two-screen Xvfb/SDL X11 setup; no skips.
 
 ## Verify with
 ```bash
@@ -107,3 +107,21 @@ No implementation questions. Lead reviews the draft PR and performs hardware qua
   ```
   The warning is pygame's existing pkg_resources deprecation.
 - **Scope:** only owned Camera CSS/JS, the Camera test file and this return handoff changed. The 0037 short-viewport rules, recording, renderer, dependencies, ledger and deployment are unchanged. No application-driven scrolling was added. No other r2 finding remains to implement.
+
+## Fix round 3
+
+- **Review:** [r3](https://github.com/pepperhorn/visualz/pull/62#pullrequestreview-6200890516), reviewed head `7db5af43903a34d6c768efa0966ab073814c2180`. Read in full. It confirms the covered-preview polling fix and identifies one remaining coupling between preview suspension and PTZ motion.
+- **Lifecycle split:** `suspendCameraPreview()` only cancels preview timers/requests and clears image resources. Visibility observers, scrolling, resize, and ordinary re-renders can call it without changing hold ownership or the refresh interval. Motion stops remain explicit for the initiating pointer's release/cancel/lost capture, its initiating button's release during a mouse chord, window blur, hidden/closed tab, connection loss, section close, navigation or unavailable PTZ controls. The motion refresh guard checks control availability, never preview visibility.
+- **DOM stability:** each directional/zoom button has a stable reconciliation key. Pointer ownership and refresh state stay outside the DOM. The regression verifies the exact held element and its pointer capture survive settings broadcasts.
+- **Regression evidence:** four cases cover 568×320 and 667×375, starting the hold with the preview already clipped or scrolling it out while holding. On Air remains open. At narrow width the test closes the More menu so the arrow is unobstructed. Settings broadcasts every 125 ms and a viewport resize leave the refresh cadence running, with no `stop_motion` and no hidden-preview requests. Releasing sends `stop_motion` and ends refreshes. All four cases fail against the reviewed page because motion is stopped early. Two additional cases confirm PTZ capability loss and closing the Camera section still stop an active hold.
+- **Focused verification:** `6 passed, 14 deselected in 18.88s` for the six new cases.
+- **orch-deslop:** reviewed the explicit stop paths, preview-only cleanup, keyed buttons, tests and prose; no further cleanup changes. Full verification ran after the review.
+- **Full verification:** Ruff and `git diff --check` pass. All 20 Camera browser cases ran, including the clipped-preview holds, control removal, earlier pointer/cadence cases and covered-preview regressions. The real second-monitor test, sticky Scenes and the full On Air sweep also ran. No skips.
+  ```text
+  $ .venv/bin/ruff check .
+  All checks passed!
+  $ TMPDIR="$PWD/.venv/task-tmp" SDL_VIDEODRIVER=x11 SDL_VIDEO_X11_FORCE_EGL=1 PYOPENGL_PLATFORM=egl LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 640x480x24 -screen 1 1920x1080x24' .venv/bin/pytest
+  1336 passed, 1 warning in 1267.61s (0:21:07)
+  ```
+  The warning is pygame's existing pkg_resources deprecation.
+- **Scope:** only owned Camera JS, the Camera browser test file and this return handoff changed. No programmatic scrolling, preview visibility relaxation, command semantics, recording, renderer, dependency, ledger or deployment changes. No additional r3 findings remain to implement.
