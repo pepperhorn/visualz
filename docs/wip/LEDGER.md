@@ -36,7 +36,7 @@ Next ID: 0018
 | 0041 | [quick] Camera mic falls back to video-only when the mic is taken; re-acquire when free (human decision) | merged | human: deploy to videopc after the gig; remove --camera-microphone "" and restart once stage audio is on the X18 | implement: codex/gpt-6.1-sol | orch/0041-camera-mic-fallback | [#58](https://github.com/pepperhorn/visualz/pull/58) | — | 0041-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0041-camera-mic-fallback--lead-to-codex.md) | 2026-12-04 |
 | 0042 | [quick] Regression: `--frame-timing` crashes the stage — StageMirror.swap drops `timed` kwarg and return value | closed | — | implement: codex/gpt-6.1-sol | orch/0042-mirror-swap-timed | [#59](https://github.com/pepperhorn/visualz/pull/59) | — | 0042-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0042-mirror-swap-timed--lead-to-codex.md) | 2026-12-04 |
 | 0043 | [quick] Deadline-based frame pacing to fix ~59 fps (S27) | merged | human: deploy + re-measure on videopc after the gig | implement: codex/gpt-6.1-sol | orch/0043-deadline-pacing | [#60](https://github.com/pepperhorn/visualz/pull/60) | — | 0043-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0043-deadline-pacing--lead-to-codex.md) | 2026-12-04 |
-| 0044 | [quick] Install intel-media-va-driver on amd64 hosts so capture can use VAAPI (S32) | in-review | review 0044-r2 | implement: codex/gpt-6.1-sol | orch/0044-intel-va-driver | [#61](https://github.com/pepperhorn/visualz/pull/61) | — | 0044-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0044-intel-va-driver--lead-to-codex.md) | 2026-12-04 |
+| 0044 | [quick] Install intel-media-va-driver on amd64 hosts so capture can use VAAPI (S32) | merged | human: deploy to videopc after gig, check video.decoder=vaapi | implement: codex/gpt-6.1-sol | orch/0044-intel-va-driver | [#61](https://github.com/pepperhorn/visualz/pull/61) | — | 0044-impl-r1 | — | — | [quick](../handoffs/2026-12-04-0044-intel-va-driver--lead-to-codex.md) | 2026-12-04 |
 | 0045 | PTZ buttons + live camera preview on the control page (early slice of 0027-T5; human: go ahead) | changes-requested | child 0045-fix-r1 | implement: codex/gpt-6.1-sol | orch/0045-camera-ptz-preview | [#62](https://github.com/pepperhorn/visualz/pull/62) | — | 0045-impl-r1 | — | — | [dispatch](../handoffs/2026-12-04-0045-camera-ptz-preview--lead-to-codex.md) | 2026-12-04 |
 
 ## Done / closed
@@ -109,6 +109,7 @@ Last health scan: never
 
 ## Log
 
+2026-12-05 0044 merged — #61 (41030a1) after review r2 approve at e2e7c1b (human-approved dependency, S32). Not deployed (videopc at a gig).
 2026-12-05 0045 #62 review r1 changes-requested (PTZ hold survives release of initiating button; preview poll stalls under rapid state; 8 setup errors without Playwright); fix r1 sent.
 2026-12-05 0044 fix r1 pushed (e2e7c1b; keeps installed iHD provider); review r2 dispatched (codex/gpt-6.2-sol high).
 2026-12-05 0044 #61 review r1 changes-requested (installer would remove intel-media-va-driver-non-free); fix r1 sent to implementer.
