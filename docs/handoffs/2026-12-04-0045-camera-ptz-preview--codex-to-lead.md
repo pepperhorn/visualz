@@ -8,7 +8,7 @@
 - **Base commit:** d74732fb02b6a59abcb0d8a7f8ad82a737795ae4
 - **Port:** 5650 (not used)
 - **Status:** ready for review
-- **PR:** pending draft PR creation
+- **PR:** https://github.com/pepperhorn/visualz/pull/62 (draft)
 
 ## Goal and context
 The operator can frame the camera from the control page. See the [dispatch and receiver acknowledgement](2026-12-04-0045-camera-ptz-preview--lead-to-codex.md), [0027 spec](../specs/0027-tiny-live-feed.md), [0027 plan](../plans/0027-tiny-live-feed.md), and [T3 API for T5](2026-12-03-0027-t3-camera-api--codex-to-lead.md).
