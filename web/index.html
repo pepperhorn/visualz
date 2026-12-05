@@ -1313,8 +1313,10 @@
         } catch {}
         // Camera UI is kept together for the later camera.js split.
         let cameraTimer, cameraExpiry, cameraRequest, cameraURL, cameraEpoch = 0,
-          cameraVisible = false, cameraHolding = null, cameraHoldTimer;
+          cameraVisible = false, cameraHolding = null, cameraHoldTimer,
+          observedCameraPanel = null;
         const cameraObserver = new IntersectionObserver(([entry]) => {
+          if (entry.target !== observedCameraPanel) return;
           cameraVisible = entry.isIntersecting;
           if (cameraVisible) scheduleCamera();
           else suspendCamera();
@@ -1337,6 +1339,7 @@
         }
         function suspendCamera() {
           clearTimeout(cameraTimer);
+          cameraTimer = null;
           clearTimeout(cameraExpiry);
           cameraEpoch++;
           cameraRequest?.abort();
@@ -1345,9 +1348,11 @@
           if ($("camera-message")) $("camera-message").hidden = false;
         }
         function scheduleCamera() {
-          clearTimeout(cameraTimer);
-          if (cameraWanted() && !cameraRequest)
-            cameraTimer = setTimeout(pollCamera, 333);
+          if (cameraWanted() && !cameraRequest && cameraTimer == null)
+            cameraTimer = setTimeout(() => {
+              cameraTimer = null;
+              pollCamera();
+            }, 333);
         }
         async function pollCamera() {
           if (!cameraWanted() || cameraRequest) return;
@@ -1399,7 +1404,7 @@
           const control = event.target.closest("[data-camera-axis]");
           if (!control || event.button !== 0 || !connected || document.hidden) return;
           event.preventDefault();
-          stopCameraMotion();
+          if (cameraHolding !== null) return;
           const axis = control.dataset.cameraAxis,
             range = status.camera_control?.controls?.[axis === "zoom" ? "zoom_continuous" : axis + "_speed"],
             direction = Number(control.dataset.direction),
@@ -1420,7 +1425,14 @@
           if (cameraHolding !== null) cameraHoldTimer = setInterval(refresh, 200);
         }));
         for (const event of ["pointerup", "pointercancel", "lostpointercapture"])
-          document.addEventListener(event, stopCameraMotion);
+          document.addEventListener(event, (event) => {
+            if (event.pointerId === cameraHolding) stopCameraMotion();
+          });
+        document.addEventListener("pointermove", (event) => {
+          // Mouse chords report intermediate button releases as pointermove.
+          if (event.pointerId === cameraHolding && !(event.buttons & 1))
+            stopCameraMotion();
+        });
         window.addEventListener("blur", stopCameraMotion);
         window.addEventListener("pagehide", suspendCamera);
         document.addEventListener("visibilitychange", () => {
@@ -3984,9 +3996,14 @@
             );
           }
           reconcile($("main"), root);
-          cameraObserver.disconnect();
-          if ($("camera-panel")) cameraObserver.observe($("camera-panel"));
-          else { cameraVisible = false; suspendCamera(); }
+          const cameraPanelNode = $("camera-panel");
+          if (cameraPanelNode !== observedCameraPanel) {
+            cameraObserver.disconnect();
+            observedCameraPanel = cameraPanelNode;
+            cameraVisible = false;
+            if (cameraPanelNode) cameraObserver.observe(cameraPanelNode);
+            else suspendCamera();
+          }
           const preview = $("scene-preview");
           if (preview !== observedScenePreview) {
             scenePreviewResize.disconnect();

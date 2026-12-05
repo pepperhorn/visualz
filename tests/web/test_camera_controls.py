@@ -1,5 +1,6 @@
 """Phone camera controls, WebSocket holds and serialized preview polling."""
 
+import asyncio
 import time
 
 import pytest
@@ -10,13 +11,18 @@ from test_stage_thumbnail import frame
 
 @pytest.fixture
 async def camera_page(api):
-    from playwright.async_api import async_playwright
+    playwright = pytest.importorskip("playwright.async_api")
 
     api[1].runtime.publish_status("camera_control", {
         "ptz": True, "controls": {name: {"minimum": -100, "maximum": 100}
                                   for name in ["pan_speed", "tilt_speed", "zoom_continuous"]}})
-    async with async_playwright() as p:
-        browser = await p.chromium.launch()
+    async with playwright.async_playwright() as p:
+        try:
+            browser = await p.chromium.launch()
+        except playwright.Error as error:
+            if "Executable doesn't exist" not in str(error):
+                raise
+            pytest.skip("Optional Playwright Chromium is not installed")
         page = await browser.new_page(has_touch=True)
         await page.add_init_script(RECORD_PAGE_SCROLLS)
         await page.add_init_script("""(() => {
@@ -62,15 +68,17 @@ async def test_holds_release_cancel_visibility_blur_and_navigation(api, camera_p
     assert all(100 <= b["at"] - a["at"] < 400 for a, b in zip(holds, holds[1:]))
     assert commands[-1]["name"] == "stop_motion"
     assert all(command["args"] == {"pan": 50} for command in holds)
-    for event in ["pointercancel", "visibilitychange", "blur", "navigation"]:
+    for event in ["pointercancel", "lostpointercapture", "visibilitychange", "blur", "navigation"]:
         await button.hover()
         await page.mouse.down()
         if event == "visibilitychange":
             await page.evaluate("Object.defineProperty(document, 'hidden', {configurable:true, value:true}); document.dispatchEvent(new Event('visibilitychange'))")
         elif event == "navigation":
             await page.get_by_role("button", name="Live", exact=True).evaluate("b => b.click()")
+        elif event == "blur":
+            await page.evaluate("window.dispatchEvent(new Event('blur'))")
         else:
-            await page.evaluate("event => (event === 'blur' ? window : document).dispatchEvent(new Event(event))", event)
+            await button.dispatch_event(event, {"pointerId": 1})
         assert (await page.evaluate("cameraCommands.at(-1).name")) == "stop_motion"
         before = len(await page.evaluate("cameraCommands"))
         await page.wait_for_timeout(550)
@@ -212,3 +220,84 @@ async def test_socket_loss_cancels_hold_refresh(camera_page):
     await page.wait_for_timeout(600)
     assert len(await page.evaluate("cameraCommands")) == before
     await page.mouse.up()
+
+
+async def test_mouse_chord_stops_when_initiating_button_released(camera_page):
+    page = camera_page
+    await open_camera(page)
+    await page.get_by_role("button", name="Pan right", exact=True).hover()
+    await page.mouse.down(button="left")
+    await page.mouse.down(button="right")
+    await page.wait_for_timeout(250)
+    await page.mouse.up(button="left")
+    assert await page.evaluate("cameraCommands.at(-1).name") == "stop_motion"
+    before = len(await page.evaluate("cameraCommands"))
+    await page.wait_for_timeout(850)
+    assert len(await page.evaluate("cameraCommands")) == before
+    await page.mouse.up(button="right")
+
+
+@pytest.mark.parametrize("release_owner_first", [False, True])
+async def test_touch_hold_has_one_owner(camera_page, release_owner_first):
+    page = camera_page
+    await open_camera(page)
+    left = await page.get_by_role("button", name="Pan left", exact=True).bounding_box()
+    right = await page.get_by_role("button", name="Pan right", exact=True).bounding_box()
+    fingers = [dict(x=left["x"] + 10, y=left["y"] + 10, id=1),
+               dict(x=right["x"] + 10, y=right["y"] + 10, id=2)]
+    cdp = await page.context.new_cdp_session(page)
+    await cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": fingers[:1]})
+    await cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": fingers})
+    await page.wait_for_timeout(450)
+    commands = await page.evaluate("cameraCommands")
+    assert len(commands) >= 3
+    assert all(c["name"] == "hold" and c["args"] == {"pan": -50} for c in commands)
+    assert all(100 <= b["at"] - a["at"] < 400 for a, b in zip(commands, commands[1:]))
+    ended = fingers[:1] if release_owner_first else fingers[1:]
+    await cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": ended})
+    before = len(await page.evaluate("cameraCommands"))
+    if release_owner_first:
+        assert await page.evaluate("cameraCommands.at(-1).name") == "stop_motion"
+        await page.wait_for_timeout(650)
+        assert len(await page.evaluate("cameraCommands")) == before
+    else:
+        assert await page.evaluate("cameraCommands.at(-1).name") == "hold"
+        await page.wait_for_timeout(450)
+        assert len(await page.evaluate("cameraCommands")) > before
+    await cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    assert await page.evaluate("cameraCommands.at(-1).name") == "stop_motion"
+    before = len(await page.evaluate("cameraCommands"))
+    await page.wait_for_timeout(650)
+    assert len(await page.evaluate("cameraCommands")) == before
+    await cdp.detach()
+
+
+async def test_preview_keeps_cadence_during_state_bursts(api, camera_page):
+    from playwright.async_api import expect
+
+    page = camera_page
+    requests = []
+    active = 0
+
+    async def image(route):
+        nonlocal active
+        assert active == 0
+        active += 1
+        requests.append(time.monotonic())
+        try:
+            await asyncio.sleep(0.04)
+            await route.fulfill(content_type="image/jpeg", headers={"X-Frame-Age-Ms": "0"}, body=frame())
+        finally:
+            active -= 1
+
+    await page.route("**/api/stage/image/camera-preview?*", image)
+    await open_camera(page)
+    await expect(page.locator("#camera-preview")).to_be_visible()
+    before = len(requests)
+    for index in range(22):
+        api[1].patch({"settings": {"blackout": {"enabled": bool(index % 2)}}})
+        await asyncio.sleep(0.125)
+    during = requests[before:]
+    assert 5 <= len(during) <= 11
+    assert all(0.25 <= b - a < 0.65 for a, b in zip(during, during[1:]))
+    await expect(page.locator("#camera-preview")).to_be_visible()
