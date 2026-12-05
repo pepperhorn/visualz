@@ -39,6 +39,21 @@
       button {
         cursor: pointer;
       }
+      #camera-preview {
+        display: block;
+        width: min(100%, 480px);
+        max-height: min(30dvh, 180px);
+        object-fit: contain;
+        margin: 12px 0;
+      }
+      #camera-preview[hidden] { display: none; }
+      .camera-pad, .camera-position {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 12px 0;
+      }
+      [data-camera-axis] { touch-action: none; user-select: none; }
       button:hover,
       button[aria-pressed="true"] {
         border-color: var(--accent);
@@ -1296,6 +1311,177 @@
         try {
           stageShown = localStorage.getItem("stage-preview-shown") === "true";
         } catch {}
+        // Camera UI is kept together for the later camera.js split.
+        let cameraTimer, cameraExpiry, cameraRequest, cameraURL, cameraEpoch = 0,
+          cameraVisible = false, cameraHolding = null, cameraHoldTimer;
+        const cameraObserver = new IntersectionObserver(([entry]) => {
+          cameraVisible = entry.isIntersecting;
+          if (cameraVisible) scheduleCamera();
+          else suspendCamera();
+        });
+        function cameraWanted() {
+          return page === "Camera" && $("camera-panel")?.open &&
+            cameraVisible && connected && !document.hidden;
+        }
+        function stopCameraMotion() {
+          clearInterval(cameraHoldTimer);
+          if (cameraHolding === null) return;
+          cameraHolding = null;
+          if (client.ws?.readyState === 1)
+            run(() => client.command("camera", "stop_motion"))();
+        }
+        function clearCameraImage() {
+          if (cameraURL) URL.revokeObjectURL(cameraURL);
+          cameraURL = null;
+          if ($("camera-preview")) $("camera-preview").hidden = true;
+        }
+        function suspendCamera() {
+          clearTimeout(cameraTimer);
+          clearTimeout(cameraExpiry);
+          cameraEpoch++;
+          cameraRequest?.abort();
+          stopCameraMotion();
+          clearCameraImage();
+          if ($("camera-message")) $("camera-message").hidden = false;
+        }
+        function scheduleCamera() {
+          clearTimeout(cameraTimer);
+          if (cameraWanted() && !cameraRequest)
+            cameraTimer = setTimeout(pollCamera, 333);
+        }
+        async function pollCamera() {
+          if (!cameraWanted() || cameraRequest) return;
+          const controller = new AbortController(), epoch = cameraEpoch,
+            started = performance.now();
+          cameraRequest = controller;
+          const timeout = setTimeout(() => controller.abort(), 4000);
+          let url;
+          try {
+            const response = await fetch(`/api/stage/image/camera-preview?t=${Date.now()}`,
+              {signal: controller.signal, cache: "no-store"});
+            if (!response.ok) throw Error("No live camera frames");
+            const ageHeader = response.headers.get("X-Frame-Age-Ms");
+            url = URL.createObjectURL(await response.blob());
+            const image = new Image();
+            image.src = url;
+            await image.decode();
+            if (epoch !== cameraEpoch || !cameraWanted()) return;
+            const age = Number(ageHeader) + performance.now() - started;
+            if (ageHeader === null || !Number.isFinite(age) || age < 0 || age >= 2000)
+              throw Error("No live camera frames");
+            clearTimeout(cameraExpiry);
+            cameraExpiry = setTimeout(() => {
+              clearCameraImage();
+              $("camera-message").textContent = "Live camera preview unavailable";
+              $("camera-message").hidden = false;
+            }, 2000 - age);
+            $("camera-preview").src = url;
+            $("camera-preview").hidden = false;
+            $("camera-message").hidden = true;
+            if (cameraURL) URL.revokeObjectURL(cameraURL);
+            cameraURL = url;
+            url = null;
+          } catch {
+            if (epoch === cameraEpoch && $("camera-message")) {
+              clearTimeout(cameraExpiry);
+              clearCameraImage();
+              $("camera-message").textContent = "Live camera preview unavailable";
+              $("camera-message").hidden = false;
+            }
+          } finally {
+            clearTimeout(timeout);
+            if (url) URL.revokeObjectURL(url);
+            cameraRequest = null;
+            scheduleCamera();
+          }
+        }
+        document.addEventListener("pointerdown", run(event => {
+          const control = event.target.closest("[data-camera-axis]");
+          if (!control || event.button !== 0 || !connected || document.hidden) return;
+          event.preventDefault();
+          stopCameraMotion();
+          const axis = control.dataset.cameraAxis,
+            range = status.camera_control?.controls?.[axis === "zoom" ? "zoom_continuous" : axis + "_speed"],
+            direction = Number(control.dataset.direction),
+            limit = direction > 0 ? range?.maximum : -range?.minimum;
+          if (!(limit > 0)) return;
+          const args = {[axis]: direction * Math.max(1, Math.round(limit / 2))};
+          const refresh = () => {
+            if (!connected || document.hidden || !$("camera-panel")?.open || page !== "Camera") {
+              stopCameraMotion();
+              return;
+            }
+            try { client.command("camera", "hold", args); }
+            catch (error) { stopCameraMotion(); notify(error.message, true); }
+          };
+          cameraHolding = event.pointerId;
+          control.setPointerCapture(event.pointerId);
+          refresh();
+          if (cameraHolding !== null) cameraHoldTimer = setInterval(refresh, 200);
+        }));
+        for (const event of ["pointerup", "pointercancel", "lostpointercapture"])
+          document.addEventListener(event, stopCameraMotion);
+        window.addEventListener("blur", stopCameraMotion);
+        window.addEventListener("pagehide", suspendCamera);
+        document.addEventListener("visibilitychange", () => {
+          if (document.hidden) suspendCamera();
+          else scheduleCamera();
+        });
+        document.addEventListener("toggle", event => {
+          if (event.target.id !== "camera-panel") return;
+          if (event.target.open) scheduleCamera();
+          else suspendCamera();
+        }, true);
+        function cameraPanel(root) {
+          const panel = el("details");
+          panel.id = "camera-panel";
+          panel.open = $("camera-panel")?.open ?? true;
+          panel.append(el("summary", "Live camera"));
+          const image = el("img");
+          image.id = "camera-preview";
+          image.alt = "Live camera preview";
+          image.hidden = !cameraURL;
+          if (cameraURL) image.src = cameraURL;
+          const message = el("p", "Waiting for live camera frames…", "hint");
+          message.id = "camera-message";
+          message.hidden = !!cameraURL;
+          panel.append(image, message);
+          const ptz = el("div");
+          ptz.id = "camera-ptz";
+          ptz.hidden = !status.camera_control?.ptz;
+          const pad = el("div", undefined, "camera-pad");
+          for (const [label, axis, direction, symbol] of [
+            ["Pan left", "pan", -1, "←"], ["Pan right", "pan", 1, "→"],
+            ["Tilt up", "tilt", 1, "↑"], ["Tilt down", "tilt", -1, "↓"],
+            ["Zoom in", "zoom", 1, "+"], ["Zoom out", "zoom", -1, "−"],
+          ]) {
+            const control = el("button", `${symbol} ${label}`);
+            control.type = "button";
+            control.setAttribute("aria-label", label);
+            control.dataset.cameraAxis = axis;
+            control.dataset.direction = direction;
+            pad.append(control);
+          }
+          ptz.append(
+            el("p", "Hold a direction or zoom button to move; release to stop.", "hint"),
+            pad, el("h3", "Saved positions"),
+          );
+          state.settings.camera.positions.forEach((position, slot) => {
+            const row = el("div", undefined, "camera-position");
+            row.append(
+              button(position.name, () => client.command("camera", "recall_position", {slot})),
+              button("Save", () => client.command("camera", "save_position", {slot})),
+              button("Rename", () => {
+                const name = prompt("Position name", position.name);
+                if (name !== null) client.command("camera", "rename_position", {slot, name: name.slice(0, 80)});
+              }),
+            );
+            ptz.append(row);
+          });
+          panel.append(ptz);
+          root.append(panel);
+        }
+
         function stageMessage(message) {
           $("stage-message").textContent = message;
           $("stage-message").hidden = false;
@@ -1484,6 +1670,8 @@
               connectionEpoch++;
             }
             connected = online;
+            if (!online) suspendCamera();
+            else scheduleCamera();
             if (!online) {
               suspendStage();
               stageMessage("Reconnecting to stage…");
@@ -1502,7 +1690,10 @@
             }
           },
           onError: (e) => notify(e, true),
-          onResult: () => notify("Stage accepted the request"),
+          onResult: (result) => {
+            if (result.target === "camera" && ["hold", "stop_motion"].includes(result.name)) return;
+            notify("Stage accepted the request");
+          },
         });
         const pendingEdits = [];
         const drafts = new WeakMap();
@@ -2046,6 +2237,10 @@
           if (devicesChanged) {
             if (editing) editing.revision = "";
             render();
+          }
+          if ($("camera-ptz")) {
+            $("camera-ptz").hidden = !value.camera_control?.ptz;
+            if (!value.camera_control?.ptz) stopCameraMotion();
           }
           const s = value.stage || {};
           $("fps").textContent =
@@ -3592,6 +3787,7 @@
               ),
             );
           }
+          if (page === "Camera") cameraPanel(root);
           if (page === "Audio") {
             const c = card("Input signal", root);
             audioMeter(c);
@@ -3788,6 +3984,9 @@
             );
           }
           reconcile($("main"), root);
+          cameraObserver.disconnect();
+          if ($("camera-panel")) cameraObserver.observe($("camera-panel"));
+          else { cameraVisible = false; suspendCamera(); }
           const preview = $("scene-preview");
           if (preview !== observedScenePreview) {
             scenePreviewResize.disconnect();
@@ -4731,6 +4930,7 @@
           "Look",
           "Overlays",
           "Audio",
+          "Camera",
           "Scenes",
           "Assets",
           "System",
