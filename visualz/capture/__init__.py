@@ -1034,6 +1034,18 @@ class Service:
             self._lock.release()
         return image.copy() if image is not None else None
 
+    def preview_snapshot(self):
+        """Copy a fresh frame without consuming another reader's sequence."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            image, seq, captured = self._frame, self._frames, self._frame_time
+        finally:
+            self._lock.release()
+        if image is None or time.monotonic() - captured > 2:
+            return None
+        return image.copy(), seq, captured
+
     def snapshot(self):
         if not self._lock.acquire(blocking=False):
             raise ValueError("Camera frame is busy")

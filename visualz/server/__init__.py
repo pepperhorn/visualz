@@ -105,6 +105,10 @@ def create_app(store, telemetry=None, web_dir=None, *, camera_control=None,
         await asyncio.gather(*(send(ws, message) for ws in tuple(clients)))
 
     async def lifecycle(app):
+        from visualz.camera.preview import CameraPreview
+
+        capture = getattr(camera_control, "capture", None)
+        camera_preview = CameraPreview(store.runtime, capture) if capture is not None else None
         loop = asyncio.get_running_loop()
         event = asyncio.Event()
         pending = [None]
@@ -178,6 +182,8 @@ def create_app(store, telemetry=None, web_dir=None, *, camera_control=None,
         if camera_control is not None:
             tasks.append(asyncio.create_task(supervise("recorder link", recorder_link)))
         yield
+        if camera_preview is not None:
+            await asyncio.to_thread(camera_preview.close)
         unsubscribe()
         for task in tasks:
             task.cancel()
