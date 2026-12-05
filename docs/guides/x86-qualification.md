@@ -18,7 +18,7 @@ Spec 0025 AC8. Run by the lead over SSH on 2026-12-03, with the human attaching 
 | Item | Result |
 |---|---|
 | GL renderer | Mesa Intel(R) HD Graphics 530 (SKL GT2): hardware, not llvmpipe |
-| VA-API | The installer installs `intel-media-va-driver` and `vainfo` on amd64; check with `vainfo --display drm --device /dev/dri/renderD128` as the `visualz` user. Hardware qualification is pending. |
+| VA-API | On amd64 the installer keeps an installed iHD driver or installs `intel-media-va-driver`, and installs `vainfo`; check with `vainfo --display drm --device /dev/dri/renderD128` as the `visualz` user. Hardware qualification is pending. |
 | Detected profile | `high` |
 | Connector | HDMI-A-1 to an "M40" screen |
 | Output mode | **1920×1080 progressive @ 60 Hz** (crtc `1920x1080` 148.5 MHz) |
