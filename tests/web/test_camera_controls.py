@@ -301,3 +301,54 @@ async def test_preview_keeps_cadence_during_state_bursts(api, camera_page):
     assert 5 <= len(during) <= 11
     assert all(0.25 <= b - a < 0.65 for a, b in zip(during, during[1:]))
     await expect(page.locator("#camera-preview")).to_be_visible()
+
+
+@pytest.mark.parametrize("size", [(568, 320), (667, 375)])
+async def test_preview_pauses_behind_fixed_chrome_and_resumes(api, camera_page, size):
+    from playwright.async_api import expect
+
+    page = camera_page
+    await page.set_viewport_size(dict(zip(["width", "height"], size)))
+    await page.route("**/api/stage/image/stage-mirror?*", lambda route: route.fulfill(
+        content_type="image/jpeg", headers={"X-Frame-Seq": "1", "X-Frame-Age-Ms": "0"}, body=frame()))
+    requests = []
+
+    async def image(route):
+        requests.append(route.request.url)
+        await route.fulfill(content_type="image/jpeg", headers={"X-Frame-Age-Ms": "0"}, body=frame())
+
+    await page.route("**/api/stage/image/camera-preview?*", image)
+    await page.locator("#stage-toggle").click()
+    await expect(page.locator("#stage-panel")).to_be_visible()
+    await open_camera(page)
+    assert await page.evaluate("scrollY") == 0
+    covered = await page.locator("#camera-panel").evaluate("""frame => {
+      const rect = frame.getBoundingClientRect();
+      const footer = document.querySelector('footer').getBoundingClientRect();
+      return rect.top >= footer.top;
+    }""")
+    assert covered
+    await page.wait_for_timeout(1250)
+    assert not requests
+
+    # Real user scrolling uncovers the image without changing its section state.
+    await page.mouse.move(size[0] / 2, size[1] / 2)
+    await page.mouse.wheel(0, 120)
+    await expect(page.locator("#camera-preview")).to_be_visible()
+    assert requests
+    assert await page.locator("#camera-frame").evaluate("""frame => {
+      const rect = frame.getBoundingClientRect();
+      const top = Math.max(0, document.querySelector('#nav').getBoundingClientRect().bottom, rect.top);
+      const bottom = Math.min(innerHeight, document.querySelector('footer').getBoundingClientRect().top, rect.bottom);
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, (top + bottom) / 2);
+      return bottom > top && frame.contains(hit);
+    }""")
+    await page.mouse.wheel(0, -120)
+    await page.wait_for_function("scrollY === 0")
+    await page.wait_for_timeout(350)
+    before = len(requests)
+    await page.wait_for_timeout(900)
+    assert len(requests) == before
+    await page.set_viewport_size({"width": size[0], "height": 900})
+    await expect(page.locator("#camera-preview")).to_be_visible()
+    assert len(requests) > before

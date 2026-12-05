@@ -39,13 +39,23 @@
       button {
         cursor: pointer;
       }
+      #camera-frame {
+        display: grid;
+        width: min(100%, 320px, calc(30dvh * 16 / 9));
+        aspect-ratio: 16 / 9;
+        margin: 12px 0;
+        overflow: hidden;
+        place-items: center;
+      }
+      #camera-frame > * { grid-area: 1 / 1; }
       #camera-preview {
         display: block;
-        width: min(100%, 480px);
-        max-height: min(30dvh, 180px);
+        width: 100%;
+        height: 100%;
+        min-height: 0;
         object-fit: contain;
-        margin: 12px 0;
       }
+      #camera-message { margin: 0; }
       #camera-preview[hidden] { display: none; }
       .camera-pad, .camera-position {
         display: flex;
@@ -1313,17 +1323,30 @@
         } catch {}
         // Camera UI is kept together for the later camera.js split.
         let cameraTimer, cameraExpiry, cameraRequest, cameraURL, cameraEpoch = 0,
-          cameraVisible = false, cameraHolding = null, cameraHoldTimer,
-          observedCameraPanel = null;
+          cameraHolding = null, cameraHoldTimer, observedCameraFrame = null;
         const cameraObserver = new IntersectionObserver(([entry]) => {
-          if (entry.target !== observedCameraPanel) return;
-          cameraVisible = entry.isIntersecting;
-          if (cameraVisible) scheduleCamera();
-          else suspendCamera();
+          if (entry.target === observedCameraFrame) updateCameraVisibility();
         });
+        const cameraResize = new ResizeObserver(updateCameraVisibility);
+        function cameraInView() {
+          const frame = $("camera-frame");
+          if (!frame || !$("camera-panel")?.open) return false;
+          const rect = frame.getBoundingClientRect(),
+            top = Math.max(0, $("nav").getBoundingClientRect().bottom),
+            bottom = Math.min(innerHeight,
+              document.querySelector("footer").getBoundingClientRect().top);
+          return bottom > top && rect.width > 0 && rect.height > 0 &&
+            rect.bottom > top && rect.top < bottom &&
+            rect.right > 0 && rect.left < innerWidth;
+        }
+        function updateCameraVisibility() {
+          if (cameraInView()) scheduleCamera();
+          else suspendCamera();
+        }
+        window.addEventListener("scroll", updateCameraVisibility, {passive: true});
+        window.addEventListener("resize", updateCameraVisibility);
         function cameraWanted() {
-          return page === "Camera" && $("camera-panel")?.open &&
-            cameraVisible && connected && !document.hidden;
+          return page === "Camera" && cameraInView() && connected && !document.hidden;
         }
         function stopCameraMotion() {
           clearInterval(cameraHoldTimer);
@@ -1457,7 +1480,10 @@
           const message = el("p", "Waiting for live camera frames…", "hint");
           message.id = "camera-message";
           message.hidden = !!cameraURL;
-          panel.append(image, message);
+          const frame = el("div");
+          frame.id = "camera-frame";
+          frame.append(image, message);
+          panel.append(frame);
           const ptz = el("div");
           ptz.id = "camera-ptz";
           ptz.hidden = !status.camera_control?.ptz;
@@ -3996,14 +4022,18 @@
             );
           }
           reconcile($("main"), root);
-          const cameraPanelNode = $("camera-panel");
-          if (cameraPanelNode !== observedCameraPanel) {
+          const cameraFrame = $("camera-frame");
+          if (cameraFrame !== observedCameraFrame) {
             cameraObserver.disconnect();
-            observedCameraPanel = cameraPanelNode;
-            cameraVisible = false;
-            if (cameraPanelNode) cameraObserver.observe(cameraPanelNode);
-            else suspendCamera();
+            cameraResize.disconnect();
+            observedCameraFrame = cameraFrame;
+            if (cameraFrame) {
+              cameraObserver.observe(cameraFrame);
+              for (const node of [cameraFrame, $("main"), $("nav"),
+                document.querySelector("footer")]) cameraResize.observe(node);
+            }
           }
+          updateCameraVisibility();
           const preview = $("scene-preview");
           if (preview !== observedScenePreview) {
             scenePreviewResize.disconnect();
@@ -4988,6 +5018,7 @@
             showStage();
           }
           scheduleScenePreviewRoom();
+          updateCameraVisibility();
         }
         window.addEventListener("resize", updateScrollInsets);
         const scrollInsets = new ResizeObserver(updateScrollInsets);

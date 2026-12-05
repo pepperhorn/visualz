@@ -28,7 +28,7 @@ The operator can frame the camera from the control page. See the [dispatch and r
 - [x] AC4: fake capture tests prove initial 404, demand renewal, no idle work, JPEG size/type, encoder worker thread, disappearance without frames, lifecycle registration and shutdown. Accessor test proves copying outside the capture lock, nonblocking acquisition, independent readers and stale rejection.
 - [x] AC5: non-PTZ telemetry hides movement and positions while the preview continues.
 - [x] AC6: browser coverage at 375×667, 667×375, 568×320, 1280×900 checks visible/hit-testable navigation above the footer and no horizontal overflow. Camera content uses normal page flow and a viewport-limited preview. No page scroll calls added. Existing Scenes and On Air tests run in full verification.
-- [ ] AC7 (current head): Ruff and all Camera tests pass. The full run has the baseline On Air header-timing failure noted in r1; its isolated rerun passes. See fix-round results.
+- [x] AC7 (current head): Ruff and all 1,330 tests pass after r2 with Playwright and the two-screen Xvfb/SDL X11 setup; no skips.
 
 ## Verify with
 ```bash
@@ -37,7 +37,7 @@ python3.11 -m venv .venv
 .venv/bin/pip install playwright==1.65.3
 mkdir -p .venv/task-tmp
 .venv/bin/ruff check .
-TMPDIR="$PWD/.venv/task-tmp" SDL_VIDEODRIVER=offscreen PYOPENGL_PLATFORM=egl EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 DISPLAY=:99 .venv/bin/pytest
+TMPDIR="$PWD/.venv/task-tmp" SDL_VIDEODRIVER=x11 SDL_VIDEO_X11_FORCE_EGL=1 PYOPENGL_PLATFORM=egl LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 640x480x24 -screen 1 1920x1080x24' .venv/bin/pytest
 git diff main...HEAD --check
 git diff --stat main...HEAD
 ```
@@ -89,3 +89,21 @@ No implementation questions. Lead reviews the draft PR and performs hardware qua
   ```
   The full-run failure is the exact header-height change (127 → 142 px) reproduced on both the merge-base and reviewed page in r1. It is outside the owned Camera JS scope and remains unchanged; this run is not reported as fully green. The skip requires two-screen Xvfb; the warning is pygame's existing pkg_resources deprecation. Lead can track the baseline telemetry/header timing race separately.
 - **Scope:** only Camera JS in `web/index.html`, the owned Camera test file and this return handoff changed in this round. No deployment, recording, renderer, ledger or baseline On Air timing changes.
+
+## Fix round 2
+
+- **Review:** [r2](https://github.com/pepperhorn/visualz/pull/62#pullrequestreview-6200654830), reviewed head `e120172fa226b8c8f17128085d62170328f6e2af`. Read in full. It confirms the three round-one findings are fixed and raises one remaining Camera visibility finding.
+- **Visible preview area:** polling checks the preview frame's current rectangle against the usable viewport below the sticky navigation and above the fixed footer, including horizontal viewport bounds. This is the visible-rectangle alternative to an observer root margin. The check runs again before each request and before displaying a decoded response. The observer now watches the preview frame rather than the whole Camera panel.
+- **Bootstrap / layout:** a stable 16:9 preview frame reserves the image area while waiting for frames or showing an error, so pausing or clearing an image cannot collapse its visibility target. Its size follows the existing 30vh / 180px display cap. Scroll and resize events, frame/main/navigation/footer ResizeObserver notifications, and the existing header/On Air layout measurements refresh visibility. The idempotent scheduler from r1 preserves cadence across state updates.
+- **Regression evidence:** both new tests reproduce three hidden preview requests on the reviewed page, and pass on the fixed page. At 568×320 and 667×375, with On Air open and scroll Y=0, they require zero Camera requests for 1.25 seconds while the footer covers the panel. Real mouse-wheel scrolling uncovers the image and resumes polling; hit tests confirm the visible image area is unobstructed. Scrolling back pauses again, and resizing uncovers and resumes it. The existing no-application-scroll instrumentation remains enabled.
+- **Focused verification:** all 14 Camera browser cases passed (`14 passed in 55.91s`); the two updated landscape regressions passed again (`2 passed, 12 deselected in 9.85s`). A two-screen Xvfb smoke run with SDL X11 / forced EGL passed the two renderer tests and the real second-monitor test (`3 passed, 1 warning in 1.46s`).
+- **orch-deslop:** reviewed the owned Camera CSS/JS, tests and return prose; no unrelated cleanup changes. Full verification ran after this review.
+- **Full verification:** Ruff and `git diff --check` pass. The requested two-screen run passed all tests, including all 14 Camera cases, the actual second-monitor test, sticky Scenes, and the full On Air viewport sweep. No skips; the baseline On Air threshold test passed in this run.
+  ```text
+  $ .venv/bin/ruff check .
+  All checks passed!
+  $ TMPDIR="$PWD/.venv/task-tmp" SDL_VIDEODRIVER=x11 SDL_VIDEO_X11_FORCE_EGL=1 PYOPENGL_PLATFORM=egl LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s '-screen 0 640x480x24 -screen 1 1920x1080x24' .venv/bin/pytest
+  1330 passed, 1 warning in 1247.52s (0:20:47)
+  ```
+  The warning is pygame's existing pkg_resources deprecation.
+- **Scope:** only owned Camera CSS/JS, the Camera test file and this return handoff changed. The 0037 short-viewport rules, recording, renderer, dependencies, ledger and deployment are unchanged. No application-driven scrolling was added. No other r2 finding remains to implement.
