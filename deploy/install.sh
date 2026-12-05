@@ -211,6 +211,20 @@ install_packages() {
         python3-serial python3-numpy python3-pygame python3-opengl python3-alsaaudio \
         libsdl2-2.0-0 libgles2 libegl1 libgl1-mesa-dri libgbm1 \
         ffmpeg v4l-utils alsa-utils avahi-daemon rsync
+    if [[ $(dpkg --print-architecture) == amd64 ]]; then
+        local ihd_package ihd_path ihd_installed=false
+        while read -r ihd_package ihd_path; do
+            if [[ $(dpkg-query -W -f='${db:Status-Status}' "${ihd_package%:}" 2>/dev/null) == installed ]]; then
+                ihd_installed=true
+                break
+            fi
+        done < <(dpkg-query -S '*/iHD_drv_video.so' 2>/dev/null || true)
+        if [[ $ihd_installed == true ]]; then
+            apt-get install -y vainfo
+        else
+            apt-get install -y intel-media-va-driver vainfo
+        fi
+    fi
 }
 
 configure_pi() {

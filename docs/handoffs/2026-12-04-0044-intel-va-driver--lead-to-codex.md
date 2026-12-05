@@ -46,5 +46,7 @@ Keep scratch files in the worktree, not /tmp. **Deploy freeze:** videopc is away
 ---
 ## Receiver ack
 
+I will install `intel-media-va-driver` and `vainfo` only when `dpkg --print-architecture` reports amd64, document the DRM qualification command, and test amd64 versus arm64/armhf package selection. Capture and fallback logic stay out of scope. No open questions. Hardware qualification remains with the lead after the deploy freeze.
+
 ---
 ## Return (implementer → lead; write as …--codex-to-lead.md)
