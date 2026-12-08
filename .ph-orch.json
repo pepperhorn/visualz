@@ -29,10 +29,10 @@
   "ALT_MODEL": "gpt-6.1-sol",
   "ALT_OPTIONS": "{\"reasoningEffort\": \"high\"}",
   "REVIEW_PROVIDER": "codex",
-  "REVIEW_MODEL": "gpt-6.2-sol",
+  "REVIEW_MODEL": "gpt-6.1-sol",
   "REVIEW_OPTIONS": "{\"reasoningEffort\": \"high\"}",
   "ALT_REVIEW_PROVIDER": "codex",
-  "ALT_REVIEW_MODEL": "gpt-6.2-sol",
+  "ALT_REVIEW_MODEL": "gpt-6.1-sol",
   "ALT_REVIEW_OPTIONS": "{\"reasoningEffort\": \"high\"}",
   "LEAD_THREAD_ID": "10976700-5cd2-412f-967c-80a73ab08c5b"
 }

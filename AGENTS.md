@@ -44,8 +44,8 @@ Everything else is a task, however small: a one-line fix, a refactor, a dependen
 |---|---|---|---|
 | implement (default) | codex | gpt-6.1-sol | {"reasoningEffort": "high"} |
 | implement (alt) | codex | gpt-6.1-sol | {"reasoningEffort": "high"} |
-| review (default) | codex | gpt-6.2-sol | {"reasoningEffort": "high"} |
-| review (alternate) | codex | gpt-6.2-sol | {"reasoningEffort": "high"} |
+| review (default) | codex | gpt-6.1-sol | {"reasoningEffort": "high"} |
+| review (alternate) | codex | gpt-6.1-sol | {"reasoningEffort": "high"} |
 
 **`latest:<family>`** (e.g. `latest:sol`, `latest:sonnet`, `latest:opus`) tracks the newest model in that family; any other value is a pinned id, used as is. Whoever starts a `delegate_task` from this table resolves it once per dispatch round: call `orchestrator_capabilities` with `search: "<family>"` and take the first model listed for that row's providerInstanceId (the catalog lists newest first). Pass the resolved id as `model` and record it wherever the model is already recorded (ledger log line, PR, handoff). If nothing matches, or the resolved model doesn't list an option value from the row's options, stop and tell the human. Don't fall back or guess.
 
